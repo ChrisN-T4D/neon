@@ -1,0 +1,9 @@
+{
+  "id": "grading",
+  "label": "Grading",
+  "default": false,
+  "requires": ["writing", "localModel"],
+  "summary": "Rubric grading of papers on the private local model: batches, feedback documents, Canvas import. Needs Writing and the local model.",
+  "compose": { "profile": "grading", "services": ["grader"] },
+  "tab": { "label": "Grading", "route": "#/write", "inside": "writing" }
+}

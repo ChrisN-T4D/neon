@@ -1,0 +1,11 @@
+# NVIDIA GPU for the ollama add-on. Use with: docker compose -f compose.yaml -f compose.gpu.yaml up -d
+# (./neon setup adds this file to COMPOSE_FILE in .env when you say the machine has an NVIDIA GPU). Needs the NVIDIA Container Toolkit.
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -1,0 +1,9 @@
+{
+  "id": "board",
+  "label": "Job Board",
+  "core": true,
+  "summary": "Cards that run a coding agent in a project folder; Neon picks each card's engine, and a finished or failed card reports back into chat.",
+  "compose": { "services": ["board"] },
+  "tab": { "label": "Job Board", "route": "#/code" },
+  "gateway": { "upstream": "board", "tools": "board_*" }
+}

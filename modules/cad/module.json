@@ -1,0 +1,12 @@
+{
+  "id": "cad",
+  "label": "CAD",
+  "default": false,
+  "summary": "Design 3D-printable parts with CadQuery on a paired Windows PC: Neon writes the part script, builds it (validity, size, holes, STL/STEP files) and checks the preview with the local vision model.",
+  "settings": {
+    "device": "the paired PC that runs CadQuery (its name in Settings > Devices)",
+    "dir": "the CAD folder on that PC, like C:\\Users\\you\\cad (holds .venv, cadtool.py, parts\\ and out\\)"
+  },
+  "gateway": { "tools": "cad_build, cad_look" },
+  "install": "pc/README.md"
+}

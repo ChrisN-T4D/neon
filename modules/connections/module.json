@@ -1,0 +1,9 @@
+{
+  "id": "connections",
+  "label": "Connections",
+  "default": false,
+  "summary": "Attach other MCP servers you run (a device registry, a finance service, ...): you list which of their tools Neon may use and whether each runs, asks first, or stays in Private mode. Set up in config/modules.json (see docs).",
+  "settings": {
+    "servers": "{ \"<name>\": { \"url\", \"token\" (a name from Settings > Tokens), \"tools\": { \"<tool>\": { \"as\", \"tier\": read|safe|confirm, \"approveIf\", \"approveNote\", \"localOnly\" } } } }"
+  }
+}

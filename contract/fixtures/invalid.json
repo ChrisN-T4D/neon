@@ -1,0 +1,133 @@
+[
+ {
+  "why": "missing dataClass",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T03:00:00Z",
+   "type": "message",
+   "actor": {
+    "kind": "user",
+    "id": "owner"
+   },
+   "data": {
+    "role": "user"
+   }
+  }
+ },
+ {
+  "why": "unknown core type",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T03:00:00Z",
+   "type": "banana",
+   "actor": {
+    "kind": "user",
+    "id": "owner"
+   },
+   "dataClass": "normal",
+   "data": {}
+  }
+ },
+ {
+  "why": "plan without steps",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T03:00:00Z",
+   "type": "plan.set",
+   "actor": {
+    "kind": "agent",
+    "id": "a"
+   },
+   "dataClass": "normal",
+   "data": {}
+  }
+ },
+ {
+  "why": "bad steer action",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T03:00:00Z",
+   "type": "steer",
+   "actor": {
+    "kind": "user",
+    "id": "owner"
+   },
+   "dataClass": "normal",
+   "data": {
+    "action": "explode"
+   }
+  }
+ },
+ {
+  "why": "bad actor class",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T03:00:00Z",
+   "type": "run.started",
+   "actor": {
+    "kind": "agent",
+    "id": "a",
+    "class": "hybrid"
+   },
+   "dataClass": "normal",
+   "data": {}
+  }
+ },
+ {
+  "why": "extra top-level field",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T03:00:00Z",
+   "type": "run.started",
+   "actor": {
+    "kind": "system",
+    "id": "s"
+   },
+   "dataClass": "normal",
+   "data": {},
+   "secret": "x"
+  }
+ },
+ {
+  "why": "segment start without segmentId",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T09:40:00Z",
+   "type": "session.segment",
+   "actor": {
+    "kind": "system",
+    "id": "shell"
+   },
+   "dataClass": "normal",
+   "data": {
+    "action": "start"
+   }
+  }
+ },
+ {
+  "why": "bad segment reason",
+  "ev": {
+   "v": 1,
+   "id": "x",
+   "at": "2026-11-05T09:40:00Z",
+   "type": "session.segment",
+   "actor": {
+    "kind": "system",
+    "id": "shell"
+   },
+   "dataClass": "normal",
+   "data": {
+    "action": "end",
+    "segmentId": "s",
+    "reason": "bored"
+   }
+  }
+ }
+]

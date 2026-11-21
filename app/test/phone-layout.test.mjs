@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const css = readFileSync(new URL('../web/app.css', import.meta.url), 'utf8');
+const shell = readFileSync(new URL('../web/shell.js', import.meta.url), 'utf8');
+const overlay = readFileSync(new URL('../web/overlay.js', import.meta.url), 'utf8');
+const index = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+
+test('phone header uses the existing logo asset and keeps the desktop sprite available', () => {
+  assert.match(index, /class="neon-logo" src="\/neon\/logo\.png"/);
+  assert.match(css, /\.in-app\.phone-shell-compact \.top \.brand \.neon-logo\{display:block/);
+  assert.match(css, /\.in-app\.phone-shell-compact \.top \.brand \.nsprite\{display:none/);
+});
+
+test('phone header separates the Chat/Stage segmented switch from settings', () => {
+  assert.match(css, /\.in-app\.phone-shell-compact \.top \.split-switch\{[^}]*border:1px solid var\(--line\)/s);
+  assert.match(css, /\.in-app\.phone-shell-compact \.top \.phone-gear\{[^}]*margin-left:4px[^}]*border-left:1px solid var\(--line\)/s);
+  assert.match(css, /\.in-app\.phone-shell-compact \.top \.split-switch \.btn\.on\{/);
+});
+
+test('phone app consolidates live engine and Chat/Stage controls into the compact top bar', () => {
+  assert.match(shell, /updatePhoneChrome/);
+  assert.match(shell, /top\.insertBefore\(engine, anchor\)/);
+  assert.match(shell, /top\.insertBefore\(switcher, anchor\)/);
+  assert.match(css, /\.in-app\.phone-shell-compact \.neon-grab\{display:none\}/);
+  assert.match(css, /\.in-app\.phone-shell-compact\.phone-chat-route \.top \.split-switch/);
+});
+
+test('phone settings keeps app settings, gateway settings, and reload behind one touch target', () => {
+  assert.match(shell, /menuButton\('App settings'/);
+  assert.match(shell, /menuButton\('Gateway settings'/);
+  assert.match(shell, /menu\.append\(menuButton\('App settings'.*reload\)/s);
+});
+
+test('phone chat puts the composer controls beside the dome and shares the send/stop slot', () => {
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-panel\.docked \.neon-form/); // one rule for Chat and Coding since the refactor
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-panel\.docked \.neon-btns\{[^}]*position:fixed/s);
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-btns \.neon-pick\{[^}]*width:calc\(50vw - 112px\)/s); // the picker scales with the screen (was a fixed 102px)
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-btns \.neon-mic\{display:none\}/);
+  assert.match(overlay, /class: 'btn pri neon-send'/);
+  assert.match(overlay, /class: 'btn neon-stop'/);
+});

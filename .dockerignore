@@ -1,0 +1,19 @@
+# The image needs only package*.json, contract/, app/ and docker/. Keep secrets and per-install files out of the build context.
+.env
+config/
+secrets/
+authelia/
+traefik/
+searxng/
+workspace/
+node_modules/
+.git/
+*.log
+# Modules: only their manifests go into the neon image (each module builds its own image from its own folder).
+modules/*/*
+!modules/*/module.json
+# ...except modules that run inside Neon itself: the room organizer's scripts and its skill
+!modules/roomorg/roomorg.py
+!modules/roomorg/see_photo.py
+!modules/roomorg/skills
+__pycache__/

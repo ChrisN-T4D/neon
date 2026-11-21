@@ -1,0 +1,23 @@
+[
+ {
+  "week": 1,
+  "canvas_id": 46084,
+  "title": "Example reflection",
+  "chapter": 1,
+  "marker": "EX1",
+  "cite": "Hendricks & Cho (2018)",
+  "finding": "meaning-anchor fidelity",
+  "phrase": "meaning-anchor fidelity (Hendricks & Cho, 2018)",
+  "kind": "reflection",
+  "html_files": [],
+  "prompts": [],
+  "course": "EXAMPLE-101",
+  "match_mode": "plant",
+  "policy": "soft_flag_on_hit",
+  "needles": [
+   "Hendricks & Cho (2018)",
+   "Hendricks & Cho, 2018",
+   "meaning-anchor fidelity"
+  ]
+ }
+]

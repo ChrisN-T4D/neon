@@ -1,0 +1,9 @@
+{
+  "id": "writing",
+  "label": "Writing",
+  "default": false,
+  "summary": "The document workbench: Word documents with Neon as a collaborator (margin notes, suggestions, drafts), in its own tab. Documents live in ~/workspace/Documents.",
+  "compose": { "profile": "writing", "services": ["writing"] },
+  "tab": { "label": "Writing", "route": "#/write" },
+  "gateway": { "tools": "document_*" }
+}

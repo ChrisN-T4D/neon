@@ -1,0 +1,55 @@
+import { policyHits, tokenize } from '../../policy/classify.mjs';
+import { isCredentialRegistry, redact } from '../../policy/policy.mjs';
+import { bad } from '../util.mjs';
+
+export function register({ devices, asks, home, credentials, elevation, autoReview, workbench, add, approve, askFirst, cls, credRun, dev, infoOf, log, pathRules, policyDiagnostic, withStudentCard }) {
+  // ---- devices
+  add('run_command', 'Run a shell command on a device (see list_nodes; usually neon, the container). Looking at things, pipelines, ; && || chains, ~/, 2>&1 and >/dev/null, small reversible changes (git add/commit, git pull --ff-only, restarting a user service or container) and a project\'s tests or build run directly; anything else, or anything using redirects into files, $( ), variables or globs, becomes an approval card showing the exact command. Never reads secrets; student data is off limits unless you are the private (local) model. Output is capped and secrets in it are redacted. To USE a service credential (Railway, a database, GitHub) without seeing it, pass `credential` (see list_credentials): the shell injects the secret and runs that one allow-listed command, and changes ask the user first.',
+    { device: dev, command: { type: 'string', description: 'One command, a pipeline, or a short chain with ; && ||. No redirects into files, substitutions, variables or globs unless you want an approval card. With `credential`: exactly one plain command.' }, reason: { type: 'string' }, credential: { type: 'string', description: 'Name of a credential from list_credentials. Optional.' }, cwd: { type: 'string', description: 'Folder to run in (only with a credential that does not fix its own folder).' } }, ['device', 'command'],
+    async (a, caller) => {
+      if (a.credential) return credRun(a, caller);
+      const d = a.device; devices.known().includes(d) || bad(`unknown device '${d}'. Available: ${devices.known().join(', ')}`);
+      const c = cls(d, a.command);
+      const hits = policyHits(c.segs ?? [tokenize(a.command).tokens?.filter((x) => typeof x === 'string') ?? [a.command]], caller.class, { groups: c.groups, home: devices.homeOf?.(d) ?? home });
+      if (hits?.kind === 'student') { const r = await approve(caller, 'run_command', { device: d, command: a.command, reason: a.reason, studentOverride: true }, null); log(caller, 'run_command', 'student-override', `${d}: ${a.command}`, 'asked', { askId: r.ev.id }); return { text: `That touches ${hits.arg}, which matched the student-data rule (only a guess from the name). I put an override card in front of the user; their approval is the override. ${r.text}`, ev: r.ev }; }
+      if (hits) { log(caller, 'run_command', 'refused', `${d}: ${a.command}`, `refused:${hits.kind}`); const diagnostic = policyDiagnostic(hits.kind); bad((hits.kind === 'secret' && hits.by === 'text' ? `refused: the command text "${String(hits.arg).slice(0, 120)}" matches a secret-name pattern (".env" or ".ssh" written in an argument). It is a text check, not a protected file. An admin elevation with scope "secrets" lifts it; scope "code" does not. Secrets are never read through the gateway.` : hits.kind === 'secret' ? `refused: ${hits.arg} is a secret. Secrets are never read through the gateway.${credentials ? ' To USE a service credential without reading it, call list_credentials and pass `credential` to run_command.' : ''}` : hits.kind === 'broad' ? `refused: ${hits.arg}. Name the folder you want.` : `refused: that touches student data (${hits.arg}), which only the private (local) model may use. Ask the user to switch to Private mode.`) + diagnostic); }
+      if (c.tier !== 'risky' && caller.forceAsk) return askFirst(caller, 'run_command', { device: d, command: a.command, reason: a.reason }, `${d}: ${a.command}`);
+      if (c.tier === 'risky') {
+        // Auto Review LIVE (gateway/auto-review.mjs): the walls above already passed; the reviewer may let a low-risk command run without a card. Any doubt = the card.
+        let live = null;
+        if (autoReview?.mode?.() === 'live' && asks) {
+          const readScript = async (p) => { const n = pathRules(p, caller, d); return devices.readFile(d, n); }; // same walls as read_file (a student path throws for cloud: no auto)
+          try { live = await autoReview.decide({ device: d, command: a.command, reason: a.reason, why: c.why, klass: caller.class, segs: c.segs, readScript }); } catch { live = null; }
+          if (live?.allow) {
+            const again = policyHits(c.segs ?? [[a.command]], caller.class, { groups: c.groups, home: devices.homeOf?.(d) ?? home }); if (again) bad(`refused: ${again.kind}`);
+            const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class, approved: true, timeout: 60000 });
+            log(caller, 'run_command', 'auto-approved', `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`, { review: { risk: live.review.risk, effect: live.review.effect } });
+            return { text: redact(`[Auto-approved by the reviewer (low risk: ${live.review.effect || 'no change described'}). No card was shown; the user sees it in the Auto Review report and can turn this off.]\n${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) };
+          }
+        }
+        const r = await approve(caller, 'run_command', { device: d, command: a.command, reason: a.reason }, null); log(caller, 'run_command', 'risky', `${d}: ${a.command}`, 'asked', { askId: r.ev.id, ...(live ? { review: live.reason } : {}) });
+        try { if (live) autoReview.record(r.ev.id, { device: d, command: a.command, why: c.why, klass: caller.class }, live.review, live.reason); else autoReview?.submit({ askId: r.ev.id, device: d, command: a.command, reason: a.reason, why: c.why, klass: caller.class }); } catch { /* never affects the card */ }
+        return { text: r.text, ev: r.ev }; }
+      const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class });
+      log(caller, 'run_command', c.tier, `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`);
+      return { text: redact(`${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) };
+    });
+  add('read_file', 'Read a text file on a device (up to 200 KB). Secrets and, for cloud models, student data are refused.', { device: dev, path: { type: 'string' } }, ['device', 'path'],
+    withStudentCard('read_file', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'read_file', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.readFile(a.device, n); log(caller, 'read_file', 'read', `${a.device}:${n}`, 'ok'); return { text: isCredentialRegistry(n) ? t : redact(t) }; }));
+  add('list_dir', 'List a folder on a device.', { device: dev, path: { type: 'string' } }, ['device', 'path'],
+    withStudentCard('list_dir', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'list_dir', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.listDir(a.device, n); log(caller, 'list_dir', 'read', `${a.device}:${n}`, 'ok'); return { text: redact(t) }; }));
+  add('write_file', 'Write a text file on a device. Inside the user\'s non-hidden home folders this runs directly and keeps a backup (use undo_change with the returned id to restore it). Anywhere else (system folders, dot-folders, services, config) it becomes an approval card, and so does anything that would later run as code: this workbench repo (the shell, node agent, workbench), package.json, Makefile, conftest.py and shell scripts.',
+    { device: dev, path: { type: 'string' }, content: { type: 'string' }, reason: { type: 'string' } }, ['device', 'path', 'content'],
+    async (a, caller) => {
+      let n; try { n = pathRules(a.path, caller, a.device); } catch (e) { if (e.studentRule) { if (typeof a.content !== 'string' || a.content.length > 100000) bad('content must be text under 100 KB for an override card'); const r = await approve(caller, 'write_file', { device: a.device, path: a.path, content: a.content, reason: a.reason, studentOverride: true }, null); log(caller, 'write_file', 'student-override', `${a.device}:${a.path}`, 'asked', { askId: r.ev.id }); return { text: `That path matched the student-data rule (only a guess from the name); the user's approval on the card is the override. ${r.text}`, ev: r.ev }; } throw e; }
+      devices.known().includes(a.device) || bad(`unknown device '${a.device}'`);
+      if (typeof a.content !== 'string' || a.content.length > 1_000_000) bad('content must be text under 1 MB');
+      const safe = infoOf(a.device, n).safeWrite;
+      if (!safe || caller.forceAsk) { if (a.content.length > 100000) bad('that location needs approval and the content is over 100 KB; write a smaller file or ask the user'); const r = await approve(caller, 'write_file', { device: a.device, path: n, content: a.content, reason: a.reason }, null); log(caller, 'write_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
+      const w = await devices.writeFile(a.device, n, a.content, { by: caller.user }); log(caller, 'write_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
+      return { text: `Wrote ${w.bytes} bytes to ${a.device}:${n}. ${w.backedUp ? 'The previous version is backed up.' : 'It is a new file.'} To undo: undo_change with id ${w.undoId}.` };
+    });
+  add('undo_change', 'Undo a write_file by its undo id (restores the backup, or removes a file that was new).', { undoId: { type: 'string' } }, ['undoId'],
+    async (a, caller) => { const r = await devices.undoWrite(String(a.undoId)); log(caller, 'undo_change', 'safe', String(a.undoId), 'ok'); return { text: `Restored ${r.restored} from ${r.from}.` }; });
+
+}

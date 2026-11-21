@@ -1,0 +1,8 @@
+{
+  "id": "sitemap",
+  "label": "Site map",
+  "default": false,
+  "summary": "A guide you write to where things live (machines and ports, projects, services, rules), offered to every engine as lab_map. Write it as markdown with \"## \" sections in config/site-map.md.",
+  "gateway": { "tools": "lab_map" },
+  "settings": { "file": "the map's file name in the install's config folder (default site-map.md)" }
+}

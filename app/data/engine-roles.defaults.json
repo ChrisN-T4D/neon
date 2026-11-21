@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "comment": "Defaults for the engine roles (see chat/engine-roles.mjs). Not secret. Changes made in Settings > Engine roles are saved to engine-roles.json in the data folder; 'Reset to defaults' deletes that file. engine: claude | codex | opencode, or empty for an unassigned role. model: empty means the CLI's own default (OpenCode: the local model when that add-on is on). A role on the local model is a helper: it is never picked for a chat message by a job word, whatever its jobs list says, so the seeded one has no jobs.",
+  "roles": [
+    {
+      "name": "orchestrator",
+      "engine": "claude",
+      "model": "",
+      "jobs": [
+        "planning",
+        "splitting work",
+        "review and approval",
+        "accept, merge and apply decisions"
+      ],
+      "description": "Plans, splits work, reviews and approves. Owns every accept, merge and apply decision."
+    },
+    {
+      "name": "local helper",
+      "engine": "opencode",
+      "model": "",
+      "jobs": [],
+      "description": "Helper on the local model, not an owner: summaries, first drafts, boilerplate. Private-data work runs only here."
+    },
+    {
+      "name": "designer",
+      "engine": "codex",
+      "model": "",
+      "jobs": [
+        "ui and ux",
+        "mockups",
+        "layout and css",
+        "visual polish"
+      ],
+      "description": "UI and UX, mockups, layout and CSS, visual polish."
+    },
+    {
+      "name": "reviewer",
+      "engine": "",
+      "model": "",
+      "jobs": [
+        "second opinion on diffs"
+      ],
+      "description": "Optional, unassigned at first. A second opinion on diffs."
+    }
+  ],
+  "defaults": {
+    "chat": {
+      "engine": "auto",
+      "model": ""
+    },
+    "card": {
+      "engine": "auto",
+      "model": ""
+    }
+  },
+  "knownModels": {
+    "claude": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-fable-5-2"
+    ],
+    "codex": [],
+    "opencode": []
+  }
+}

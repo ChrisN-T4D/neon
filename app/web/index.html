@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Neon</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/elevation.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand"><img class="neon-logo" src="/neon/logo.png" alt="" aria-hidden="true"><i class="nsprite" data-follow data-state="idle" aria-hidden="true"></i>Neon</span>
+  <nav class="tabs" aria-label="Workbenches">
+    <a class="tab" data-view="home" href="#/home">Home</a>
+    <a class="tab" data-view="write" href="#/write">Writing</a>
+    <a class="tab" data-view="chat" href="#/chat">Chatting</a>
+    <a class="tab" data-view="code" href="#/code">Job Board</a>
+    <a class="tab" data-view="coding" href="#/coding">Coding</a>
+    <a class="tab" data-view="money" href="#/money">Money Matters</a>
+  </nav>
+  <span class="sp"></span>
+  <span class="chip" id="who">…</span>
+  <button class="btn" id="refresh" type="button">Refresh</button>
+  <a class="btn" href="/auth/logout">Sign out</a>
+</header>
+<main id="view-home" class="view" data-name="home" aria-live="polite"><p class="sub">Loading…</p></main>
+<section id="view-write" class="view full" data-name="write" aria-label="Writing" hidden></section>
+<section id="view-code" class="view full" data-name="code" aria-label="Job Board" hidden></section>
+<section id="view-money" class="view full" data-name="money" aria-label="Money Matters" hidden></section>
+<section id="view-coding" class="view chatpage split" data-name="coding" aria-label="Coding: chat and terminal" hidden></section>
+<section id="view-chat" class="view chatpage" data-name="chat" aria-label="Chatting" hidden></section>
+<section id="view-mockup" class="view full" data-name="mockup" aria-label="Design mockup" hidden></section>
+<script src="/session.js"></script>
+<script src="/ui-config.js"></script>
+<script src="/app.js"></script>
+<script src="/result.js"></script>
+<script src="/client-context.js"></script>
+<script src="/settings.js"></script>
+<script src="/settings-rules.js"></script>
+<script src="/settings-tokens.js"></script>
+<script src="/settings-devices.js"></script>
+<script src="/settings-memory.js"></script>
+<script src="/settings-instructions.js"></script>
+<script src="/settings-schedules.js"></script>
+<script src="/settings-maintenance.js"></script>
+<script src="/settings-autoreview.js"></script>
+<script src="/overlay.js"></script>
+<script src="/stage.js"></script>
+<script src="/coding.js"></script>
+<script src="/shell.js"></script>
+<script src="/toast.js"></script>
+<script src="/elevation.js"></script>
+</body>
+</html>

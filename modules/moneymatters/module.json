@@ -1,0 +1,10 @@
+{
+  "id": "moneyMatters",
+  "label": "Money Matters",
+  "default": false,
+  "summary": "A personal finance app (accounts, budgets, bank sync) in its own tab, with tools for Neon.",
+  "compose": { "profile": "moneymatters", "services": ["mm-backend", "mm-frontend", "mm-db", "mm-redis", "mm-rates"] },
+  "tab": { "label": "Money Matters", "route": "#/money" },
+  "gateway": { "catalog": "moneymatter", "tools": "mm_*" },
+  "license": "AGPL-3.0 (the MoneyMatter app, run from its official images)"
+}

@@ -1,0 +1,173 @@
+[
+ {
+  "v": 1,
+  "id": "e1",
+  "seq": 1,
+  "at": "2026-11-05T03:00:00Z",
+  "session": "s1",
+  "workspace": "chat",
+  "type": "run.started",
+  "actor": {
+   "kind": "agent",
+   "id": "claude-code",
+   "class": "cloud"
+  },
+  "dataClass": "normal",
+  "data": {
+   "runner": "claude-code",
+   "task": "open the syllabus"
+  }
+ },
+ {
+  "v": 1,
+  "id": "e2",
+  "seq": 2,
+  "at": "2026-11-05T03:00:01Z",
+  "type": "plan.set",
+  "actor": {
+   "kind": "agent",
+   "id": "claude-code",
+   "class": "cloud"
+  },
+  "dataClass": "normal",
+  "data": {
+   "steps": [
+    "read syllabus",
+    "list gaps",
+    {
+     "text": "draft fixes",
+     "status": "todo"
+    }
+   ]
+  }
+ },
+ {
+  "v": 1,
+  "id": "e3",
+  "seq": 3,
+  "at": "2026-11-05T03:00:02Z",
+  "type": "workspace.open",
+  "actor": {
+   "kind": "agent",
+   "id": "claude-code",
+   "class": "cloud"
+  },
+  "dataClass": "normal",
+  "data": {
+   "workspace": "write",
+   "link": "#doc=Teaching/syllabus.docx&ws=write"
+  }
+ },
+ {
+  "v": 1,
+  "id": "e4",
+  "at": "2026-11-05T03:00:03Z",
+  "type": "message.delta",
+  "actor": {
+   "kind": "agent",
+   "id": "opencode",
+   "class": "local"
+  },
+  "dataClass": "student",
+  "data": {
+   "messageId": "m1",
+   "text": "The thesis in paragraph 2"
+  }
+ },
+ {
+  "v": 1,
+  "id": "e5",
+  "at": "2026-11-05T03:00:04Z",
+  "type": "state.delta",
+  "actor": {
+   "kind": "system",
+   "id": "shell"
+  },
+  "dataClass": "normal",
+  "data": {
+   "patch": [
+    {
+     "op": "replace",
+     "path": "/mode",
+     "value": "suggest"
+    }
+   ]
+  }
+ },
+ {
+  "v": 1,
+  "id": "e6",
+  "at": "2026-11-05T03:00:05Z",
+  "type": "notify.request",
+  "actor": {
+   "kind": "system",
+   "id": "shell"
+  },
+  "dataClass": "student",
+  "data": {
+   "urgency": "normal",
+   "summary": "3 papers waiting",
+   "countsOnly": true
+  }
+ },
+ {
+  "v": 1,
+  "id": "e7",
+  "at": "2026-11-05T03:00:06Z",
+  "type": "read.cursor",
+  "actor": {
+   "kind": "user",
+   "id": "owner"
+  },
+  "dataClass": "normal",
+  "data": {
+   "upTo": "e6"
+  }
+ },
+ {
+  "v": 1,
+  "id": "e8",
+  "at": "2026-11-05T03:00:07Z",
+  "type": "ws.grade.stage",
+  "actor": {
+   "kind": "agent",
+   "id": "grader",
+   "class": "local"
+  },
+  "dataClass": "student",
+  "data": {
+   "stage": "evidence"
+  }
+ },
+ {
+  "v": 1,
+  "id": "e9",
+  "at": "2026-11-05T09:40:00Z",
+  "session": "s1",
+  "segment": "seg-2",
+  "type": "session.segment",
+  "actor": {
+   "kind": "system",
+   "id": "shell"
+  },
+  "dataClass": "normal",
+  "data": {
+   "action": "start",
+   "segmentId": "seg-2",
+   "previous": "seg-1",
+   "reason": "idle",
+   "gapSeconds": 50400,
+   "brief": {
+    "text": "Grading paper 03 half done; Module 4 on a branch.",
+    "openQuestions": [
+     "APA slips: comments only?"
+    ],
+    "activeWorkspace": "grade",
+    "sourceRange": {
+     "from": 120,
+     "to": 311
+    }
+   }
+  }
+ }
+]

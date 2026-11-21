@@ -1,0 +1,26 @@
+/* Neon theme for the Board (Coding). Plain CSS loaded after the app's own: it re-points the palette variables that Tailwind utilities read,
+   so no rebuild is needed. Status colors (green/amber/red) are left alone. */
+:root{--cy:#13d9ff;--vi:#8b5cf6;--ma:#e254c7;--hue:#6fa0ff;
+  --color-blue-300:#b9c8ff;--color-blue-400:#8aa4ff;--color-blue-500:#6a7cf4;--color-blue-600:#5a64e0;--color-blue-900:#262d6e;--color-blue-50:#eef0ff;
+  --color-primary:#6a7cf4;--color-ring:#13d9ff;
+  --color-zinc-100:#eef0f8;--color-zinc-200:#dfe3f0;--color-zinc-300:#c7cde0;--color-zinc-400:#9099b3;--color-zinc-500:#6c7592;--color-zinc-600:#4b5471;--color-zinc-700:#2c3550;--color-zinc-800:#1a2136;--color-zinc-900:#111726;
+  --color-sky-400:#4fd8ee;--color-sky-500:#13c4e8;--color-cyan-400:#4fd8ee}
+.dark{--color-background:#0b0f1a;--color-card:#121827;--color-card-foreground:#f0f3fb;--color-popover:#121827;--color-muted:#171e30;--color-muted-foreground:#9aa3bd;--color-border:#262f47;--color-accent:#222c47;
+  --color-primary:#6a7cf4;--color-ring:#13d9ff;--column-bg:#0f1524;--code-bg:#141b2d;--prose-code-bg:#222c47}
+:root:not(.dark){--color-background:#f3f5fb;--color-border:#d9deea;--color-muted:#e9edf7;--color-muted-foreground:#5d6577;--column-bg:#eaeef8;--color-accent:#e4e9f7}
+body{background:radial-gradient(760px 380px at 12% -4%,color-mix(in srgb,var(--cy) 18%,transparent),transparent 70%),radial-gradient(700px 360px at 90% 0,color-mix(in srgb,var(--vi) 16%,transparent),transparent 72%),var(--color-background);background-attachment:fixed}
+/* title bar: glass with the brand-gradient edge, tinted in the Coding hue */
+header.sticky,header[class*="sticky"]{background:linear-gradient(90deg,color-mix(in srgb,var(--hue) 18%,#111726),color-mix(in srgb,var(--hue) 5%,#111726))!important;border-bottom:0!important;box-shadow:none!important}
+header.sticky::after,header[class*="sticky"]::after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;background:linear-gradient(90deg,var(--cy),var(--vi) 55%,var(--ma));opacity:.85}
+:root:not(.dark) header[class*="sticky"]{background:linear-gradient(90deg,color-mix(in srgb,var(--hue) 16%,#fff),color-mix(in srgb,var(--hue) 4%,#fff))!important}
+/* primary buttons and the logo tile: the brand gradient */
+.bg-blue-500,.bg-blue-600,.bg-primary{background-image:linear-gradient(115deg,#5b7cf6,var(--vi) 60%,#c25bd8);box-shadow:0 4px 14px -6px color-mix(in srgb,var(--vi) 80%,transparent)}
+.hover\:bg-blue-600:hover,.hover\:bg-blue-500:hover{filter:brightness(1.08)}
+/* columns and cards: rounder, a hue-tinted edge, a soft glow on hover */
+[class*="rounded-xl"],[class*="rounded-lg"].border{border-color:color-mix(in srgb,var(--hue) 22%,var(--color-border))}
+.bg-card{border-radius:14px}
+.bg-card:hover{box-shadow:0 8px 24px -12px color-mix(in srgb,var(--vi) 60%,transparent)}
+dialog,[role="dialog"]{border-radius:16px}
+[role="dialog"]{border:1.5px solid transparent;background:linear-gradient(var(--color-popover),var(--color-popover)) padding-box,linear-gradient(135deg,var(--cy),var(--vi) 55%,var(--ma)) border-box}
+*:focus-visible{outline-color:var(--cy)}
+::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--hue) 45%,transparent)}

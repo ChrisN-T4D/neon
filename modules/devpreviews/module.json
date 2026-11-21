@@ -1,0 +1,9 @@
+{
+  "id": "devPreviews",
+  "label": "Dev previews",
+  "default": false,
+  "summary": "Dev servers you are working on, shown in the Stage at /dev/<id>/ behind Neon's sign-in (no separate exposure). Optionally the dev app signs you in as you. Listed in config/modules.json (see docs).",
+  "settings": {
+    "apps": "[ { \"id\", \"label\", \"target\": \"http://host:port\", \"aliases\": [other addresses the app uses], \"sso\": { \"token\": \"<name in Settings > Tokens>\" } } ]"
+  }
+}

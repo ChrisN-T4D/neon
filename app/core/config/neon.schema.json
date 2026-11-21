@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://neon.local/schema/neon.json",
+  "title": "Neon configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema URI for this config file."
+    },
+    "owner": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Who this Neon belongs to: the name the assistants use, and the sign-in user name.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the owner."
+        },
+        "user": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,39}$",
+          "description": "Owner username."
+        }
+      }
+    },
+    "timezone": {
+      "type": "string",
+      "minLength": 1,
+      "description": "IANA timezone identifier."
+    },
+    "publicUrl": {
+      "$ref": "#/$defs/url",
+      "description": "Public base URL of the Neon instance."
+    },
+    "addons": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "boolean"
+      },
+      "description": "Which add-ons and modules are on. The names are checked against Neon's add-ons and the module manifests when the config is loaded.",
+      "propertyNames": {
+        "pattern": "^[a-z][A-Za-z0-9]{1,30}$"
+      }
+    },
+    "localModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Local LLM provider settings.",
+      "properties": {
+        "baseUrl": {
+          "$ref": "#/$defs/url",
+          "description": "Base URL of the local model API."
+        },
+        "model": {
+          "type": "string",
+          "description": "Default model identifier."
+        },
+        "visionModel": {
+          "type": "string",
+          "description": "Vision-capable model identifier."
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "API key for the local model provider."
+        }
+      }
+    },
+    "websearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Web search backend settings.",
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/url",
+          "description": "URL of the web search service."
+        }
+      }
+    },
+    "homeAssistant": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Home Assistant integration settings.",
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/url",
+          "description": "URL of the Home Assistant instance."
+        },
+        "todoLists": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Home Assistant todo list identifiers."
+        },
+        "calendars": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Home Assistant calendar identifiers."
+        }
+      }
+    },
+    "nextcloud": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Nextcloud integration settings.",
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/url",
+          "description": "URL of the Nextcloud instance."
+        },
+        "user": {
+          "type": "string",
+          "description": "Nextcloud username."
+        }
+      }
+    },
+    "remotes": {
+      "type": "object",
+      "description": "Devices reached over ssh: name -> ssh target (user@host or an ssh config alias). Paired nodes are preferred when connected.",
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_][A-Za-z0-9._@-]{0,120}$",
+        "description": "ssh target; never starts with '-', so it cannot pass an option to ssh."
+      }
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      },
+      "description": "Settings for each switched-on module, by module id (each module's manifest says what it needs)."
+    }
+  },
+  "$defs": {
+    "url": {
+      "type": "string",
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "pattern": "^https?://"
+        }
+      ],
+      "description": "Empty string or an http(s) URL."
+    }
+  }
+}

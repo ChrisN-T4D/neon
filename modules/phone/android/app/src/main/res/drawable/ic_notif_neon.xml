@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Neon's rounded alien face; the eyes and smile are transparent cut-outs. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,2.75
+            C7.3,2.75 3.75,6.35 3.75,10.85
+            C3.75,15.05 6.25,17.45 9.15,18.75
+            L10.35,21.1 C10.9,22.15 13.1,22.15 13.65,21.1
+            L14.85,18.75 C17.75,17.45 20.25,15.05 20.25,10.85
+            C20.25,6.35 16.7,2.75 12,2.75 Z
+            M9.3,10.45 A1.35,1.35 0,1 0,6.6 10.45 A1.35,1.35 0,1 0,9.3 10.45 Z
+            M17.4,10.45 A1.35,1.35 0,1 0,14.7 10.45 A1.35,1.35 0,1 0,17.4 10.45 Z
+            M8.8,14.3 C10.35,15.65 13.65,15.65 15.2,14.3
+            C14.5,16.55 9.5,16.55 8.8,14.3 Z" />
+</vector>

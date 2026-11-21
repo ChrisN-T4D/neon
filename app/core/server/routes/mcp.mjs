@@ -1,0 +1,67 @@
+// Routes: mcp. Returns NEXT when the request is not one of these, so the next group is tried.
+import { DIAGRAM_TOOL, buildDiagram } from '../../chat/diagram-tool.mjs';
+import { HISTORY_TOOL, readConversation } from '../../chat/history-tool.mjs';
+import { TOOL as OPEN_TOOL, ASK_TOOL, buildOpen } from '../../chat/open-tool.mjs';
+import { pausedText, redact } from '../../policy/policy.mjs';
+import { NEXT } from './next.mjs';
+
+export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, asPrivate, publish, json, body }, { req, res, parts, who }) {
+      if (parts[0] === 'mcp' && parts[1] === 'shell') { // the screen-switching tool for the chat assistants (JSON-RPC over HTTP)
+        if (who.kind !== 'agent') return json(res, 403, { error: 'this endpoint is for the assistants' });
+        if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
+        const rq = await body(req), rid = rq.id, rpc = (result) => json(res, 200, { jsonrpc: '2.0', id: rid, result });
+        if (rid === undefined) { res.writeHead(202); return res.end(); }
+        if (rq.method === 'initialize') return rpc({ protocolVersion: rq.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'shell', version: '1.0' } });
+        if (rq.method === 'ping') return rpc({});
+        if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(gateway ? gateway.list() : [])] });
+        // Where this engine's tool output goes: the session its token belongs to (main, or one document session; document events are always private).
+        const toolSession = who.docSession ?? 'main', toSession = (ev) => (toolSession === 'main' ? ev : asPrivate(ev));
+        const publishTool = (ev) => publish(toolSession, toSession(ev));
+        if (rq.method === 'tools/call' && asks) { // a card is waiting for the user: this engine may not do anything else, whatever the tool (also catches the rest of a parallel batch)
+          const p = asks.checkPaused(who);
+          if (p) return rpc({ content: [{ type: 'text', text: pausedText(p.kind) }], isError: true });
+        }
+        if (rq.method === 'tools/call' && rq.params?.name === 'conversation_history') {
+          try {
+            // Session comes only from the authenticated token. Never accept a session from tool arguments.
+            const result = readConversation(store.since(toolSession, 0), rq.params.arguments ?? {}, who, redact);
+            return rpc({ content: [{ type: 'text', text: JSON.stringify(result) }], isError: false });
+          } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message) }], isError: true }); }
+        }
+        if (rq.method === 'tools/call' && toolSession !== 'main' && ['open_workspace', 'show_diagram'].includes(rq.params?.name)) return rpc({ content: [{ type: 'text', text: 'This tool changes the main Neon screens, so it is not available in a document chat. Answer in text here.' }], isError: true });
+        if (rq.method === 'tools/call' && rq.params?.name === 'open_workspace') {
+          try {
+            const ev = buildOpen(rq.params.arguments ?? {}, who);
+            if (!publishTool(ev)) throw Object.assign(new Error('could not publish'), { tool: true });
+            return rpc({ content: [{ type: 'text', text: `Asked the user's screen to open ${ev.data.label}. They sees a 5-second prompt and can cancel it.` }], isError: false });
+          } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message) }], isError: true }); }
+        }
+        if (rq.method === 'tools/call' && rq.params?.name === 'show_diagram') {
+          try {
+            const ev = buildDiagram(rq.params.arguments ?? {}, who);
+            if (!publishTool(ev)) throw Object.assign(new Error('could not publish'), { tool: true });
+            return rpc({ content: [{ type: 'text', text: `Drew ${ev.data.nodes.length} nodes beside the chat. Calling show_diagram again replaces it.` }], isError: false });
+          } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message) }], isError: true }); }
+        }
+        if (rq.method === 'tools/call' && gateway && gateway.has(rq.params?.name)) { // the unified toolbox: same tools, same policy, for every assistant
+          try {
+            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}) });
+            if (r.ev && !publishTool(r.ev)) throw Object.assign(new Error('could not publish the approval card'), { tool: true });
+            return rpc({ content: [{ type: 'text', text: String(r.text).slice(0, 62000) }], isError: false });
+          } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message).slice(0, 2000) }], isError: true }); }
+        }
+        if (rq.method === 'tools/call' && asks && (rq.params?.name === 'ask_user' || rq.params?.name === 'propose_action')) {
+          try {
+            const a = rq.params.arguments ?? {};
+            // `gateway_call` carries a `caller` (user + class) that decides which rules apply when the card is approved. Only the gateway may raise one, from
+            // the caller it knows; an engine proposing one itself could name any class it likes (audit F07).
+            if (rq.params.name === 'propose_action' && a.type === 'gateway_call') throw Object.assign(new Error('gateway_call is not a proposal you can make; call the gateway tool itself (run_command, write_file, ...) and it raises the card when one is needed'), { tool: true });
+            const ev = rq.params.name === 'ask_user' ? asks.buildQuestion(a, who) : await asks.buildApproval(a, who);
+            if (!publishTool(ev)) throw Object.assign(new Error('could not publish'), { tool: true });
+            return rpc({ content: [{ type: 'text', text: ev.data.kind === 'approval' ? 'Proposed. The user sees a card and the shell will carry it out only if they approve. End your turn now; do not claim it is done.' : 'Asked. Their answer will arrive as their next message. End your turn now.' }], isError: false });
+          } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message) }], isError: true }); }
+        }
+        return json(res, 200, { jsonrpc: '2.0', id: rid, error: { code: -32601, message: 'method not found' } });
+      }
+  return NEXT;
+}

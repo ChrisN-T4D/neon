@@ -1,0 +1,219 @@
+tools:
+  phone.notify:
+    description: Post a notification to the phone's notification shade.
+    tier: auto
+    args_schema:
+      type: object
+      properties:
+        text:
+          type: string
+        title:
+          type: string
+        channel:
+          type: string
+          default: agent
+      required:
+        - text
+      additionalProperties: false
+    returns: "{posted:true}"
+  phone.speak:
+    description: Speak text aloud using the phone's TTS engine.
+    tier: auto
+    args_schema:
+      type: object
+      properties:
+        text:
+          type: string
+          maxLength: 500
+        lang:
+          type: string
+      required:
+        - text
+      additionalProperties: false
+    returns: "{spoken:true}"
+  phone.ring:
+    description: Make the phone ring for a specified duration.
+    tier: auto
+    args_schema:
+      type: object
+      properties:
+        seconds:
+          type: integer
+          minimum: 1
+          maximum: 60
+          default: 20
+        override_silent:
+          type: boolean
+          default: true
+      additionalProperties: false
+    returns: "{started:true}"
+  phone.torch:
+    description: Turn the phone's flashlight on, off, or toggle it.
+    tier: auto
+    args_schema:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+            - "on"
+            - "off"
+            - toggle
+      required:
+        - state
+      additionalProperties: false
+    returns: "{state}"
+  phone.launch_app:
+    description: Launch an app by package name or URI.
+    tier: auto
+    args_schema:
+      type: object
+      oneOf:
+        - required:
+            - package
+        - required:
+            - uri
+      properties:
+        package:
+          type: string
+        uri:
+          type: string
+      additionalProperties: false
+    returns: "{launched:true}"
+  phone.battery:
+    description: Get the current battery level and charging status.
+    tier: auto
+    args_schema:
+      type: object
+      properties: {}
+      additionalProperties: false
+    returns: "{percent, charging}"
+  phone.location:
+    description: Get the phone's current location.
+    tier: auto
+    tier_overrides:
+      precision=fine: confirm
+    args_schema:
+      type: object
+      properties:
+        precision:
+          type: string
+          enum:
+            - coarse
+            - fine
+          default: coarse
+      additionalProperties: false
+    returns: "{lat, lon, accuracy_m, ts}"
+  phone.clipboard_get:
+    description: Read the current contents of the phone's clipboard.
+    tier: confirm
+    args_schema:
+      type: object
+      properties: {}
+      additionalProperties: false
+    returns: "{text}"
+  phone.read_notifications:
+    description: Read recent notifications from the phone.
+    tier: confirm
+    args_schema:
+      type: object
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+        since_ts:
+          type: integer
+          minimum: 0
+          description: Epoch milliseconds; only notifications posted after this are returned.
+        packages:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+      additionalProperties: false
+    returns: "[{package, title, text, ts} | {package, ts, redacted:true}]"
+  phone.send_sms:
+    description: Send an SMS message to an allowlisted recipient.
+    tier: confirm
+    extra_confirm: biometric
+    milestone: M3
+    args_schema:
+      type: object
+      properties:
+        to:
+          type: string
+        text:
+          type: string
+      required:
+        - to
+        - text
+      additionalProperties: false
+    returns: "{sent:true}"
+  phone.screen_context:
+    description: Get the current screen context, optionally including a screenshot.
+    tier: confirm
+    milestone: M3
+    args_schema:
+      type: object
+      properties:
+        include_screenshot:
+          type: boolean
+      additionalProperties: false
+    returns: "{text, screenshot_b64?}"
+  phone.approval:
+    description: >-
+      Show one of the shell's approval cards as a notification (an `approval` frame, not a tool call). mode quick = Approve and Deny buttons;
+      mode details = Open details and Deny, Approve only on the opened card. The phone answers through the gateway to the shell, never to the
+      caller. Only the shell's own agent is given this tool (a "*" allowlist does not include it).
+    tier: auto
+    args_schema:
+      type: object
+      properties:
+        askId:
+          type: string
+          pattern: "^[A-Za-z0-9._:-]{1,120}$"
+        question:
+          type: string
+          minLength: 1
+          maxLength: 400
+        details:
+          type: array
+          maxItems: 10
+          items:
+            type: string
+            maxLength: 500
+          default: []
+        reason:
+          type: string
+          maxLength: 300
+        mode:
+          type: string
+          enum:
+            - quick
+            - details
+        expires_ms:
+          type: integer
+          minimum: 1000
+          maximum: 3600000
+          description: Time left before the card is denied, in milliseconds (not a clock time).
+      required:
+        - askId
+        - question
+        - mode
+        - expires_ms
+      additionalProperties: false
+    returns: "{sent:true}"
+  phone.approval_cancel:
+    description: Take an approval card's notification (and open card) down on the phone because it was answered elsewhere or expired. Shell agent only.
+    tier: auto
+    args_schema:
+      type: object
+      properties:
+        askId:
+          type: string
+          pattern: "^[A-Za-z0-9._:-]{1,120}$"
+      required:
+        - askId
+      additionalProperties: false
+    returns: "{sent:true}"

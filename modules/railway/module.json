@@ -1,0 +1,8 @@
+{
+  "id": "railway",
+  "label": "Railway",
+  "default": false,
+  "summary": "Your Railway projects: the railway_api tool queries Railway's API with your token (the assistants never see it); any change asks you first. Paste a Railway token in Settings > Tokens as \"railway\" and add a railway-api credential (see docs).",
+  "gateway": { "tools": "railway_api" },
+  "settings": {}
+}

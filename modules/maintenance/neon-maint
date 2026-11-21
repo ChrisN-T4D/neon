@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""neon-maint: look after this Neon install from the maintenance channel.
+
+  neon-maint status                 every container of this install: state and health
+  neon-maint logs SERVICE [-n 200]  the last lines of one service's log (neon, engines, board, memq, ...)
+  neon-maint restart SERVICE        restart one service (a change in config/ takes effect this way: restart neon)
+  neon-maint where                  where the install, its config and the workspace are, and what is hidden here
+
+It talks to Docker only through the maintenance Docker guard, which allows exactly these: list, inspect, logs, restart, all for this
+install's containers. A change to .env, compose.yaml or the code needs the machine itself: ./neon up there.
+"""
+import json, os, struct, sys, urllib.error, urllib.parse, urllib.request
+
+GUARD = os.environ.get("MAINT_DOCKER", "http://maint-docker:2375").rstrip("/")
+INSTALL = os.environ.get("MAINT_INSTALL_DIR", "/neon")
+
+
+def api(method, path, raw=False):
+    req = urllib.request.Request(GUARD + path, method=method, data=b"" if method == "POST" else None)
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        msg = e.read().decode(errors="replace")
+        try:
+            msg = json.loads(msg).get("message", msg)
+        except ValueError:
+            pass
+        sys.exit(f"neon-maint: {msg.strip() or f'HTTP {e.code}'}")
+    except urllib.error.URLError as e:
+        sys.exit(f"neon-maint: the Docker guard is not answering ({e.reason}); is the maint-docker container running?")
+    return body if raw else (json.loads(body) if body else None)
+
+
+def containers():
+    return api("GET", "/containers/json?all=1")
+
+
+def service_of(c):
+    return (c.get("Labels") or {}).get("com.docker.compose.service", "?")
+
+
+def find(service):
+    hits = [c for c in containers() if service_of(c) == service]
+    if not hits:
+        sys.exit(f"neon-maint: no service called {service!r}. Services: {', '.join(sorted({service_of(c) for c in containers()}))}")
+    return hits[0]
+
+
+def demux(raw):
+    """Docker's log stream: 8-byte frame headers (stream, size) unless the container has a TTY."""
+    out, i = [], 0
+    if len(raw) >= 8 and raw[0] in (0, 1, 2) and raw[1:4] == b"\0\0\0":
+        while i + 8 <= len(raw):
+            size = struct.unpack(">I", raw[i + 4:i + 8])[0]
+            out.append(raw[i + 8:i + 8 + size]); i += 8 + size
+        return b"".join(out)
+    return raw
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip()); return 0
+    cmd = argv[0]
+    if cmd == "status":
+        rows = sorted(containers(), key=service_of)
+        for c in rows:
+            print(f"{service_of(c):<16} {c.get('State', '?'):<10} {c.get('Status', '')}")
+        return 0
+    if cmd == "logs" and len(argv) >= 2:
+        n = argv[argv.index("-n") + 1] if "-n" in argv else "200"
+        c = find(argv[1])
+        sys.stdout.write(demux(api("GET", f"/containers/{c['Id']}/logs?{urllib.parse.urlencode({'tail': n, 'timestamps': 1})}", raw=True)).decode(errors="replace"))
+        return 0
+    if cmd == "restart" and len(argv) == 2:
+        c = find(argv[1]); api("POST", f"/containers/{c['Id']}/restart"); print(f"restarted {argv[1]}"); return 0
+    if cmd == "where":
+        print(f"install (git repo, read-write): {INSTALL}\n  config: {INSTALL}/config (neon.json from setup, modules.json yours)\n  compose: {INSTALL}/compose.yaml, {INSTALL}/.env\n"
+              f"workspace: {os.environ.get('HOME', '~')}/workspace\nhidden here: {INSTALL}/secrets, {INSTALL}/authelia/config, {INSTALL}/traefik/dynamic/certs")
+        return 0
+    print(__doc__.strip(), file=sys.stderr); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,49 @@
+/* Neon theme for the workbench (Writing & Grading). Loaded after the app's own CSS; the `html[lang]` prefix outranks its selectors,
+   including the dark-theme rules. Verdict and overlay colors (green/amber/red underlines, card kinds) are left alone on purpose. */
+html[lang]{--cy:#13d9ff;--vi:#8b5cf6;--ma:#e254c7;--blue:#5b6cf0;--line:#d9deea;--mute:#5d6577;--bg:#f3f5fb;--hue:#8b5cf6}
+html[data-theme="dark"][lang]{--blue:#9db4ff;--line:#2a3247;--mute:#9aa3b8;--bg:#0b0f1a;--hue:#b79bff}
+html[lang] body{background:radial-gradient(760px 380px at 12% -4%,color-mix(in srgb,var(--cy) 18%,transparent),transparent 70%),radial-gradient(700px 360px at 90% 0,color-mix(in srgb,var(--vi) 16%,transparent),transparent 72%),var(--bg);background-attachment:fixed}
+/* the toolbar and sub-bars are titled bars in the hue of Writing (violet) */
+html[lang] body header{position:relative;background:linear-gradient(90deg,color-mix(in srgb,var(--hue) 16%,#fff),color-mix(in srgb,var(--hue) 4%,#fff));border-bottom:1px solid color-mix(in srgb,var(--hue) 26%,var(--line))}
+html[data-theme="dark"][lang] body header{background:linear-gradient(90deg,color-mix(in srgb,var(--hue) 20%,#151a26),color-mix(in srgb,var(--hue) 5%,#151a26))}
+html[lang] body header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:linear-gradient(90deg,var(--cy),var(--vi) 55%,var(--ma));opacity:.8}
+html[lang] body .ovbar{background:color-mix(in srgb,var(--hue) 5%,#fff)}html[data-theme="dark"][lang] body .ovbar{background:#141a27}
+html[lang] body .rail,html[lang] body .plist{background:color-mix(in srgb,var(--hue) 3%,#fff);border-color:color-mix(in srgb,var(--hue) 20%,var(--line))}
+html[data-theme="dark"][lang] body .rail,html[data-theme="dark"][lang] body .plist{background:#121724}
+html[lang] body .rail nav{background:linear-gradient(180deg,color-mix(in srgb,var(--hue) 12%,transparent),transparent)}
+html[lang] body .rail nav button{background:transparent}
+html[lang] body .rail nav button.on{background:color-mix(in srgb,var(--hue) 14%,transparent);color:color-mix(in srgb,var(--hue) 80%,var(--ink));border-bottom:2px solid transparent;border-image:linear-gradient(90deg,var(--cy),var(--vi),var(--ma)) 1}
+html[data-theme="dark"][lang] body .rail nav button.on{color:#d3c6ff}
+/* one button language: hover glows, primary is the brand gradient, segmented switches share it */
+html[lang] body button{border-radius:9px;transition:border-color .12s,background .12s}
+html[lang] body button:hover:not(:disabled){border-color:var(--cy);color:inherit;background:color-mix(in srgb,var(--cy) 8%,transparent)}
+html[lang] body button.go,html[lang] body .wsw button.on{background:linear-gradient(115deg,#5b7cf6,var(--vi) 60%,#c25bd8);border-color:transparent;color:#fff;box-shadow:0 4px 14px -6px color-mix(in srgb,var(--vi) 80%,transparent)}
+html[lang] body button.go:hover:not(:disabled){color:#fff;filter:brightness(1.08);background:linear-gradient(115deg,#5b7cf6,var(--vi) 60%,#c25bd8)}
+html[lang] body .wsw{border-radius:10px;border-color:color-mix(in srgb,var(--hue) 35%,var(--line))}
+html[lang] body .wsw button{border-radius:0}
+html[lang] body .chip{background:color-mix(in srgb,var(--hue) 16%,transparent);color:color-mix(in srgb,var(--hue) 80%,var(--ink))}
+html[lang] body .chip.live{background:color-mix(in srgb,#10a37f 18%,transparent);color:#0b7a5e}
+html[data-theme="dark"][lang] body .chip.live{color:#3ee0b0}
+/* cards and panels: rounder, quiet hue on the border; the colored left edge (card kind) stays */
+html[lang] body .card,html[lang] body .steer,html[lang] body .stages,html[lang] body .stylebox,html[lang] body .isettings,html[lang] body .recap,html[lang] body .working,html[lang] body .local-note,html[lang] body .finished,html[lang] body .wb-bubble{border-radius:12px}
+html[lang] body .card{border-top-color:color-mix(in srgb,var(--hue) 18%,var(--line));border-right-color:color-mix(in srgb,var(--hue) 18%,var(--line));border-bottom-color:color-mix(in srgb,var(--hue) 18%,var(--line))}
+html[lang] body .card:hover{box-shadow:0 6px 20px -10px color-mix(in srgb,var(--vi) 60%,transparent)}
+html[lang] body .recap{background:color-mix(in srgb,var(--cy) 9%,#fff);border-color:color-mix(in srgb,var(--cy) 30%,var(--line))}
+html[data-theme="dark"][lang] body .recap{background:color-mix(in srgb,var(--cy) 10%,#121823);color:#cfe6ff}
+html[lang] body h3{color:color-mix(in srgb,var(--hue) 70%,var(--ink));text-transform:none;font-size:13px;letter-spacing:0;font-weight:650}
+html[lang] body .bubble.me{background:linear-gradient(135deg,color-mix(in srgb,var(--vi) 20%,#fff),color-mix(in srgb,var(--cy) 14%,#fff))}
+html[data-theme="dark"][lang] body .bubble.me{background:linear-gradient(135deg,color-mix(in srgb,var(--vi) 24%,#161b29),color-mix(in srgb,var(--cy) 12%,#161b29))}
+html[lang] body .bubble{border-radius:14px 14px 4px 14px}html[lang] body .bubble.it{border-radius:14px 14px 14px 4px}
+html[lang] body .bar > div{background:linear-gradient(90deg,var(--cy),var(--vi))}
+/* dialogs */
+html[lang] body .modal{backdrop-filter:blur(3px)}
+html[lang] body .picker{border:1.5px solid transparent;border-radius:16px;background:linear-gradient(#fff,#fff) padding-box,linear-gradient(135deg,var(--cy),var(--vi) 55%,var(--ma)) border-box}
+html[data-theme="dark"][lang] body .picker{background:linear-gradient(#161b29,#161b29) padding-box,linear-gradient(135deg,var(--cy),var(--vi) 55%,var(--ma)) border-box}
+html[lang] body .login{background:linear-gradient(#fff,#fff) padding-box,linear-gradient(135deg,var(--cy),var(--vi) 55%,var(--ma)) border-box;border:1.5px solid transparent;border-radius:18px;padding:22px 24px}
+html[data-theme="dark"][lang] body .login{background:linear-gradient(#161b29,#161b29) padding-box,linear-gradient(135deg,var(--cy),var(--vi) 55%,var(--ma)) border-box}
+html[lang] body input:focus-visible,html[lang] body textarea:focus-visible,html[lang] body select:focus-visible,html[lang] body button:focus-visible{outline:2px solid var(--cy);outline-offset:2px}
+html[lang] body *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--hue) 45%,transparent) transparent}
+
+/* Ending a document chat is a separate, destructive action. */
+html[lang] body button.end-chat{background:#b42332;border-color:#b42332;color:#fff;box-shadow:none}
+html[lang] body button.end-chat:hover:not(:disabled){background:#941c29;border-color:#941c29;color:#fff}

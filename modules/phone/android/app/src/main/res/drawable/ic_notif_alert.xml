@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- A rounded, pointed Neon badge with a transparent exclamation mark. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,2.5
+            C12.75,2.5 13.45,2.9 13.85,3.55
+            L20.35,8.7 C21.05,9.25 21.45,10.1 21.3,10.95
+            L20.2,17.8 C20.05,18.7 19.35,19.4 18.45,19.55
+            L12.55,20.6 C12.2,20.65 11.8,20.65 11.45,20.6
+            L5.55,19.55 C4.65,19.4 3.95,18.7 3.8,17.8
+            L2.7,10.95 C2.55,10.1 2.95,9.25 3.65,8.7
+            L10.15,3.55 C10.55,2.9 11.25,2.5 12,2.5 Z
+            M11.05,7.1 L12.95,7.1 L12.75,13.65 L11.25,13.65 Z
+            M11.05,15.2 A0.95,0.95 0,1 0,12.95 15.2 A0.95,0.95 0,1 0,11.05 15.2 Z" />
+</vector>

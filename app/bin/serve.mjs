@@ -1,0 +1,392 @@
+#!/usr/bin/env node
+// Runs Neon: the session service, the chat, the one gateway every engine uses, and Home. Everything install-specific comes from config.mjs
+// (neon.json in the config folder, written by `./neon setup`, plus environment overrides). Add-ons that are off are simply not built.
+import { readFileSync, existsSync, writeFileSync, appendFileSync, mkdirSync, statfsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { homedir } from 'node:os';
+import { config, addon, localModel, CFG_DIR, DATA_DIR, WORKSPACE, ADDONS, OWNER, OWNER_ID } from '../core/config/index.mjs';
+import { createSessionServer } from '../core/server/server.mjs';
+import { installCrashGuards, ensurePrivateDir } from '../core/server/safety.mjs';
+import { startLoopWatchdog } from '../core/server/loop-guard.mjs';
+import { createOidc } from '../core/auth/oidc.mjs';
+import { createProxy, TERMINAL_CSP } from '../core/proxy/proxy.mjs';
+import { startTerminal } from '../core/proxy/terminal.mjs';
+import { buildChatRunners } from '../core/engines/runners.mjs';
+import { ChatManager } from '../core/chat/manager.mjs';
+import { makeBrief } from '../core/chat/brief.mjs';
+import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
+import { createRolesStore } from '../core/engines/engine-roles.mjs';
+import { createPersonaStore } from '../core/chat/persona-store.mjs';
+import { createRulesStore } from '../core/policy/rules-store.mjs';
+import { createElevation } from '../core/policy/elevation.mjs';
+import { createAdminCode } from '../core/policy/admin-code.mjs';
+import { setElevationCheck, redact, isSecretPath, isStudentPath } from '../core/policy/policy.mjs';
+import { describeLogic, describeTools } from '../core/policy/rules-describe.mjs';
+import { AttachmentStore } from '../core/chat/attachments.mjs';
+import { buildHome } from '../core/home/home.mjs';
+import { doneSource } from '../core/home/done.mjs';
+import { claudeUsageSource } from '../core/home/claude-usage.mjs';
+import { codexUsageSource } from '../core/home/codex-usage.mjs';
+import { createDismissals } from '../core/home/dismissed.mjs';
+import { upcomingSource, chatSource, boardSource } from '../core/home/sources.mjs';
+import { HomeAssistant, loadHaConfig } from '../core/home/ha.mjs';
+import { createActions } from '../core/home/actions.mjs';
+import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { mcpCall, mcpTools } from '../core/home/mcp.mjs';
+import { createCardGate, createRoutingLog } from '../core/chat/card-gate.mjs';
+import { createDevices } from '../devices/devices.mjs';
+import { createGateway } from '../core/gateway/gateway.mjs';
+import { createCredentials } from '../core/gateway/credentials.mjs';
+import { createTokenStore } from '../core/gateway/token-store.mjs';
+import { createWeb } from '../core/gateway/web.mjs';
+import { createNextcloud } from '../core/gateway/nextcloud.mjs';
+import { createBrowser, launchChromium } from '../core/gateway/browser.mjs';
+import { Scheduler } from '../jobs/scheduler.mjs';
+import { TASKS } from '../jobs/kinds/index.mjs';
+import { haAllowList } from '../core/home/ha-tools.mjs';
+import { connectionList } from '../core/gateway/connections.mjs';
+import { createMaintenance } from '../core/maintenance.mjs';
+import { createCadFiles } from '../core/cad-files.mjs';
+import { createRoomOrg } from '../core/gateway/roomorg.mjs';
+import { devApps, createDevProxies } from '../core/proxy/dev-proxy.mjs';
+import { createAutoReview } from '../core/policy/auto-review.mjs';
+import { createSkills } from '../core/gateway/skills.mjs';
+import { createDocumentBridge } from '../core/chat/document-bridge.mjs';
+import { createOAuthToken } from '../core/gateway/oauth-upstream.mjs';
+import { NodeRegistry, NodeHub } from '../devices/hub.mjs';
+import { createPairing } from '../devices/pairing.mjs';
+import { createPhoneApprovals } from '../core/chat/phone-approvals.mjs';
+import { createCurator } from '../memory/curator.mjs';
+import { exportArchive } from '../memory/archive.mjs';
+import { createInstructions } from '../memory/instructions.mjs';
+import { makeRemoteSpawn, engineStatus } from '../core/engines/runners/remote-spawn.mjs';
+
+const CFG = CFG_DIR, DATA = DATA_DIR, HOME = homedir();
+// Docker: commands, engines, the sandbox and the browser run in their own containers (see compose.yaml); this one holds the config and secrets only.
+const DOCKER = process.env.NEON_DOCKER === '1';
+const readSecret = (f) => { try { return readFileSync(f, 'utf8').trim(); } catch { return ''; } };
+installCrashGuards(); // a malformed request or a closed pipe is logged, not fatal
+ensurePrivateDir(CFG); ensurePrivateDir(DATA); // tokens, rules, the chat log and card arguments: owner only
+mkdirSync(WORKSPACE, { recursive: true });
+const audit = (e) => appendFileSync(`${DATA}/audit.jsonl`, JSON.stringify(e) + '\n');
+const lm = localModel(); // { baseUrl, model, visionModel, apiKey } or null
+console.log(`neon: owner ${OWNER} (${OWNER_ID}), time zone ${config.timezone}; add-ons on: ${Object.keys(ADDONS).filter(addon).join(', ') || 'none'}`);
+
+// ---- sign-in. People sign in through the OIDC provider (Authelia in the compose file). Static bearer tokens (tokens.json) are for scripts only.
+let tokens = existsSync(`${CFG}/tokens.json`) ? JSON.parse(readFileSync(`${CFG}/tokens.json`, 'utf8')) : {};
+const secret = (name) => { const f = process.env[`${name}_FILE`]; return f && existsSync(f) ? readFileSync(f, 'utf8').trim() : process.env[name] || ''; };
+const oidcCfg = process.env.NEON_OIDC_ISSUER
+  ? { issuer: process.env.NEON_OIDC_ISSUER, internal_issuer: process.env.NEON_OIDC_INTERNAL_ISSUER || null, client_id: process.env.NEON_OIDC_CLIENT_ID || 'neon', client_secret: secret('NEON_OIDC_CLIENT_SECRET'),
+    redirect_uri: `${config.publicUrl.replace(/\/$/, '')}/auth/callback`, allowed: (process.env.NEON_ALLOWED_USERS || OWNER_ID).split(',').map((x) => x.trim()).filter(Boolean), enabled: true }
+  : existsSync(`${CFG}/oidc.json`) ? JSON.parse(readFileSync(`${CFG}/oidc.json`, 'utf8')) : null;
+let oidc = null;
+if (oidcCfg?.enabled) {
+  if (!oidcCfg.client_secret) throw new Error('OIDC is configured without a client secret (NEON_OIDC_CLIENT_SECRET_FILE)');
+  const keyFile = `${CFG}/session.key`;
+  if (!existsSync(keyFile)) writeFileSync(keyFile, randomBytes(32).toString('base64url'), { mode: 0o600 });
+  oidc = createOidc({ issuer: oidcCfg.issuer, internalIssuer: oidcCfg.internal_issuer, clientId: oidcCfg.client_id, clientSecret: oidcCfg.client_secret, redirectUri: oidcCfg.redirect_uri, allowed: oidcCfg.allowed,
+    sessionKey: readFileSync(keyFile, 'utf8').trim(), secureCookie: oidcCfg.cookie_secure !== false });
+  tokens = Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.kind !== 'ui'));
+  console.log(`sign-in: ${oidcCfg.issuer} (allowed: ${oidcCfg.allowed.join(', ')})`);
+} else console.log('sign-in: no OIDC provider configured; only static tokens from tokens.json work');
+const PORT = Number(process.env.NEON_PORT || 8791);
+
+// Tool-scoped tokens, one per engine: each reaches /mcp/shell (the gateway) and nothing else. Created once, kept in a 600 file.
+const ttFile = `${CFG}/tool-tokens.json`;
+const tt = existsSync(ttFile) ? JSON.parse(readFileSync(ttFile, 'utf8')) : {};
+for (const n of ['claude', 'codex', 'opencode']) tt[n] ??= randomBytes(24).toString('base64url');
+writeFileSync(ttFile, JSON.stringify(tt), { mode: 0o600 });
+tokens = { ...tokens, [tt.claude]: { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.codex]: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.opencode]: { user: 'opencode', kind: 'agent', class: lm ? 'local' : 'cloud', scope: 'mcp-shell' } };
+
+// ---- the walls and who may lift them (Settings > Gateway rules, the Admin button, the admin code). All of it lives in the config folder, behind the secret wall.
+const gatewayRulesStore = createRulesStore({ file: `${CFG}/gateway-rules.json`, home: HOME, audit });
+gatewayRulesStore.read();
+setInterval(() => { try { gatewayRulesStore.refresh(); } catch (e) { console.log(`gateway rules: ${e.message}`); } }, 5000).unref();
+const elevation = createElevation({ file: `${CFG}/elevation.json`, audit });
+setElevationCheck((scope) => elevation.active(scope));
+const adminCode = createAdminCode({ file: `${CFG}/admin-code.json`, audit });
+setInterval(() => { try { elevation.tick(); } catch (e) { console.log(`elevation: ${e.message}`); } }, 5000).unref();
+// Tokens pasted in Settings > Tokens (write-only). Add-ons read theirs by name: homeassistant, nextcloud.
+const tokenStore = createTokenStore({ file: `${CFG}/saved-tokens.json`, audit });
+
+// ---- add-on: Home Assistant (to-dos, calendar, lights and media through its own MCP server)
+const haCfg = loadHaConfig({ config, tokenStore });
+const ha = haCfg ? new HomeAssistant({ ...haCfg, audit }) : null;
+const noHa = { todos: [], calendars: [] }; // what Home and the card executor see when the add-on is off
+const actions = createActions({ ha: ha ?? noHa, audit });
+
+async function upstream(name, cfg, allow) { // the tools an upstream MCP server offers that the gateway re-exports (one that is down is skipped, not fatal)
+  try { const all = await mcpTools(cfg); return { ...cfg, tools: all.filter((t) => allow[t.name]).map((t) => ({ ...t, upstream: t.name, name: allow[t.name].as ?? t.name, tier: allow[t.name].tier ?? 'read', localOnly: !!allow[t.name].localOnly, approveIf: allow[t.name].approveIf, approveNote: allow[t.name].approveNote })) }; }
+  catch (e) { console.log(`gateway: ${name} unavailable (${e.message}); its tools are left out`); return { ...cfg, tools: [] }; }
+}
+const upstreams = {};
+// ---- the Job Board, part of Neon. Its MCP bridge runs in the board container; Neon holds the bridge's token, the board keeps its own API key.
+const BOARD_MCP = process.env.NEON_BOARD_MCP_URL || 'http://board:8952/mcp';
+const boardTok = readSecret(process.env.NEON_BOARD_MCP_TOKEN_FILE || '/run/secrets/board/mcp_token');
+const boardMcp = (name, args, timeoutMs) => mcpCall({ url: BOARD_MCP, token: boardTok, name, args, ...(timeoutMs ? { timeoutMs } : {}) });
+const boardCall = async (name, args) => { const t = await boardMcp(name, args); try { const j = JSON.parse(t); return j.id ? `card ${String(j.id).slice(0, 8)}` : 'done'; } catch { return t.slice(0, 200); } };
+let projCache; const boardProjects = async () => { if (!projCache || Date.now() - projCache.at > 60000) projCache = { at: Date.now(), v: JSON.parse(await boardMcp('board_projects', {})).map((p) => p.name) }; return projCache.v; };
+if (boardTok) {
+  const allow = { board_projects: {}, board_list_cards: {}, board_card_events: {}, board_create_card: { tier: 'safe' }, board_update_card: { tier: 'safe' }, board_move_card: { tier: 'safe' }, board_start_card: { tier: 'safe' }, board_create_project: { tier: 'safe' },
+    board_delete_card: { tier: 'confirm', approveIf: '.', approveNote: 'Deletes a Board card and its run history for good; the user approves each one.' } };
+  for (let i = 0; i < 45; i++) { upstreams.board = await upstream('board', { url: BOARD_MCP, token: boardTok }, allow); if (upstreams.board.tools.length || !DOCKER) break; await new Promise((r) => setTimeout(r, 2000)); } // the board container may still be starting
+  const notify = readSecret('/run/secrets/board/notify_token'); // the board tells Neon a card reached Review or failed: POST /hooks/board only
+  if (notify) tokens = { ...tokens, [notify]: { user: 'board', kind: 'agent', class: 'cloud', scope: 'board-hook' } };
+} else console.log('board: no MCP token (re-run ./neon setup); the Job Board tools are left out');
+if (ha && tokenStore.get('homeassistant')) {
+  const { allow, problems } = haAllowList(haCfg.extraTools); // ha-tools.mjs: the built-in list, plus your own scripts from modules.json
+  for (const p of problems) console.log(`Home Assistant: extra tool skipped: ${p}`);
+  upstreams.homeassistant = await upstream('homeassistant', { url: `${haCfg.base}/api/mcp/assist`, token: tokenStore.get('homeassistant'), session: true }, allow);
+} else if (ha) console.log('Home Assistant: add-on is on but no "homeassistant" token is saved yet (Settings > Tokens, then restart)');
+
+// ---- devices. Docker: the `workspace` container is the device (a node that dials in), and the two sandbox containers take every sandbox_* call.
+// Their tokens are made by ./neon setup; only the hashes are kept here. Without Docker, this machine is the one device (plus ssh remotes in neon.json).
+const hub = new NodeHub({ registry: new NodeRegistry({ file: `${DATA}/nodes.json` }) });
+if (DOCKER) for (const n of ['workspace', 'sandbox', 'sandbox-net']) { const t = readSecret(`/run/secrets/nodes/${n}.token`); if (t) hub.registry.ensure(n, t); else console.log(`nodes: no token for ${n} (re-run ./neon setup)`); }
+// Pairing a PC, a Linux machine or the phone: a one-time code from Settings > Devices (devices/pairing.mjs).
+const pairing = createPairing({ registry: hub.registry, reserved: ['workspace', 'sandbox', 'sandbox-net', 'neon'] });
+const devices = createDevices({ home: HOME, dataDir: DATA, local: DOCKER ? null : 'neon', remotes: config.remotes ?? {}, hub, sandboxNodes: DOCKER ? { offline: 'sandbox', online: 'sandbox-net' } : null });
+let gateway; // approvals created by the gateway are carried out by it, after the owner presses Approve
+const APPROVABLE = ['run_command', 'write_file', 'read_file', 'list_dir', 'nc_ls', 'nc_cat', 'sandbox_run', 'browser_open'];
+const asks = new Asks({ dir: DATA, executor: createExecutor({ actions, ha: ha ?? noHa, ...(upstreams.board?.tools.length ? { board: boardCall, boardProjects } : {}), extra: { gateway_call: {
+  followUp: true,
+  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class } }; },
+  say: (o) => gateway.describe(o.tool, o.args).say,
+  run: (o) => gateway.executeApproved(o.tool, o.args, o.caller),
+} } }) });
+
+// ---- add-on: local model (OpenAI-compatible). Briefs, Auto Review, screenshot descriptions and OpenCode's private engine use it.
+const lmAuth = lm?.apiKey ? { authorization: `Bearer ${lm.apiKey}` } : {};
+const lmRoot = lm ? lm.baseUrl.replace(/\/$/, '').replace(/\/v1$/, '') : null; // Auto Review appends /v1/chat/completions itself
+const probeLocal = async () => { if (!lm) return false; try { return (await fetch(`${lm.baseUrl.replace(/\/$/, '')}/models`, { headers: lmAuth, signal: AbortSignal.timeout(4000) })).ok; } catch { return false; } };
+let localSeen = { at: 0, up: null };
+const brokerUp = async () => { if (!lm) return false; if (Date.now() - localSeen.at > 10000) localSeen = { at: Date.now(), up: await probeLocal() }; return localSeen.up; };
+const vision = lm?.visionModel ? async (b64, question) => {
+  const r = await fetch(`${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, { method: 'POST', signal: AbortSignal.timeout(180000), headers: { 'content-type': 'application/json', ...lmAuth },
+    body: JSON.stringify({ model: lm.visionModel, temperature: 0, max_tokens: 900, messages: [{ role: 'user', content: [{ type: 'text', text: question || 'Describe this screenshot: which apps and windows are visible, the main text, and the state of the UI (dialogs, buttons, errors). Be specific and brief.' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${b64}` } }] }] }) });
+  if (!r.ok) throw Object.assign(new Error(`vision model answered ${r.status}`), { tool: true });
+  return (await r.json()).choices?.[0]?.message?.content ?? '';
+} : null;
+
+// ---- the phone (modules/phone): its own gateway container enforces the phone's tiers and the on-phone tap-to-confirm; Neon adds the
+// engine rule. Tools that read personal data from the phone (notifications, clipboard, screen) are private-model-only.
+const PHONE_MCP = process.env.NEON_PHONE_MCP_URL || 'http://phone-gateway:11410/mcp';
+const phoneTok = addon('phone') ? readSecret('/run/secrets/phone/neon_token') : '';
+const phoneCall = (name, args, timeoutMs = 15000) => mcpCall({ url: PHONE_MCP, token: phoneTok, name, args, session: true, timeoutMs });
+if (phoneTok) {
+  const allow = { phone_notify: {}, phone_speak: {}, phone_ring: {}, phone_torch: {}, phone_launch_app: {}, phone_battery: {}, phone_location: {}, phone_send_sms: { tier: 'confirm' },
+    phone_read_notifications: { tier: 'confirm', localOnly: true }, phone_clipboard_get: { tier: 'confirm', localOnly: true }, phone_screen_context: { tier: 'confirm', localOnly: true } };
+  for (let i = 0; i < 20; i++) { upstreams.phone = await upstream('phone', { url: PHONE_MCP, token: phoneTok, session: true, timeoutMs: 75000 }, allow); if (upstreams.phone.tools.length) break; await new Promise((r) => setTimeout(r, 2000)); }
+}
+// The phone gateway's own token reaches /phone/* only: the phone's questions (/phone/ask) and its taps on approval cards (/phone/answer).
+{ const t = addon('phone') ? readSecret('/run/secrets/phone/ask_token') : ''; if (t) tokens = { ...tokens, [t]: { user: OWNER_ID, kind: 'phone', scope: 'phone' } }; }
+// The gateway admin token makes phone pairing codes from Settings > Devices.
+const phoneAdmin = addon('phone') ? readSecret('/run/secrets/phone/admin_token') : '';
+const phonePair = phoneAdmin ? async (name) => {
+  const r = await fetch(`${PHONE_MCP.replace(/\/mcp$/, '')}/admin/pair`, { method: 'POST', headers: { authorization: `Bearer ${phoneAdmin}`, 'content-type': 'application/json' }, body: JSON.stringify({ name }), signal: AbortSignal.timeout(10000) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || `the phone gateway said ${r.status}`), { status: r.status === 401 ? 502 : r.status }); return j;
+} : null;
+
+// ---- memory (modules/memory): the vault every engine can search (qmd) and propose notes to (memq); the owner reviews in Settings > Memory.
+// Bundled: the memq and qmd containers and a vault volume. External: an existing vault's servers (neon.json modules.memory).
+let memory = null;
+if (addon('memory')) {
+  const mc = { mode: 'bundled', memqUrl: 'http://memq:8951', qmdUrl: 'http://qmd:8995/mcp', ...(config.modules?.memory ?? {}) };
+  const mcpTok = readSecret('/run/secrets/memory/mcp_token'), curTok = readSecret('/run/secrets/memory/curator_token');
+  for (let i = 0; i < 20; i++) { upstreams.vault = await upstream('vault', { url: mc.qmdUrl, token: null, timeoutMs: 60000 }, { query: { as: 'vault_query' }, get: { as: 'vault_get' }, multi_get: { as: 'vault_multi_get' } }); if (upstreams.vault.tools.length || !DOCKER) break; await new Promise((r) => setTimeout(r, 2000)); }
+  if (mcpTok) upstreams.memory = await upstream('memory', { url: `${String(mc.memqUrl).replace(/\/$/, '')}/mcp`, token: mcpTok }, { memory_propose: { tier: 'safe' }, memory_pending: {} });
+  if (curTok) {
+    const curator = createCurator({ url: mc.curatorUrl ?? mc.memqUrl, token: curTok });
+    let last = null;
+    const archiveNow = async () => { last = { at: new Date().toISOString(), ...(await exportArchive({ src: `${DATA}/main.jsonl`, curator, stateFile: `${DATA}/chat-archive-sent.json` })) }; audit({ at: last.at, tool: 'memory', op: 'archive', summary: `${last.written} written, ${last.unchanged} unchanged, ${last.failed} failed` }); return last; };
+    memory = { mode: mc.mode, curator, archiveNow, lastArchive: () => last, audit: (who, op, id) => audit({ at: new Date().toISOString(), caller: who.user, tool: 'memory', op, summary: id }) };
+  }
+}
+
+// ---- the Site map module: the owner's guide, in the install's config folder (mounted read-only at /run/neon in Docker)
+function siteMapFile() {
+  if (!addon('sitemap')) return null;
+  const name = String(config.modules?.sitemap?.file ?? 'site-map.md');
+  if (!/^[A-Za-z0-9._-]{1,80}\.md$/.test(name)) { console.log('site map: file must be a .md name in the config folder'); return null; }
+  return `${DOCKER ? '/run/neon' : CFG}/${name}`;
+}
+
+// ---- the Room organizer module: the house data in Neon's data folder, photos read only from room-organizer/photos in the workspace, and the
+// local model (never a cloud one) for photos
+function roomOrganizer() {
+  if (!addon('roomOrganizer')) return null;
+  mkdirSync(`${DATA}/room-organizer/jobs`, { recursive: true });
+  const vision = lm ? { url: lm.baseUrl.replace(/\/$/, '').replace(/\/v1$/, ''), model: lm.visionModel || lm.model } : null;
+  return createRoomOrg({ db: `${DATA}/room-organizer/house.db`, jobsDir: `${DATA}/room-organizer/jobs`, photoDirs: [`${DOCKER ? '/home/neon/workspace' : WORKSPACE}/room-organizer/photos`], vision });
+}
+
+// ---- the Connections module: other MCP servers you attach (gateway/connections.mjs), each with its own allow-list of tools
+if (addon('connections')) {
+  const { servers, problems } = connectionList(config.modules?.connections, { tokenOf: (n) => tokenStore.get(n), reserved: ['board', 'homeassistant', 'phone', 'vault', 'memory'] });
+  for (const p of problems) console.log(`connections: ${p}`);
+  for (const c of servers) { upstreams[c.name] = await upstream(c.name, c.cfg, c.allow); console.log(`connections: ${c.name}: ${upstreams[c.name].tools.length} tools`); }
+}
+
+// ---- the one set of instructions every CLI reads (Settings > Instructions). In Docker every container links its CLIs to the composed
+// file in the shared instructions volume; outside Docker it is written to the data folder for you to link (see docs).
+const instructions = createInstructions({ file: `${CFG}/instructions.json`, out: DOCKER ? '/run/neon-instructions/AGENTS.md' : `${DATA}/AGENTS.md`, audit,
+  snapshot: memory ? () => memory.curator.snapshot(config.modules?.memory?.snapshotProfile ?? 'code') : null });
+await instructions.compose().catch((e) => console.log(`instructions: could not write (${e.message})`));
+
+// ---- Neon's clock. A failing watch shows in Needs you on Home; an "ask" job is sent to Neon only when it is idle.
+let srv; // the chat status source needs the server, which is created below
+// Housekeeping tasks (jobs/kinds): each gets what it needs from here, and a kind whose part is missing shows as off in Settings > Schedules.
+const SIGNAL = '/run/neon-signal', DOCS_OUT = '/run/neon-docs', bundledMemory = memory?.mode === 'bundled' && DOCKER && existsSync(SIGNAL);
+const reindex = bundledMemory ? async ({ wait = false } = {}) => { // qmd looks for this file every 10 s, removes it, then re-reads and re-embeds
+  writeFileSync(`${SIGNAL}/reindex`, new Date().toISOString());
+  if (!wait) return { ok: true, detail: 'asked search to re-index' };
+  for (let i = 0; i < 24; i++) { await new Promise((r) => setTimeout(r, 5000)); if (!existsSync(`${SIGNAL}/reindex`)) return { ok: true, detail: 'search is re-indexing' }; }
+  return { ok: false, detail: 'search did not pick up the request within 2 minutes (is the qmd container running?)' };
+} : null;
+// the maintenance channel: Neon links to it and checks it answers (Settings > Maintenance, the health job); it never goes through Neon
+const maintenance = addon('maintenance') ? createMaintenance({ mode: config.modules?.maintenance?.mode, url: config.modules?.maintenance?.url }) : null;
+const probe = async (name, fn) => { try { const r = await fn(); return { name, ok: r !== false && r?.ok !== false, detail: r?.detail ?? 'answering' }; } catch (e) { return { name, ok: false, detail: String(e.message ?? e).slice(0, 120) }; } };
+const healthProbes = async ({ diskPct = 85 } = {}) => Promise.all([
+  probe('disk', () => { const f = statfsSync(DATA), used = Math.round(100 - (f.bavail / f.blocks) * 100); return { ok: used < diskPct, detail: `${used}% used` }; }),
+  ...(engines ? [probe('engines', async () => ((await engines.poll()) ? { detail: 'answering' } : { ok: false, detail: 'not answering' }))] : []),
+  ...(lm ? [probe('local model', async () => ((await brokerUp()) ? { detail: 'answering' } : { ok: false, detail: 'not answering' }))] : []),
+  ...(memory ? [probe('memory', async () => { await memory.curator.status(); return { detail: 'answering' }; })] : []),
+  ...(upstreams.vault ? [probe('search', async () => { const r = await fetch(config.modules?.memory?.qmdUrl ?? 'http://qmd:8995/mcp', { signal: AbortSignal.timeout(8000) }); return { detail: `HTTP ${r.status}` }; })] : []),
+  ...(upstreams.board?.tools.length ? [probe('board', async () => { JSON.parse(await boardMcp('board_projects', {}, 15000)); return { detail: 'answering' }; })] : []),
+  ...(maintenance ? [probe('maintenance channel', () => maintenance.probe())] : []),
+  ...(DOCKER ? [probe('workspace device', () => (hub.online('workspace') ? { detail: 'online' } : { ok: false, detail: 'offline' }))] : []),
+]);
+const taskCtx = {
+  memory, instructions, reindex, llm: lm ? { url: lm.baseUrl, model: lm.model, apiKey: lm.apiKey } : null, chatLog: `${DATA}/main.jsonl`,
+  propose: upstreams.memory ? async (note) => { const r = await gateway.call('memory_propose', note, { user: 'scheduler', class: 'local' }); if (!/^proposed /.test(r?.text ?? '')) throw new Error(String(r?.text ?? 'no answer').slice(0, 200)); return r.text; } : null,
+  board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 30000) : null,
+  documents: bundledMemory && existsSync(DOCS_OUT) ? { root: DOCKER ? '/home/neon/workspace' : WORKSPACE, out: DOCS_OUT, isSecretPath, isStudentPath } : null,
+  snapshot: { device: DOCKER ? 'workspace' : 'neon', root: DOCKER ? '/home/neon/workspace' : WORKSPACE, runArgv: (d, argv, o) => devices.runArgv(d, argv, o) },
+  health: healthProbes,
+};
+const scheduler = new Scheduler({ dir: DATA, audit, tasks: TASKS, ctx: taskCtx,
+  notify: async (text, urgency) => { console.log(`watch${urgency === 'high' ? ' (needs a look)' : ''}: ${text}`); audit({ at: new Date().toISOString(), tool: 'scheduler', op: 'notify', urgency, summary: redact(String(text).slice(0, 240)) });
+    if (phoneTok) await phoneCall('phone_notify', { title: urgency === 'high' ? 'Neon: needs a look' : 'Neon', text: String(text).slice(0, 400), channel: 'agent' }).catch(() => {}); }, // and on the phone, when it is paired
+  ask: async (text) => { const c = srv?.chat; if (!c || c.status.running) return false; await c.send(`[Scheduled] ${text}`, { user: OWNER_ID }); return true; },
+  deviceStatus: async (id) => (await gateway.call('list_nodes', {}, { user: 'scheduler', class: 'local' })).text.split('\n').find((l) => l.startsWith(`${id}:`)) ?? `${id}: unknown` });
+console.log(`schedule: ${scheduler.seed()} built-in jobs added; ${scheduler.list().length} jobs`);
+scheduler.start();
+
+const rolesStore = createRolesStore({ file: `${DATA}/engine-roles.json` });
+// Credentials the assistants may USE but never read (gateway/credentials.mjs): pointers only, in credentials.json; values come from Settings > Tokens (`store:NAME`).
+const credentials = createCredentials({ file: `${CFG}/credentials.json`, home: HOME, devices, tokenStore });
+const browserWs = DOCKER && readSecret('/run/secrets/browser/token') ? `${process.env.NEON_BROWSER_URL || 'ws://browser:3000'}/${readSecret('/run/secrets/browser/token')}` : null;
+const browser = addon('browser') ? createBrowser({ launch: () => launchChromium({ home: HOME, wsEndpoint: browserWs }) }) : null; // ONE browser: the `browser` tool and the Stage's Website tab share it
+const skills = createSkills({ home: HOME, settingsFile: `${DATA}/skills.json`, isSecretPath, isStudentPath,
+  // your own skills first (~/workspace/skills wins on a name clash), then the ones Neon ships (the coding-practices pack), then the CLIs' own
+  sources: [[`${WORKSPACE}/skills`, 'shared'], [new URL('../skills', import.meta.url).pathname, 'built-in'], ...(addon('roomOrganizer') ? [[new URL('../../modules/roomorg/skills', import.meta.url).pathname, 'built-in']] : []), [`${HOME}/.claude/skills`, 'claude'], [`${HOME}/.codex/skills`, 'codex']] });
+const autoReview = addon('autoReview') && lm ? createAutoReview({ file: `${DATA}/auto-review.jsonl`, settingsFile: `${DATA}/auto-review.json`, configFile: `${CFG}/auto-review.json`, redact, audit,
+  broker: lmRoot, model: lm.model, apiKey: lm.apiKey, queueUrl: null }) : null;
+if (autoReview) asks.watch({ answered: (h) => { try { autoReview.decided(h.askId, asks.answerOf(h.askId)); } catch { /* never breaks an answer */ } } });
+const nextcloud = addon('nextcloud') && config.nextcloud.url ? createNextcloud({ creds: () => ({ base: config.nextcloud.url.replace(/\/$/, ''), user: config.nextcloud.user, pass: tokenStore.get('nextcloud') ?? '' }) }) : null;
+// Shell gate for Board cards: each card's engine and model come from the role table, and the decision ("role → engine/model (reason)") is a card event.
+const cardGate = upstreams.board?.tools.length ? createCardGate({ board: (name, args) => boardMcp(name, args, 30000), probeBroker: brokerUp, roles: () => rolesStore.config(), engines: () => rr.info,
+  log: createRoutingLog(`${DATA}/card-routing.jsonl`), audit }) : null;
+// ---- the Money Matters module: its MCP server (OAuth 2.1, ~200 tools) offered through three gateway tools, mm_find / mm_describe / mm_call, so its
+// schemas are in no prompt. Neon signs in once: ./neon login moneymatters (the grant is kept in the config folder, behind the secret wall).
+// Tools the server marks read-only run at once; every other tool asks; deleting tools are never callable.
+const catalogs = {};
+if (addon('moneyMatters') && process.env.NEON_MONEYMATTERS_URL) {
+  const cfg = { url: `${process.env.NEON_MONEYMATTERS_URL.replace(/\/$/, '')}/mcp`, token: createOAuthToken({ file: `${CFG}/oauth/moneymatter.json` }).token, session: true, timeoutMs: 60000 };
+  const meta = { prefix: 'mm', label: 'Money Matters', askNote: 'Needs the user\'s approval because it changes Money Matters data.' };
+  try {
+    const token = await cfg.token();
+    if (!token) console.log('Money Matters: not signed in yet (./neon login moneymatters, then ./neon restart); its tools are left out');
+    else { const tools = await mcpTools({ ...cfg, token }); catalogs.moneymatter = { ...meta, cfg, tools }; console.log(`gateway: Money Matters catalog: ${tools.length} tools behind mm_find / mm_describe / mm_call`); }
+  } catch (e) { console.log(`gateway: Money Matters unavailable (${e.message}); its tools are left out`); }
+}
+// ---- the Writing module: the document workbench in its own container. Neon reaches it with one credential (ui-<owner>-shell): /wb/ for the
+// signed-in person, and the document bridge that gives each Writing document its own chat session and document tools.
+const WB = addon('writing') && readSecret('/run/secrets/writing/token') ? { url: process.env.NEON_WRITING_URL || 'http://writing:8790', token: readSecret('/run/secrets/writing/token') } : null;
+const workbench = WB ? createDocumentBridge({ base: WB.url, token: WB.token, scope: (caller) => srv?.documents?.scopeOf(caller) ?? null }) : null;
+gateway = createGateway({ roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+  nextcloud, browser, elevation, adminCode, autoReview, skills });
+const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
+console.log(`gateway: ${toolNames.length} tools for every engine`);
+setInterval(() => devices.sandboxSweep(24).then((r) => r.length && console.log(`sandbox sweep removed: ${r.join(', ')}`)).catch(() => {}), 3600e3).unref();
+
+// ---- Home
+const sources = {
+  ...(memory ? { memory: async () => { const items = await memory.curator.list(); return { count: items.length, titles: items.map((x) => x.title), items }; } } : {}),
+  done: doneSource({ auditFile: `${DATA}/audit.jsonl`, chatFile: `${DATA}/main.jsonl` }),
+  upcoming: upcomingSource(ha), claude: claudeUsageSource(), codex: codexUsageSource(),
+  ...(upstreams.board?.tools.length ? { board: boardSource({ call: (name, args) => boardMcp(name, args, 20000) }) } : {}),
+  chat: chatSource(() => ({ ...(srv?.chat?.status ?? {}), label: (srv?.chat?.status?.runners ?? []).find((r) => r.id === srv?.chat?.status?.runner)?.label })),
+  asks: async () => asks.open(), watches: async () => scheduler.list(),
+  addons: async () => Object.entries(ADDONS).map(([id, a]) => ({ id, label: a.label, on: addon(id), note: a.note })),
+};
+
+// ---- the chat: three engines, one identity (Neon). Each CLI is sandboxed and holds only its gateway token (see chat/runners.mjs).
+const personaStore = createPersonaStore({ defaultFile: new URL('../core/chat/persona.md', import.meta.url).pathname, file: `${CFG}/persona.md`, audit });
+const persona = () => personaStore.text();
+// Docker: Codex and OpenCode run in the `engines` container and reach the gateway by its service name.
+let engines = null;
+if (DOCKER && readSecret('/run/secrets/engines/token')) {
+  const ec = { url: process.env.NEON_ENGINES_URL || 'http://engines:8792', token: readSecret('/run/secrets/engines/token') };
+  let st = null; for (let i = 0; i < 10 && !st; i++) { st = await engineStatus(ec); if (!st) await new Promise((r) => setTimeout(r, 1500)); }
+  console.log(`engines: ${st ? JSON.stringify(st) : 'not answering yet (checked again every 30 s)'}`);
+  engines = { spawn: makeRemoteSpawn(ec), status: st, poll: () => engineStatus(ec) };
+}
+const gatewayUrl = process.env.NEON_GATEWAY_URL || `http://127.0.0.1:${PORT}/mcp/shell`;
+const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`, cfgDir: CFG, shellMcp: { url: gatewayUrl, tokens: tt }, toolNames, localModel: lm, engines });
+if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 30000).unref();
+const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
+setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
+const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
+routing.refresh(); setInterval(() => routing.refresh(), 60e3).unref();
+const brief = (events) => makeBrief(events, lm ? { url: `${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, model: lm.model, apiKey: lm.apiKey } : { url: null });
+const chat = ({ publish, history }) => new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), publish, history, attachments, asks, persona, brief,
+  dir: DATA, cwd: `${DATA}/chat-cwd`, allowedTools: rr.claudeTools, runnerFactories: rr.factories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read(), sessions: () => null, presence: () => null });
+
+// ---- add-on: the Coding page's terminal (ttyd + tmux) under /term/: a shell as the service user, for the signed-in person only.
+const proxies = [];
+if (WB) { const u = new URL(WB.url); proxies.push(createProxy({ prefix: '/wb', host: u.hostname, port: Number(u.port || 80), token: WB.token, name: 'the Writing workbench' })); }
+// One Writing document session: its own state, working folder, event log, model threads and tool tokens (see chat/document-sessions.mjs).
+const documentChat = WB ? ({ publish, history, session, user, path, dir, mintToken }) => {
+  mkdirSync(`${dir}/cwd`, { recursive: true });
+  let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode' };
+  const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
+  return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), workbench, binding: { path, user }, session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
+} : null;
+// the Dev previews module: your dev servers under /dev/<id>/, behind Neon's sign-in (proxy/dev-proxy.mjs)
+const dev = addon('devPreviews') ? devApps(config.modules?.devPreviews, { tokenOf: (n) => tokenStore.get(n), users: [OWNER_ID] }) : { apps: [], problems: [] };
+for (const p of dev.problems) console.log(`dev previews: ${p}`);
+proxies.push(...createDevProxies(dev.apps));
+// the Rental module: its app's address, framed in the Stage
+const rentalUrl = (() => { if (!addon('rental')) return ''; try { const u = new URL(config.modules?.rental?.url); return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.href : ''; } catch { return ''; } })();
+if (addon('rental') && !rentalUrl) console.log('rental: modules.rental.url is missing or not an http(s) address');
+if (addon('terminal') && DOCKER) { // ttyd runs in the workspace container (a shell next to your files, not next to Neon's secrets); its socket is in a shared volume
+  proxies.push(createProxy({ prefix: '/term', socketPath: process.env.NEON_TERM_SOCKET || '/run/neon-term/term.sock', name: 'the terminal', csp: TERMINAL_CSP }));
+} else if (addon('terminal') && process.env.NEON_TERMINAL !== 'off') {
+  const terminal = startTerminal({ dir: `${CFG}/term`, cwd: WORKSPACE });
+  proxies.push(createProxy({ prefix: '/term', socketPath: terminal.socketPath, name: 'the terminal', csp: TERMINAL_CSP }));
+  process.on('exit', () => terminal.stop());
+}
+// The Job Board is behind Authelia's forward-auth. To tell whether the browser's Authelia session still lets it through, ask Authelia the same
+// question Traefik asks, with the browser's own Authelia cookie (it is set for the parent domain, so it reaches Neon too). Nothing is stored.
+const AUTHZ = process.env.NEON_OIDC_INTERNAL_ISSUER ? `${process.env.NEON_OIDC_INTERNAL_ISSUER.replace(/\/$/, '')}/api/authz/forward-auth` : null;
+const ssoCheck = async (req, app) => {
+  const host = app === 'board' && process.env.NEON_BOARD_URL ? new URL(process.env.NEON_BOARD_URL).host : null;
+  if (!AUTHZ || !host) return null;
+  const m = /(?:^|;\s*)authelia_session=([^;]+)/.exec(req.headers.cookie || ''); if (!m) return false;
+  const r = await fetch(AUTHZ, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { 'x-forwarded-method': 'GET', 'x-forwarded-proto': 'https', 'x-forwarded-host': host, 'x-forwarded-uri': '/', cookie: `authelia_session=${m[1]}` } });
+  return r.status === 200;
+};
+const dismissals = createDismissals({ file: `${DATA}/home-dismissed.json` });
+// Approval cards also go to the phone, when it is paired (core/chat/phone-approvals.mjs): best effort, never holds up a card.
+const phoneApprovals = phoneTok ? createPhoneApprovals({ asks, log: (m) => console.log(m), call: (name, args) => phoneCall(name, args, 10000) }) : null;
+srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
+  gatewayRules: { store: gatewayRulesStore, logic: () => describeLogic(), tools: () => describeTools(gateway.describeTools()) }, persona: { store: personaStore },
+  tokenVault: { store: tokenStore, wanted: () => ({ ...credentials.storeWants(), ...(addon('homeAssistant') ? { homeassistant: ['Home Assistant add-on'] } : {}), ...(addon('nextcloud') ? { nextcloud: ['Nextcloud add-on'] } : {}) }) },
+  dismissals, home: () => buildHome({ sources, dismissed: dismissals }), oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? (process.env.NEON_MONEYMATTERS_URL || '') : '',
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname });
+const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[0]; // upgrade = WebSockets (the terminal)
+// Inside the container this listens on the container's own interface; only Traefik on the compose network reaches it (no port is published).
+for (const h of (process.env.NEON_HOSTS || '0.0.0.0').split(',')) createServer(handler).on('upgrade', upgrade).listen(PORT, h, () => console.log(`neon listening on ${h}:${PORT}`));
+startLoopWatchdog(); // a frozen event loop is killed after 30 s so the container restarts

@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+# Neon's helper. Run from this folder.
+#   ./neon setup          first-time setup (asks questions; safe to run again, keeps existing secrets)
+#   ./neon addons         pick add-ons again (the selector), then applies them
+#   ./neon up | down | restart | logs [service] | status
+#   ./neon login claude|codex|opencode     sign an engine in (once; the sign-in stays in the neon-home volume)
+#   ./neon user add NAME | user passwd NAME     manage Authelia accounts
+#   ./neon model pull NAME                 download a model into the ollama add-on
+#   ./neon codes                           show Authelia's one-time codes (registering an authenticator app; there is no mail server)
+# Needs only Docker with the compose plugin. Hashes, keys and certificates are made inside the Authelia image.
+set -euo pipefail
+cd "$(dirname "$0")"
+AUTHELIA_IMAGE=authelia/authelia:4.39
+ENV_FILE=.env
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'neon: %s\n' "$*" >&2; exit 1; }
+need_docker() { command -v docker >/dev/null || die "Docker is not installed."; docker compose version >/dev/null 2>&1 || die "the Docker compose plugin is missing."; }
+ask() { # ask VAR "Question" default
+  local __v="$1" q="$2" d="${3-}" a
+  if [ -n "$d" ]; then read -r -p "$q [$d]: " a || true; else read -r -p "$q: " a || true; fi
+  printf -v "$__v" '%s' "${a:-$d}"
+}
+ask_yn() { # ask_yn VAR "Question" y|n
+  local __v="$1" q="$2" d="$3" a
+  while :; do read -r -p "$q [$( [ "$d" = y ] && echo Y/n || echo y/N )]: " a || true; a="${a:-$d}"
+    case "$a" in [Yy]*) printf -v "$__v" y; return ;; [Nn]*) printf -v "$__v" n; return ;; esac; done
+}
+ask_secret() { # ask_secret VAR "Question"
+  local __v="$1" q="$2" a b
+  while :; do read -r -s -p "$q: " a; echo; [ ${#a} -ge 10 ] || { say "Use at least 10 characters."; continue; }
+    read -r -s -p "Again: " b; echo; [ "$a" = "$b" ] && break; say "They did not match."; done
+  printf -v "$__v" '%s' "$a"
+}
+json_str() { # a JSON string literal for $1
+  local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/}"; s="${s//$'\t'/\\t}"; printf '"%s"' "$s"
+}
+json_list() { # comma-separated words -> JSON array of strings
+  local out="" w; IFS=',' read -r -a arr <<< "${1-}"
+  for w in "${arr[@]}"; do w="$(echo "$w" | xargs)"; if [ -n "$w" ]; then out="$out${out:+, }$(json_str "$w")"; fi; done; printf '[%s]' "$out"
+}
+envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+authelia() { docker run --rm -i "$AUTHELIA_IMAGE" authelia "$@"; }
+rand() { authelia crypto rand --length "${1:-64}" --charset alphanumeric | sed -n 's/^Random Value: //p'; }
+# The value travels in an environment variable, so it never appears on this machine's docker command line.
+hash_with() { NEON_HASH_INPUT="$2" docker run --rm -e NEON_HASH_INPUT --entrypoint sh "$AUTHELIA_IMAGE" -c "authelia crypto hash generate $1 --password \"\$NEON_HASH_INPUT\"" | sed -n 's/^Digest: //p'; }
+pw_digest() { local d; d="$(hash_with argon2 "$1")"; [ -n "$d" ] || die "could not hash the password"; printf '%s' "$d"; }
+secret_file() { # secret_file PATH [length]: create once, never overwrite
+  [ -s "$1" ] && return 0; umask 077; mkdir -p "$(dirname "$1")"; rand "${2:-64}" > "$1"; [ -s "$1" ] || die "could not create $1"
+}
+
+ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer)
+ADDON_LABELS=("Terminal (a shell in the Coding tab)" "Browser (a headless browser Neon can drive)" "Web search (SearXNG container)" \
+  "Local model (Ollama container or your own OpenAI-compatible server; Private mode)" "Auto Review (local model rates risky commands; needs Local model)" \
+  "Home Assistant (lights, media, to-dos, calendar)" "Nextcloud (read-only file access)" \
+  "Memory module (a vault of notes every engine can search; you approve what is kept)" \
+  "Writing module (document workbench tab)" "Grading module (rubric grading on the local model; needs Writing and Local model)" "Money Matters module (personal finance tab)" "CAD module (CadQuery parts on a paired Windows PC; set it up after pairing, see modules/cad/pc/README.md)" "Phone module (your Android phone as a device; needs its own address)" \
+  "Maintenance channel (Omnigent: a separate two-factor way in for repairs when Neon is broken; needs its own address)" \
+  "Railway module (your Railway projects through the railway_api tool; changes ask first)" "Connections module (other MCP servers you attach; set up in config/modules.json)" \
+  "Site map module (a guide you write to where things live, for every engine; config/site-map.md)" "Rental module (your rental app as a Stage tab)" \
+  "Dev previews module (your dev servers shown in Neon behind its sign-in; config/modules.json)" "Room organizer module (tidy a room with Neon; photos stay on the local model; needs Local model)")
+ADDON_DEFAULT=(y y y n n n n y n n n n n y n n n n n n)
+
+select_addons() { # the selector: switch add-ons by number, Enter when done. Uses and sets ADDONS (comma list).
+  local cur=",${ADDONS:-},"; declare -a on=()
+  for i in "${!ADDON_IDS[@]}"; do
+    if [ -n "${ADDONS+x}" ] && [ -n "$ADDONS" ]; then [[ "$cur" == *",${ADDON_IDS[$i]},"* ]] && on[$i]=y || on[$i]=n; else on[$i]=${ADDON_DEFAULT[$i]}; fi
+  done
+  while :; do
+    say ""; say "Add-ons (type a number to switch it on or off, press Enter when done):"
+    for i in "${!ADDON_IDS[@]}"; do printf '  %d [%s] %s\n' "$((i+1))" "$( [ "${on[$i]}" = y ] && echo x || echo ' ')" "${ADDON_LABELS[$i]}"; done
+    local a; read -r -p "> " a || true
+    [ -z "$a" ] && break
+    for n in $a; do if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le ${#ADDON_IDS[@]} ]; then i=$((n-1)); if [ "${on[$i]}" = y ]; then on[$i]=n; else on[$i]=y; fi; fi; done
+  done
+  local ai=0 lm=0; for i in "${!ADDON_IDS[@]}"; do if [ "${ADDON_IDS[$i]}" = autoReview ]; then ai=$i; fi; if [ "${ADDON_IDS[$i]}" = localModel ]; then lm=$i; fi; done
+  if [ "${on[$ai]}" = y ] && [ "${on[$lm]}" = n ]; then say "Auto Review needs the local model; switching Auto Review off."; on[$ai]=n; fi
+  local gi=0 wi=0; for i in "${!ADDON_IDS[@]}"; do if [ "${ADDON_IDS[$i]}" = grading ]; then gi=$i; fi; if [ "${ADDON_IDS[$i]}" = writing ]; then wi=$i; fi; done
+  if [ "${on[$gi]}" = y ] && { [ "${on[$wi]}" = n ] || [ "${on[$lm]}" = n ]; }; then say "Grading needs the Writing module and the local model; switching Grading off."; on[$gi]=n; fi
+  ADDONS=""; for i in "${!ADDON_IDS[@]}"; do if [ "${on[$i]}" = y ]; then ADDONS="$ADDONS${ADDONS:+,}${ADDON_IDS[$i]}"; fi; done
+  return 0
+}
+has_addon() { [[ ",$ADDONS," == *",$1,"* ]]; }
+
+addon_questions() { # details for the add-ons that are on
+  if has_addon memory; then
+    ask_yn MEMORY_BUNDLED "Keep the memory vault here (the bundled memq and qmd containers)? Say n to use a vault you already run" "$( [ "${MEMORY_MODE:-bundled}" = bundled ] && echo y || echo n)"
+    if [ "$MEMORY_BUNDLED" = y ]; then MEMORY_MODE=bundled; MEMQ_URL=http://memq:8951; QMD_URL=http://qmd:8995/mcp
+    else MEMORY_MODE=external
+      ask MEMQ_URL "Your memq server (its MCP and curator routes)" "${MEMQ_URL:-http://192.168.1.10:8951}"
+      ask QMD_URL "Your qmd MCP endpoint" "${QMD_URL:-http://192.168.1.10:8995/mcp}"
+      say "Put that memq server's tokens in secrets/memory/mcp_token and secrets/memory/curator_token (setup made placeholders)."
+    fi
+  fi
+  if has_addon localModel; then
+    ask_yn LM_OLLAMA "Run the local model in the bundled Ollama container?" "$( [ "${LM_URL:-http://ollama:11434/v1}" = http://ollama:11434/v1 ] && echo y || echo n)"
+    if [ "$LM_OLLAMA" = y ]; then LM_URL=http://ollama:11434/v1; ask_yn LM_GPU "Does this machine have an NVIDIA GPU (with the NVIDIA Container Toolkit)?" "${LM_GPU:-n}"
+    else ask LM_URL "OpenAI-compatible base URL (ends in /v1)" "${LM_URL:-http://host.docker.internal:11434/v1}"; LM_GPU=n; fi
+    ask LM_MODEL "Model name" "${LM_MODEL:-qwen3:8b}"
+    ask LM_VISION "Vision model for screenshot descriptions (blank = none)" "${LM_VISION:-}"
+  fi
+  if has_addon homeAssistant; then
+    ask HA_URL "Home Assistant URL (e.g. http://192.168.1.10:8123)" "${HA_URL:-}"
+    ask HA_TODOS "To-do list entities, comma-separated (blank = none)" "${HA_TODOS:-}"
+    ask HA_CALS "Calendar entities, comma-separated (blank = none)" "${HA_CALS:-}"
+    say "After start-up, paste a Home Assistant long-lived token in Neon: Settings > Tokens, name \"homeassistant\", then ./neon restart."
+  fi
+  if has_addon phone; then
+    ask PHONE_HOST "Phone gateway address (the phone app connects here)" "${PHONE_HOST:-phone.$COOKIE_DOMAIN}"
+    [[ "$PHONE_HOST" == *".$COOKIE_DOMAIN" ]] || die "the phone address must end in .$COOKIE_DOMAIN"
+  fi
+  if has_addon maintenance; then
+    ask_yn MAINT_BUNDLED "Run the maintenance channel here (n = link to an Omnigent you already run)?" "$( [ "${MAINT_MODE:-bundled}" = bundled ] && echo y || echo n)"
+    if [ "$MAINT_BUNDLED" = y ]; then MAINT_MODE=bundled
+      ask MAINT_HOST "Maintenance address (always two-factor, you only)" "${MAINT_HOST:-maint.$COOKIE_DOMAIN}"
+      [[ "$MAINT_HOST" == *".$COOKIE_DOMAIN" ]] || die "the maintenance address must end in .$COOKIE_DOMAIN"
+      MAINT_URL="https://$MAINT_HOST"
+      say "Maintenance, first time: sign its engines in with ./neon login maint-claude (and/or maint-codex, maint-opencode). Its sign-in always asks for an authenticator code; ./neon codes shows the enrollment link."
+    else MAINT_MODE=external; MAINT_HOST=""; ask MAINT_URL "Address of your Omnigent (like https://chat.example.com)" "${MAINT_URL:-}"; fi
+  fi
+  if has_addon moneyMatters; then
+    ask MONEY_HOST "Money Matters address" "${MONEY_HOST:-money.$COOKIE_DOMAIN}"
+    # Money Matters links its account to your sign-in by email, so it must be a real address (the one you will give Money Matters).
+    while [[ "$OWNER_EMAIL" == *@example.invalid || "$OWNER_EMAIL" != *@*.* ]]; do ask OWNER_EMAIL "Your email (Money Matters links your account by it)" ""; done
+    [[ "$MONEY_HOST" == *".$COOKIE_DOMAIN" ]] || die "the Money Matters address must end in .$COOKIE_DOMAIN"
+    say "Money Matters, first time: in its tab click Sign in with Authelia (it uses this email, $OWNER_EMAIL, and links an existing account with it). Then: ./neon login moneymatters, and ./neon restart."
+  fi
+  if has_addon nextcloud; then
+    ask NC_URL "Nextcloud WebDAV URL (https://cloud.example.com/remote.php/dav/files/USER)" "${NC_URL:-}"
+    ask NC_USER "Nextcloud user name" "${NC_USER:-}"
+    say "After start-up, paste a Nextcloud app password in Neon: Settings > Tokens, name \"nextcloud\", then ./neon restart."
+  fi
+}
+
+load_env() { # previous answers, so a re-run offers them as defaults
+  OWNER_NAME="$(envget NEON_OWNER_NAME)"; OWNER_USER="$(envget NEON_OWNER_USER)"; OWNER_EMAIL="$(envget NEON_OWNER_EMAIL)"
+  NEON_HOST="$(envget NEON_HOST)"; AUTH_HOST="$(envget AUTH_HOST)"; BOARD_HOST="$(envget BOARD_HOST)"; MONEY_HOST="$(envget MONEY_HOST)"; PHONE_HOST="$(envget PHONE_HOST)"; MEMORY_MODE="$(envget MEMORY_MODE)"; MEMQ_URL="$(envget MEMQ_URL)"; QMD_URL="$(envget QMD_URL)"; WHISPER_HOST="$(envget WHISPER_HOST)"; COOKIE_DOMAIN="$(envget COOKIE_DOMAIN)"; TLS_MODE="$(envget TLS_MODE)"; ACME_EMAIL="$(envget ACME_EMAIL)"
+  TZV="$(envget TZ)"; POLICY="$(envget AUTH_POLICY)"; WORKDIR="$(envget NEON_WORKSPACE_DIR)"
+  MAINT_MODE="$(envget MAINT_MODE)"; MAINT_HOST="$(envget MAINT_HOST)"; MAINT_URL="$(envget MAINT_URL)"
+  if grep -qE '^NEON_ADDONS=' "$ENV_FILE" 2>/dev/null; then ADDONS="$(envget NEON_ADDONS)"; fi
+  LM_URL="$(envget LM_URL)"; LM_MODEL="$(envget LM_MODEL)"; LM_VISION="$(envget LM_VISION)"; LM_GPU="$(envget LM_GPU)"
+  HA_URL="$(envget HA_URL)"; HA_TODOS="$(envget HA_TODOS)"; HA_CALS="$(envget HA_CALS)"; NC_URL="$(envget NC_URL)"; NC_USER="$(envget NC_USER)"
+}
+
+write_files() {
+  umask 077; mkdir -p config secrets/authelia secrets/neon authelia/config traefik/dynamic "${WORKDIR}"
+  # ---- secrets (made once; a re-run keeps them so existing sessions and the database stay valid)
+  for s in jwt_secret session_secret storage_encryption_key oidc_hmac_secret; do secret_file "secrets/authelia/$s"; done
+  secret_file secrets/neon/oidc_client_secret 72
+  # One token per container that talks to Neon: the workspace and sandbox nodes, the engine agent and the browser. Each reaches one thing only.
+  for n in workspace sandbox sandbox-net; do secret_file "secrets/nodes/$n.token"; done
+  secret_file secrets/engines/token; secret_file secrets/browser/token
+  # The Job Board: its API key (stays inside the board container and its page), the token Neon uses for its MCP bridge, and the one it uses to tell Neon a card finished.
+  for n in api_key mcp_token notify_token; do secret_file "secrets/board/$n"; done
+  secret_file secrets/writing/token # Neon's credential for the Writing module (its /wb/ proxy and document chats)
+  # The Phone module: Neon's token for the gateway's tools, the gateway's token for /phone/* on Neon, and the admin token for pairing codes.
+  for n in neon_token ask_token admin_token; do secret_file "secrets/phone/$n"; done
+  # The Memory module: the token engines use to propose notes, and the curator token only Neon's server holds.
+  for n in mcp_token curator_token; do secret_file "secrets/memory/$n"; done
+  local extra_clients=""
+  if has_addon moneyMatters; then # Money Matters: its own database password, session secrets and OIDC client (made once)
+    for n in db_password jwt_secret session_secret auth_secret oidc_client_secret; do secret_file "secrets/moneymatters/$n" 64; done
+    local mmh; mmh="$(hash_with 'pbkdf2 --variant sha512' "$(cat secrets/moneymatters/oidc_client_secret)")"; [ -n "$mmh" ] || die "could not hash the Money Matters client secret"
+    extra_clients="      - client_id: money-matters
+        client_name: Money Matters
+        client_secret: '$mmh'
+        public: false
+        authorization_policy: '$POLICY'
+        claims_policy: money-matters
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris: ['https://$MONEY_HOST/api/v1/auth/callback/oidc']
+        scopes: ['openid', 'email', 'profile']
+        response_types: ['code']
+        grant_types: ['authorization_code']
+        token_endpoint_auth_method: client_secret_post"
+    umask 077
+    { echo "# Written by ./neon setup (Money Matters backend). Secrets: never commit this file."
+      echo "NODE_ENV=production"; echo "BETTER_AUTH_URL=https://$MONEY_HOST"; echo "AUTH_ORIGIN=https://$MONEY_HOST"
+      echo "APPLICATION_JWT_SECRET=$(cat secrets/moneymatters/jwt_secret)"; echo "APP_SESSION_ID_SECRET=$(cat secrets/moneymatters/session_secret)"; echo "BETTER_AUTH_SECRET=$(cat secrets/moneymatters/auth_secret)"
+      echo "APPLICATION_DB_HOST=mm-db"; echo "APPLICATION_DB_PORT=5432"; echo "APPLICATION_DB_USERNAME=budget_tracker"; echo "APPLICATION_DB_PASSWORD=$(cat secrets/moneymatters/db_password)"
+      echo "APPLICATION_DB_DATABASE=budget_tracker"; echo "APPLICATION_DB_DIALECT=postgres"; echo "APPLICATION_REDIS_HOST=mm-redis"; echo "APPLICATION_HOST=0.0.0.0"; echo "APPLICATION_PORT=8081"
+      echo "CURRENCY_RATES_API_URL=http://mm-rates:8080"; echo "SYSTEM_MAX_SIGNUPS_ALLOWED=2"; echo "ADMIN_USERS=$OWNER_USER"; echo "AUTH_RP_ID=$COOKIE_DOMAIN"; echo "AUTH_RP_NAME=Money Matters"
+      echo "OIDC_ISSUER=https://$AUTH_HOST"; echo "OIDC_CLIENT_ID=money-matters"; echo "OIDC_CLIENT_SECRET=$(cat secrets/moneymatters/oidc_client_secret)"; echo "OIDC_PROVIDER_NAME=Authelia"; echo "OIDC_TRUST_EMAIL=true"
+    } > secrets/moneymatters/backend.env
+    { echo "POSTGRES_USER=budget_tracker"; echo "POSTGRES_PASSWORD=$(cat secrets/moneymatters/db_password)"; echo "POSTGRES_DB=budget_tracker"; } > secrets/moneymatters/db.env
+  fi
+  if [ ! -s secrets/authelia/oidc_jwks_private.pem ]; then
+    local tmp; tmp="$(mktemp -d)"
+    docker run --rm --user "$(id -u):$(id -g)" -v "$tmp:/out" "$AUTHELIA_IMAGE" authelia crypto pair rsa generate --bits 2048 --directory /out >/dev/null
+    cp "$tmp/private.pem" secrets/authelia/oidc_jwks_private.pem; rm -rf "$tmp"
+  fi
+  [ -s secrets/neon/searxng_secret ] || secret_file secrets/neon/searxng_secret
+  local client_hash; client_hash="$(hash_with 'pbkdf2 --variant sha512' "$(cat secrets/neon/oidc_client_secret)")"
+  [ -n "$client_hash" ] || die "could not hash the client secret"
+  # ---- Authelia
+  local maint_rules=""
+  if has_addon maintenance && [ "${MAINT_MODE:-bundled}" = bundled ]; then
+    maint_rules="    - domain: '$MAINT_HOST'
+      resources: ['^/health\$']
+      policy: bypass
+    - domain: '$MAINT_HOST'
+      policy: two_factor
+      subject: 'user:$OWNER_USER'"
+  fi
+  sed -e "s|@AUTH_HOST@|$AUTH_HOST|g" -e "s|@NEON_HOST@|$NEON_HOST|g" -e "s|@BOARD_HOST@|$BOARD_HOST|g" -e "s|@COOKIE_DOMAIN@|$COOKIE_DOMAIN|g" -e "s|@POLICY@|$POLICY|g" -e "s|@CLIENT_SECRET_HASH@|$client_hash|g" \
+    authelia/configuration.template.yml | awk -v extra="$extra_clients" -v mr="$maint_rules" '$0=="@EXTRA_CLIENTS@"{ if (extra!="") print extra; next } $0=="@MAINT_RULES@"{ if (mr!="") print mr; next } { print }' > authelia/config/configuration.yml
+  # The sign-in account's email follows setup (Money Matters links by it); the password hash is kept as it is.
+  if [ -s authelia/config/users_database.yml ] && [ -z "${NEW_PASSWORD:-}" ]; then
+    local tmpu; tmpu="$(mktemp)"
+    awk -v u="  $OWNER_USER:" -v e="    email: $(json_str "$OWNER_EMAIL")" '/^  [^ ]/{inu=($0==u)} inu && /^    email:/{print e; next} {print}' authelia/config/users_database.yml > "$tmpu" && cat "$tmpu" > authelia/config/users_database.yml; rm -f "$tmpu"
+  fi
+  if [ -n "${NEW_PASSWORD:-}" ] || [ ! -s authelia/config/users_database.yml ]; then
+    [ -n "${NEW_PASSWORD:-}" ] || die "no password given for the first account"
+    write_user "$OWNER_USER" "$OWNER_NAME" "$OWNER_EMAIL" "$(pw_digest "$NEW_PASSWORD")"
+  fi
+  # Owner-only. Authelia and Traefik read these as root inside their containers; Neon runs with your uid (NEON_UID), so 600 is enough for all of them.
+  chmod 700 secrets secrets/* authelia/config; chmod 600 secrets/*/* authelia/config/*.yml
+  # ---- TLS and routes for Traefik
+  local tls="      tls: {}"
+  if [ "$TLS_MODE" = letsencrypt ]; then tls="      tls:
+        certResolver: letsencrypt"
+  else
+    # The certificate names every host; a new host (the Job Board) means a new certificate.
+    if [ ! -s secrets/traefik/cert.pem ] || [ "$(cat secrets/traefik/sans 2>/dev/null)" != "$NEON_HOST,$AUTH_HOST,$BOARD_HOST${MONEY_HOST:+,$MONEY_HOST}${PHONE_HOST:+,$PHONE_HOST}${MAINT_HOST:+,$MAINT_HOST}" ]; then
+      mkdir -p secrets/traefik; local tmp; tmp="$(mktemp -d)"
+      docker run --rm --user "$(id -u):$(id -g)" -v "$tmp:/out" "$AUTHELIA_IMAGE" authelia crypto certificate rsa generate --common-name "$NEON_HOST" --sans "$NEON_HOST,$AUTH_HOST,$BOARD_HOST${MONEY_HOST:+,$MONEY_HOST}${PHONE_HOST:+,$PHONE_HOST}${MAINT_HOST:+,$MAINT_HOST}" --duration 8760h --directory /out >/dev/null
+      cp "$tmp/public.crt" secrets/traefik/cert.pem; cp "$tmp/private.pem" secrets/traefik/key.pem; rm -rf "$tmp"; printf '%s' "$NEON_HOST,$AUTH_HOST,$BOARD_HOST${MONEY_HOST:+,$MONEY_HOST}${PHONE_HOST:+,$PHONE_HOST}${MAINT_HOST:+,$MAINT_HOST}" > secrets/traefik/sans
+    fi
+    mkdir -p traefik/dynamic/certs; cp secrets/traefik/cert.pem secrets/traefik/key.pem traefik/dynamic/certs/; chmod 755 traefik/dynamic/certs; chmod 600 traefik/dynamic/certs/key.pem; chmod 644 traefik/dynamic/certs/cert.pem # the certificate is public (other containers trust it); its key is not
+  fi
+  {
+    say "# Written by ./neon setup. Re-run setup to change it."
+    say "http:"
+    say "  routers:"
+    local routes="neon:NEON_HOST:neon:secure-headers auth:AUTH_HOST:authelia:secure-headers board:BOARD_HOST:board:authelia,secure-headers"
+    if has_addon moneyMatters; then routes="$routes money:MONEY_HOST:moneymatters:secure-headers"; fi
+    if has_addon maintenance && [ "${MAINT_MODE:-bundled}" = bundled ]; then routes="$routes maint:MAINT_HOST:maintenance:authelia,secure-headers"; fi
+    if has_addon phone; then # only what the phone itself uses: pairing and its WebSocket. Neon reaches the MCP and admin routes inside the stack.
+      say "    phone:"; say "      rule: Host(\`$PHONE_HOST\`) && (Path(\`/pair\`) || Path(\`/device\`))"; say "      entryPoints: [websecure]"; say "      service: phone"; say "      middlewares: [secure-headers]"; say "$tls"
+    fi
+    if has_addon moneyMatters; then # its address alone shows the project's marketing page; send it to the sign-in, as a self-hosted install should
+      say "    money-root:"; say "      rule: Host(\`$MONEY_HOST\`) && Path(\`/\`)"; say "      entryPoints: [websecure]"; say "      service: moneymatters"; say "      priority: 100"; say "      middlewares: [money-sign-in, secure-headers]"; say "$tls"
+    fi # its own sign-in (Authelia via OIDC); its MCP endpoint must stay reachable for Neon's OAuth client
+    for r in $routes; do IFS=: read -r name var svc mw <<< "$r"; local host="${!var}"
+      say "    $name:"; say "      rule: Host(\`$host\`)"; say "      entryPoints: [websecure]"; say "      service: $svc"; say "      middlewares: [${mw//,/, }]"; say "$tls"; done
+    say "  services:"
+    say "    neon:"; say "      loadBalancer:"; say "        servers: [{ url: 'http://neon:8791' }]"
+    say "    authelia:"; say "      loadBalancer:"; say "        servers: [{ url: 'http://authelia:9091' }]"
+    say "    board:"; say "      loadBalancer:"; say "        servers: [{ url: 'http://board:8081' }]"
+    if has_addon maintenance && [ "${MAINT_MODE:-bundled}" = bundled ]; then say "    maintenance:"; say "      loadBalancer:"; say "        servers: [{ url: 'http://maintenance:6767' }]"; fi
+    if has_addon phone; then say "    phone:"; say "      loadBalancer:"; say "        servers: [{ url: 'http://phone-gateway:11410' }]"; fi
+    if has_addon moneyMatters; then say "    moneymatters:"; say "      loadBalancer:"; say "        servers: [{ url: 'http://mm-frontend:80' }]"; say "        responseForwarding: { flushInterval: 100ms }"; fi
+    say "  middlewares:"
+    say "    authelia: # the Job Board page carries its API key, so Authelia signs you in before Traefik lets a request through"
+    say "      forwardAuth:"; say "        address: http://authelia:9091/api/authz/forward-auth"; say "        trustForwardHeader: true"; say "        authResponseHeaders: [Remote-User, Remote-Groups, Remote-Email, Remote-Name]"
+    if has_addon moneyMatters; then say "    money-sign-in:"; say "      redirectRegex:"; say "        regex: '^https://[^/]+/?$'"; say "        replacement: 'https://$MONEY_HOST/sign-in'"; fi
+    say "    secure-headers:"; say "      headers:"; say "        stsSeconds: 31536000"; say "        contentTypeNosniff: true"; say "        referrerPolicy: same-origin"
+    if [ "$TLS_MODE" != letsencrypt ]; then
+      say "tls:"; say "  stores:"; say "    default:"; say "      defaultCertificate:"; say "        certFile: /etc/traefik/dynamic/certs/cert.pem"; say "        keyFile: /etc/traefik/dynamic/certs/key.pem"
+    fi
+  } > traefik/dynamic/neon.yml
+  chmod 644 traefik/dynamic/neon.yml
+  # ---- Neon's own config (mounted read-only into the container)
+  local addons_json="" i
+  for i in "${!ADDON_IDS[@]}"; do addons_json="$addons_json${addons_json:+, }\"${ADDON_IDS[$i]}\": $(has_addon "${ADDON_IDS[$i]}" && echo true || echo false)"; done
+  cat > config/neon.json <<JSON
+{
+  "owner": { "name": $(json_str "$OWNER_NAME"), "user": $(json_str "$OWNER_USER") },
+  "timezone": $(json_str "$TZV"),
+  "publicUrl": $(json_str "https://$NEON_HOST"),
+  "addons": { $addons_json },
+  "localModel": { "baseUrl": $(json_str "${LM_URL:-http://ollama:11434/v1}"), "model": $(json_str "${LM_MODEL:-qwen3:8b}"), "visionModel": $(json_str "${LM_VISION:-}"), "apiKey": "" },
+  "websearch": { "url": "http://searxng:8080" },
+  "homeAssistant": { "url": $(json_str "${HA_URL:-}"), "todoLists": $(json_list "${HA_TODOS:-}"), "calendars": $(json_list "${HA_CALS:-}") },
+  "nextcloud": { "url": $(json_str "${NC_URL:-}"), "user": $(json_str "${NC_USER:-}") },
+  "remotes": {},
+  "modules": { $( { has_addon memory && printf '"memory": { "mode": %s, "memqUrl": %s, "qmdUrl": %s }\n' "$(json_str "${MEMORY_MODE:-bundled}")" "$(json_str "${MEMQ_URL:-http://memq:8951}")" "$(json_str "${QMD_URL:-http://qmd:8995/mcp}")"
+    has_addon maintenance && printf '"maintenance": { "mode": %s, "url": %s }\n' "$(json_str "${MAINT_MODE:-bundled}")" "$(json_str "${MAINT_URL:-}")"; } | paste -sd, - ) }
+}
+JSON
+  chmod 644 config/neon.json
+  # ---- .env for compose (no secrets in it except the SearXNG key, which only matters inside the compose network)
+  local profiles="" files="compose.yaml"
+  has_addon websearch && profiles="websearch"
+  if has_addon writing; then profiles="$profiles${profiles:+,}writing"; fi
+  if has_addon grading; then profiles="$profiles${profiles:+,}grading"; fi
+  if has_addon moneyMatters; then profiles="$profiles${profiles:+,}moneymatters"; fi
+  if has_addon phone; then profiles="$profiles${profiles:+,}phone"; fi
+  if has_addon memory && [ "${MEMORY_MODE:-bundled}" = bundled ]; then profiles="$profiles${profiles:+,}memory"; fi
+  if has_addon maintenance && [ "${MAINT_MODE:-bundled}" = bundled ]; then profiles="$profiles${profiles:+,}maintenance"; fi
+  if has_addon localModel && [ "${LM_URL}" = http://ollama:11434/v1 ]; then profiles="$profiles${profiles:+,}ollama"; [ "${LM_GPU:-n}" = y ] && files="compose.yaml:compose.gpu.yaml"; fi
+  cat > "$ENV_FILE" <<ENV
+# Written by ./neon setup. Re-run it (or ./neon addons) instead of editing by hand.
+COMPOSE_FILE=$files
+COMPOSE_PROFILES=$profiles
+NEON_OWNER_NAME=$OWNER_NAME
+NEON_OWNER_USER=$OWNER_USER
+NEON_OWNER_EMAIL=$OWNER_EMAIL
+NEON_ALLOWED_USERS=$OWNER_USER
+NEON_HOST=$NEON_HOST
+AUTH_HOST=$AUTH_HOST
+BOARD_HOST=$BOARD_HOST
+MONEY_HOST=${MONEY_HOST:-}
+PHONE_HOST=${PHONE_HOST:-}
+MEMORY_MODE=${MEMORY_MODE:-bundled}
+MEMQ_URL=${MEMQ_URL:-}
+QMD_URL=${QMD_URL:-}
+MAINT_MODE=${MAINT_MODE:-}
+MAINT_HOST=${MAINT_HOST:-}
+MAINT_URL=${MAINT_URL:-}
+WHISPER_HOST=${WHISPER_HOST:-}
+COOKIE_DOMAIN=$COOKIE_DOMAIN
+TLS_MODE=$TLS_MODE
+ACME_EMAIL=$ACME_EMAIL
+AUTH_POLICY=$POLICY
+TZ=$TZV
+NEON_UID=$(id -u)
+NEON_WORKSPACE_DIR=$WORKDIR
+NEON_ADDONS=$ADDONS
+NEON_GRADING=$(has_addon grading && echo 1 || echo 0)
+LM_URL=${LM_URL:-}
+LM_MODEL=${LM_MODEL:-}
+LM_VISION=${LM_VISION:-}
+LM_GPU=${LM_GPU:-n}
+HA_URL=${HA_URL:-}
+HA_TODOS=${HA_TODOS:-}
+HA_CALS=${HA_CALS:-}
+NC_URL=${NC_URL:-}
+NC_USER=${NC_USER:-}
+SEARXNG_SECRET=$(cat secrets/neon/searxng_secret)
+ENV
+  chmod 600 "$ENV_FILE"
+}
+
+write_user() { # write_user USER NAME EMAIL DIGEST: adds or replaces one account in users_database.yml
+  local f=authelia/config/users_database.yml tmp; tmp="$(mktemp)"
+  [ -s "$f" ] || printf 'users:\n' > "$f"
+  awk -v u="  $1:" 'BEGIN{skip=0} /^  [^ ]/{skip=($0==u)} !skip' "$f" > "$tmp"
+  { cat "$tmp"; printf '  %s:\n    disabled: false\n    displayname: %s\n    password: %s\n    email: %s\n    groups: []\n' "$1" "$(json_str "$2")" "$(json_str "$4")" "$(json_str "$3")"; } > "$f"
+  rm -f "$tmp"; chmod 600 "$f"
+}
+
+cmd_setup() {
+  need_docker; load_env
+  say "Neon setup. Press Enter to keep the value in brackets."
+  ask OWNER_NAME "Your name (Neon uses it)" "${OWNER_NAME:-}"
+  ask OWNER_USER "Sign-in user name (lowercase, no spaces)" "${OWNER_USER:-$(echo "${OWNER_NAME:-owner}" | tr 'A-Z ' 'a-z_' | tr -cd 'a-z0-9_-')}"
+  [[ "$OWNER_USER" =~ ^[a-z0-9_-]{2,32}$ ]] || die "user name must be 2-32 of a-z 0-9 _ -"
+  ask OWNER_EMAIL "Your email (only for the sign-in account; nothing is sent)" "${OWNER_EMAIL:-$OWNER_USER@example.invalid}"
+  NEW_PASSWORD=""
+  if [ ! -s authelia/config/users_database.yml ]; then ask_secret NEW_PASSWORD "Choose a sign-in password"
+  else local ch; ask_yn ch "Change the sign-in password?" n; [ "$ch" = y ] && ask_secret NEW_PASSWORD "New sign-in password"; fi
+  ask COOKIE_DOMAIN "Base domain (Neon and the sign-in page are subdomains of it)" "${COOKIE_DOMAIN:-home.arpa}"
+  ask NEON_HOST "Neon's address" "${NEON_HOST:-neon.$COOKIE_DOMAIN}"
+  ask AUTH_HOST "Sign-in page address" "${AUTH_HOST:-auth.$COOKIE_DOMAIN}"
+  ask BOARD_HOST "Job Board address" "${BOARD_HOST:-board.$COOKIE_DOMAIN}"
+  [[ "$NEON_HOST" == *".$COOKIE_DOMAIN" && "$AUTH_HOST" == *".$COOKIE_DOMAIN" && "$BOARD_HOST" == *".$COOKIE_DOMAIN" ]] || die "all three addresses must end in .$COOKIE_DOMAIN"
+  local le; ask_yn le "Get real certificates from Let's Encrypt? (needs public DNS for both names and ports 80/443 open)" "$( [ "${TLS_MODE:-selfsigned}" = letsencrypt ] && echo y || echo n)"
+  if [ "$le" = y ]; then TLS_MODE=letsencrypt; ask ACME_EMAIL "Email for Let's Encrypt notices" "${ACME_EMAIL:-}"; else TLS_MODE=selfsigned; ACME_EMAIL=""; fi
+  local two; ask_yn two "Require a second factor (authenticator app) at sign-in?" "$( [ "${POLICY:-two_factor}" = two_factor ] && echo y || echo n)"
+  [ "$two" = y ] && POLICY=two_factor || POLICY=one_factor
+  ask TZV "Time zone" "${TZV:-$(cat /etc/timezone 2>/dev/null || echo UTC)}"
+  ask WORKDIR "Folder on this machine that Neon works in (mounted as ~/workspace)" "${WORKDIR:-./workspace}"
+  select_addons; addon_questions
+  say ""; say "Writing configuration..."
+  write_files
+  say "Done. Next:"
+  say "  ./neon up                 build and start"
+  say "  ./neon login claude       (and/or codex, opencode) sign the engines in"
+  if [ "$TLS_MODE" = selfsigned ]; then say "  Point $NEON_HOST, $AUTH_HOST and $BOARD_HOST at this machine (DNS or /etc/hosts). The certificate is self-signed: your browser will warn once."; fi
+  say "  Then open https://$NEON_HOST"
+}
+
+cmd_addons() {
+  need_docker; [ -f "$ENV_FILE" ] || die "run ./neon setup first"; load_env; NEW_PASSWORD=""
+  select_addons; addon_questions; write_files
+  say "Saved. Apply with: ./neon up"
+}
+
+case "${1:-help}" in
+  setup) cmd_setup ;;
+  addons) cmd_addons ;;
+  up) need_docker; docker compose build neon && docker compose up -d --build --remove-orphans # the board image builds on the neon image
+    # Authelia reads its config only at start. Restart it when setup changed that config (a restart signs everyone out, so only then).
+    sum="$(cat authelia/config/*.yml | sha256sum | cut -c1-16)"
+    if [ "$sum" != "$(cat secrets/.authelia-config.sum 2>/dev/null)" ]; then docker compose restart authelia >/dev/null && printf '%s' "$sum" > secrets/.authelia-config.sum; fi
+    # Neon reads config/neon.json (owner, add-ons, modules) only at start: restart it when setup changed that file.
+    nsum="$(sha256sum < config/neon.json | cut -c1-16)"
+    if [ "$nsum" != "$(cat secrets/.neon-config.sum 2>/dev/null)" ]; then docker compose restart neon >/dev/null && printf '%s' "$nsum" > secrets/.neon-config.sum; fi
+    docker compose ps ;;
+  down) need_docker; docker compose down ;;
+  restart) need_docker; docker compose restart neon ;;
+  logs) need_docker; docker compose logs -f --tail=200 "${2:-neon}" ;;
+  status) need_docker; docker compose ps ;;
+  login)
+    need_docker
+    case "${2:-}" in
+      claude) docker compose exec -it neon claude ;; # type /login inside, then /exit
+      codex) docker compose exec -it engines codex login --device-auth ;;
+      opencode) docker compose exec -it engines opencode auth login ;;
+      board-claude) docker compose exec -it board claude ;;           # the Job Board's own agents have their own sign-ins
+      board-codex) docker compose exec -it board codex login --device-auth ;;
+      board-opencode) docker compose exec -it board opencode auth login ;;
+      maint-claude) docker compose exec -it maintenance claude ;; # type /login inside, then /exit
+      maint-codex) docker compose exec -it maintenance codex login --device-auth ;;
+      maint-opencode) docker compose exec -it maintenance opencode auth login ;;
+      moneymatters) # Neon signs in to Money Matters' MCP endpoint once (OAuth): open the link, approve, paste the address you land on
+        docker compose exec -it neon node /opt/neon/app/tools/oauth-login.mjs moneymatter start --redirect "https://$(envget NEON_HOST)/oauth/callback/moneymatter"
+        read -r -p "Paste the whole address your browser ended on: " landed
+        docker compose exec -T -e LANDED="$landed" neon sh -c 'node /opt/neon/app/tools/oauth-login.mjs moneymatter finish "$LANDED"' && say "Signed in. Run ./neon restart so the Money Matters tools appear." ;;
+      *) die "usage: ./neon login claude|codex|opencode|board-claude|board-codex|board-opencode|maint-claude|maint-codex|maint-opencode|moneymatters" ;;
+    esac ;;
+  user)
+    need_docker; [ -n "${3:-}" ] || die "usage: ./neon user add|passwd NAME"
+    [[ "$3" =~ ^[a-z0-9_-]{2,32}$ ]] || die "user name must be 2-32 of a-z 0-9 _ -"
+    case "$2" in
+      add|passwd) local_pw=""; ask_secret local_pw "Password for $3"; dn="$3"; em="$3@example.invalid"
+        if [ "$2" = add ]; then ask dn "Display name" "$3"; ask em "Email" "$em"; fi
+        write_user "$3" "$dn" "$em" "$(pw_digest "$local_pw")"
+        [ "$2" = add ] && say "Account added. To let it into Neon, add it to NEON_ALLOWED_USERS in .env (comma-separated), then ./neon up."
+        docker compose restart authelia >/dev/null 2>&1 || true ;;
+      *) die "usage: ./neon user add|passwd NAME" ;;
+    esac ;;
+  codes) need_docker; docker compose exec authelia sh -c 'cat /data/notifications.txt 2>/dev/null || echo "No codes yet."' ;;
+  model) need_docker; [ "${2:-}" = pull ] && [ -n "${3:-}" ] || die "usage: ./neon model pull NAME"; docker compose exec ollama ollama pull "$3" ;;
+  help|-h|--help|*) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0" ;;
+esac

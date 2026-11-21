@@ -1,0 +1,5 @@
+[
+  {"slug": "garage", "name": "garage", "floor": 1, "plan_room_id": "room_1", "width_m": 6.1, "length_m": 6.7},
+  {"slug": "kitchen-dining-room", "name": "kitchen/dining room", "floor": 1, "plan_room_id": "room_2", "width_m": 4.2, "length_m": 5.5},
+  {"slug": "playroom", "name": "playroom (floor 2)", "floor": 2, "plan_room_id": "play_room", "width_m": 5.0, "length_m": 4.0, "notes": "size is approximate"}
+]

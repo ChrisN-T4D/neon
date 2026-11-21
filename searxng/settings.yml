@@ -1,0 +1,10 @@
+# SearXNG for Neon's web_search (the websearch add-on). Only Neon reaches it, on the compose network; it is not published.
+use_default_settings: true
+server:
+  limiter: false
+  image_proxy: false
+  public_instance: false
+search:
+  formats: [html, json]
+ui:
+  static_use_hash: true

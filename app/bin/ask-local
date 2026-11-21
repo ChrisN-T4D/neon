@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// ask-local [-s SYSTEM] [-m MAX_TOKENS] [-t SECS] [-j JOB] "task" [file ...]   (stdin is appended)
+// One bounded request to the local model (the local-model add-on): an OpenAI-compatible server named by NEON_LOCAL_MODEL_URL / NEON_LOCAL_MODEL.
+// Prints the answer. Treat it as a first draft and check it. Exits 3 when no local model is configured, so a caller can do the work itself.
+import { readFileSync } from 'node:fs';
+const a = process.argv.slice(2), opt = { s: '', m: 2000, t: 300, j: 'ask-local' }, rest = [];
+for (let i = 0; i < a.length; i++) { const k = a[i]; if (/^-[smtj]$/.test(k) && i + 1 < a.length) opt[k[1]] = a[++i]; else rest.push(k); }
+const url = (process.env.NEON_LOCAL_MODEL_URL || '').replace(/\/$/, ''), model = process.env.NEON_LOCAL_MODEL || '';
+if (!url || !model || !rest.length) { console.error(!rest.length ? 'usage: ask-local [-s SYSTEM] [-m MAX] [-t SECS] [-j JOB] "task" [file ...]' : 'ask-local: no local model is configured (the local-model add-on is off); do the work yourself'); process.exit(rest.length ? 3 : 2); }
+let prompt = rest[0];
+for (const f of rest.slice(1)) prompt += `\n\n--- ${f} ---\n${readFileSync(f, 'utf8')}`;
+// stdin is appended when something is piped in. A stdin that is open but silent (an agent's tool shell) is not waited on.
+if (!process.stdin.isTTY) {
+  const text = await new Promise((resolve) => { const chunks = []; let got = false; const idle = setTimeout(() => { if (!got) { process.stdin.pause(); resolve(''); } }, 300);
+    process.stdin.on('data', (c) => { got = true; chunks.push(c); }); process.stdin.on('end', () => { clearTimeout(idle); resolve(Buffer.concat(chunks).toString('utf8')); }); process.stdin.on('error', () => resolve('')); });
+  if (text.trim()) prompt += `\n\n${text}`;
+}
+const r = await fetch(`${url}/chat/completions`, { method: 'POST', signal: AbortSignal.timeout(Number(opt.t) * 1000), headers: { 'content-type': 'application/json', 'x-deep-job': String(opt.j).slice(0, 60), ...(process.env.NEON_LOCAL_MODEL_KEY ? { authorization: `Bearer ${process.env.NEON_LOCAL_MODEL_KEY}` } : {}) },
+  body: JSON.stringify({ model, max_tokens: Number(opt.m), temperature: 0.2, messages: [...(opt.s ? [{ role: 'system', content: opt.s }] : []), { role: 'user', content: prompt }] }) }).catch((e) => { console.error(`ask-local: ${e.message}`); process.exit(1); });
+if (!r.ok) { console.error(`ask-local: HTTP ${r.status}`); process.exit(1); }
+process.stdout.write(((await r.json()).choices?.[0]?.message?.content ?? '').trim() + '\n');
+process.exit(0); // stdin may still be open

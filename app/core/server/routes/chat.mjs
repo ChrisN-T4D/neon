@@ -1,0 +1,78 @@
+// Routes: chat. Returns NEXT when the request is not one of these, so the next group is tried.
+import { LIMITS as attachmentLimits } from '../../chat/attachments.mjs';
+import { parseAuthorize } from '../../policy/admin-code.mjs';
+import { join } from 'node:path';
+import { NEXT } from './next.mjs';
+
+export async function chatRoutes({ chat, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor }, { req, res, url, parts, who }) {
+      if (parts[0] === 'chat') {
+        if (who.kind !== 'ui') return json(res, 403, { error: 'chat is for the signed-in user only' });
+        if (parts[1] === 'answer' && req.method === 'POST') {
+          if (!asks) return json(res, 404, { error: 'asks not configured' }); // The user answers a question or decides on a proposal
+          const b = await body(req);
+          try {
+            const r = await asks.answer(String(b.askId ?? ''), { choice: b.choice, text: b.text }, who.user, registerDecision(res));
+            const delivered = await settleAnswer(r, who.user);
+            if(res.writableEnded)return;
+            return json(res, 200, { ok: true, outcome: r.event.data.outcome, text: r.event.data.text, result: r.event.data.result ?? null, delivered });
+          } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 200) }); }
+        }
+        if (!chatMgr) return json(res, 404, { error: 'chat not configured' });
+        // ?document=<path> on state, upload, recover and cancel (and `document` in the send body) selects that document's own session; without it they are the main chat's.
+        const docPath = url.searchParams.get('document');
+        if (parts[1] === 'state' && req.method === 'GET') { try { return json(res, 200, managerFor(who, docPath).status); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        if (parts[1] === 'send' && req.method === 'POST') {
+          const { text, runner, attachments: attIds, clientContext, document } = await body(req);
+          // `/authorize ...` is the user giving the admin code. It is handled HERE and goes no further: never to an engine, a transcript, the archive or a log. A Writing document
+          // chat refuses it, and so does a shell with no admin code set (so the words are not forwarded as an ordinary message either).
+          const auth = parseAuthorize(text);
+          if (auth) {
+            if (!elevation) return json(res, 404, { error: 'admin elevation is not configured' });
+            if (document != null) return json(res, 400, { error: 'Admin authorization is only accepted in the main Neon chat, never in a document chat.' });
+            if (auth.error) return json(res, 400, { error: auth.error });
+            if (!adminCode?.isSet()) return json(res, 400, { error: 'No admin code is set, so there is nothing to authorize with. Set one on neon: node bin/admin-code.mjs set. Until then the Admin button works without a code.' });
+            try {
+              const st = grantFor({ scopes: [auth.scope], ...(auth.minutes != null ? { minutes: auth.minutes } : {}) }, auth.code, who);
+              return json(res, 200, { ok: true, handled: 'authorize', text: `Authorized. Admin elevation is ON for ${Math.max(1, Math.round(st.remainingMs / 60000))} minutes (${st.scopes.join(' + ')}).`, elevation: st });
+            } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300), handled: 'authorize' }); }
+          }
+          try {
+            if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });
+            const mgr = managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
+            return json(res, 202, await mgr.send(text, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), attachments: Array.isArray(attIds) ? attIds : [] }));
+          } catch (e) { return json(res, e.status ?? 500, { error: e.message, ...(e.code ? { code: e.code } : {}) }); }
+        }
+        // Attachments: same sign-in as /chat/send. POST /chat/upload?name=x with the raw file as the body; the file is kept under shell/data/uploads
+        // and treated as possibly-student data until marked otherwise. GET shows it back (thumbnails), POST /chat/attachment/<id> {student:false} marks it.
+        if (parts[1] === 'upload' && req.method === 'POST') {
+          if (!attachments) return json(res, 404, { error: 'attachments not configured' });
+          const cap = Math.max(attachmentLimits.image, attachmentLimits.pdf, attachmentLimits.text) + 1024, tooBig = { error: `That file is too large: the most Neon takes is ${Math.round(cap / 1048576)} MB (5 MB for an image).` };
+          if (Number(req.headers['content-length'] ?? 0) > cap) { req.resume(); return json(res, 413, tooBig); }
+          const chunks = []; let n = 0;
+          for await (const c of req) { n += c.length; if (n <= cap) chunks.push(c); } // an over-long body is read and dropped (not buffered), so the answer below reaches the browser
+          if (n > cap) return json(res, 413, tooBig);
+          try { return json(res, 201, attachments.save({ bytes: Buffer.concat(chunks), name: url.searchParams.get('name') ?? 'file', session: managerFor(who, docPath).session, user: who.user })); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } // a file belongs to the session it was attached in
+        }
+        if (parts[1] === 'attachment' && parts[2]) {
+          if (!attachments) return json(res, 404, { error: 'attachments not configured' });
+          const m = attachments.get(parts[2]);
+          if (!m) return json(res, 404, { error: 'That upload is gone.' });
+          if (req.method === 'GET') { // the bytes come back as inert data: never sniffed, never framed, only images inline
+            const inline = m.kind === 'image';
+            res.writeHead(200, { 'content-type': m.mime === 'text/plain' ? 'text/plain; charset=utf-8' : m.mime, 'content-length': m.size, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox", 'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${m.name.replace(/"/g, '')}"` });
+            return res.end(attachments.read(m));
+          }
+          try {
+            if (req.method === 'POST') { const b = await body(req); return json(res, 200, attachments.mark(m.id, { student: b.student })); }
+            if (req.method === 'DELETE') return json(res, 200, { removed: attachments.discard(m.id) });
+          } catch (e) { return json(res, e.status ?? 500, { error: e.message }); }
+        }
+        if (parts[1] === 'recover' && req.method === 'POST') {
+          try { return json(res, 200, await managerFor(who, docPath).recover()); }
+          catch (e) { return json(res, e.status ?? 500, { error: e.message }); }
+        }
+        if (parts[1] === 'cancel' && req.method === 'POST') { try { return json(res, 200, { cancelled: managerFor(who, docPath).cancel() }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        return json(res, 404, { error: 'not found' });
+      }
+  return NEXT;
+}

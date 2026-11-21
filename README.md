@@ -1,0 +1,161 @@
+# Neon
+
+Neon is a personal AI assistant that runs on your own machine. It puts one chat in front of Claude Code, Codex and OpenCode, and every one of them works through the same gateway. The gateway keeps secrets away from all engines and private data away from cloud engines. It also turns anything risky (deleting files, pushing code, changing system config) into an approval card you click before it runs. The Job Board is part of Neon: cards that run coding agents on your projects. Memory, a phone app, scheduled jobs and a separate maintenance channel come with it, and Writing, Grading, Money Matters and more are modules you can switch on.
+
+## What you need
+
+- A Linux machine with Docker and the Docker Compose plugin (`docker compose version` works).
+- At least one engine: a Claude subscription or Anthropic API key, a ChatGPT plan with Codex, an API key for OpenCode, or a local model (the bundled Ollama container, or any OpenAI-compatible server you already run).
+- Host names that point at the machine: Neon, the sign-in page and the Job Board (plus the maintenance channel, the phone gateway and Money Matters if you use them), for example `neon.home.arpa`, `auth.home.arpa`, `board.home.arpa`, `maint.home.arpa`. Use DNS, your router, or `/etc/hosts` on each computer you browse from.
+- About 20 GB of free disk for the images and search models, more for local models.
+
+## Quick start
+
+1. `git clone` this repository (or copy the folder) to the machine and `cd` into it. `./install.sh` checks Docker and Compose and then runs setup for you.
+2. Run `./neon setup` and answer the questions: your name, a sign-in user name and password, the host names, certificates, two-factor sign-in, time zone, the folder Neon works in, and the add-ons and modules (see below). Setup generates every secret and writes `.env`, `config/`, `secrets/`, `authelia/config/` and `traefik/dynamic/`.
+3. Run `./neon up`. The first build takes a while.
+4. Sign in the engines you will use, once each:
+   - `./neon login claude`: Claude Code starts. Type `/login`, follow the link, then `/exit`.
+   - `./neon login codex`: prints a device code to enter at the address it shows.
+   - `./neon login opencode`: pick a provider and paste its API key.
+   - The Job Board's agents have their own sign-ins: `./neon login board-claude`, `board-codex`, `board-opencode` (only the ones you want cards to use).
+5. Open `https://<Neon's address>` and sign in with the account from step 2.
+
+With self-signed certificates (the default) the browser warns once per host name. Accept it for each name.
+
+## Add-ons and modules
+
+Pick them in setup. Change them later with `./neon addons`, then `./neon up` (which restarts what needs it).
+
+| Add-on / module | What it does | Needs |
+|---|---|---|
+| Terminal | A real shell in the Coding tab, in the workspace container (tmux, so it survives closing the tab) | nothing |
+| Browser | A headless browser Neon can drive, shown live in the Stage's Website tab | nothing |
+| Web search | `web_search` and `web_fetch` | the SearXNG container (started for you) |
+| Local model | Private mode, chat summaries, screenshot descriptions, `ask-local` for card agents | the Ollama container, or the URL of your own OpenAI-compatible server |
+| Auto Review | The local model rates each risky-command card (it records its verdict until you switch it to live) | Local model |
+| Home Assistant | Lights, media, climate, to-dos and calendar | your HA URL; a long-lived token in Settings > Tokens as `homeassistant` |
+| Nextcloud | Read-only file listing and reading over WebDAV | your WebDAV URL and user; an app password in Settings > Tokens as `nextcloud` |
+| **Writing** (module) | The document workbench tab: Word documents in `~/workspace/Documents`, with Neon as a collaborator (margin notes, suggestions, drafts). Each document has its own chat. | nothing |
+| **Grading** (module) | Rubric grading of papers on the private local model: per-criterion scores and comments, batches, feedback documents, Canvas import. Papers stay on this machine. | Writing and Local model |
+| **Money Matters** (module) | A personal finance app (MoneyMatter, AGPL-3.0) in its own tab, and Neon's `mm_find` / `mm_describe` / `mm_call` tools | its host name; see below |
+| **Memory** (module, on by default) | A vault of notes every engine can search; assistants propose notes and you keep or drop them in Settings > Memory. Chats can be archived into it. Bundled, or pointed at a vault you already run. | nothing |
+| **Phone** (module) | Your Android phone as a device: its tools, approval cards on the phone, voice. Build the app from `modules/phone/android`, pair it in Settings > Devices. | its host name |
+| **CAD** (module) | CadQuery parts built on a paired Windows PC, with a 3D viewer in the Stage | a paired PC; see `modules/cad/pc/README.md` |
+| **Maintenance channel** (module, on by default) | A separate way in for repairs when Neon is broken: Omnigent with its own engines, always two-factor, owner only | its host name |
+| **Railway** (module) | Your Railway projects through `railway_api`; any change asks first | a Railway token in Settings > Tokens |
+| **Connections** (module) | Other MCP servers you attach, each with a list of the tools Neon may use and how | `config/modules.json` |
+| **Site map** (module) | A guide you write to where things live (machines, projects, services), offered to every engine as `lab_map` | `config/site-map.md` |
+| **Rental** (module) | Your rental management app as a Stage tab | its address in `config/modules.json` |
+| **Dev previews** (module) | Dev servers you are working on, shown in Neon behind its sign-in | `config/modules.json` |
+| **Room organizer** (module) | Tidy a room with Neon: an interview, photos read only by the local model, a plan, small guided steps | Local model |
+
+The **Job Board** is always on: its own tab and host name, cards that run a coding agent in a project folder under `~/workspace`, and Neon's `board_*` tools. Neon picks each card's engine from Settings > Engine roles. A card that finishes or fails reports back into Neon's chat.
+
+Ollama starts empty. Download a model with `./neon model pull qwen3:8b` (or the model you named in setup). With an NVIDIA GPU and the NVIDIA Container Toolkit, say so in setup and Ollama will use it.
+
+**Money Matters, first time:** in its tab, click **Sign in with Authelia**. Because you are already signed in to Neon, it goes straight through (no password) and makes your Money Matters account from your sign-in (the email you gave setup); an account you made there earlier with that same email is linked instead. Money Matters then keeps you signed in on its own. Then run `./neon login moneymatters` so Neon can use it. Open the link it prints and approve. Your browser lands on a Neon page that asks you to copy the address back into the terminal. Then run `./neon restart`.
+
+After pasting a token in Settings > Tokens, run `./neon restart`.
+
+### Module settings you write yourself: `config/modules.json`
+
+Setup only switches modules on. Settings that are particular to you go in `config/modules.json`, which setup never touches (then `./neon restart`). For example:
+
+```json
+{
+  "cad": { "device": "my-pc", "dir": "C:\\Users\\me\\cad" },
+  "homeAssistant": {
+    "reminders": { "script": "remind_me", "profiles": ["Home", "Work"] },
+    "extraTools": { "intent_script__FamilyWhatsDue": { "as": "ha_family_whats_due" }, "script__phone_timer": { "as": "ha_phone_timer", "tier": "safe" } }
+  },
+  "connections": { "servers": { "registry": { "url": "http://192.168.1.10:8953/mcp", "token": "registry", "tools": { "list_devices": {}, "how_do_i_reach": {} } } } },
+  "rental": { "url": "https://rental.home.arpa/landlord" },
+  "devPreviews": { "apps": [ { "id": "shop", "label": "Shop", "target": "http://192.168.1.20:5173" } ] },
+  "sitemap": { "file": "site-map.md" }
+}
+```
+
+Tokens are never written there: save them in Settings > Tokens and refer to them by name. Each module's `module.json` lists its settings.
+
+## Settings
+
+- **Engine roles, Gateway rules, Soul, Tokens, Auto Review:** which engine does what, the walls, Neon's persona, saved tokens.
+- **Devices:** pair a PC (Linux or Windows) or the phone with a one-time code.
+- **Memory** and **Instructions:** review what the assistants proposed to remember; edit the one set of instructions every CLI reads (Claude Code, Codex and OpenCode, in every container).
+- **Schedules:** everything on Neon's clock: chat archive, memory distilling, search re-indexing, document indexing, due dates and a weekly board review, a health check, daily repo snapshots, plus your own watches and scheduled questions. A failing job shows on Home and on the phone.
+- **Maintenance:** the maintenance channel's address and whether it answers.
+
+Every engine also gets a built-in coding skill (`coding-practices`): how to structure, change, test and review code, with a checklist before it says work is done.
+
+## One sign-in
+
+One Authelia sign-in covers Neon and every workbench: the Job Board, Writing, Grading and the terminal, and Money Matters once its account is linked. With two-factor on, you enter the code once per sign-in. The sign-in lasts 12 hours (2 hours of inactivity ends it sooner); tick **Remember me** on the sign-in page to stay signed in for a month. Money Matters keeps its own session, made from the same sign-in: its **Sign in with Authelia** button goes straight through while you are signed in to Neon. If the Job Board's sign-in has ended, its tab says so and offers **Sign in** in a new tab instead of showing a blank frame.
+
+The engines are separate: Claude, Codex and OpenCode (and the Job Board's own agents) each need their own sign-in once, with `./neon login`. Those are your AI accounts, not Neon logins.
+
+## Engines and models
+
+- Neon picks an engine for each message, or you pick one in the chat. Settings > Engine roles decides which engine and model does which kind of job, for chat and for Job Board cards.
+- OpenCode uses the local model when that add-on is on. To run it on a cloud model instead, give it a model such as `anthropic/claude-sonnet-5-5` in Engine roles. It then counts as a cloud engine.
+- **Private data** (folders on the private-data list in Settings > Gateway rules; `~/workspace/private` is on it by default) is only ever given to the local model. Switch the chat to Private mode for that work.
+
+## How it is put together
+
+Every part runs in its own container under Docker's default protections (seccomp, AppArmor, masked `/proc`, no added capabilities, never privileged). Each holds only what it needs:
+
+| Container | Holds | Does |
+|---|---|---|
+| `neon` | settings, tokens, chat history, Claude's sign-in | the server, the gateway, Claude Code (which has no tools of its own). Commands never run here. |
+| `engines` | Codex and OpenCode sign-ins | runs Codex and OpenCode for each chat turn; they reach only the gateway |
+| `workspace` | your files (`./workspace`) | the device: `run_command`, files, the terminal |
+| `sandbox`, `sandbox-net` | a scratch folder | `sandbox_run`: no network at all, or (after you approve) internet but no other container |
+| `browser` | nothing | a headless Chromium Neon drives; Neon checks every request it makes |
+| `board` | the board's database and its agents' sign-ins | the Job Board and its card agents, on folders in your workspace |
+| `writing`, `grader` | workbench state | the Writing and Grading modules |
+| `memq`, `qmd` | the memory vault (git), its search index | the Memory module: proposals and review, search |
+| `phone-gateway` | the phone's pairing | the Phone module |
+| `maintenance` | its own engine sign-ins | the maintenance channel (Omnigent). Only Traefik shares its network. |
+| `maint-docker` | the Docker socket | a small guard that lets the maintenance channel list, read logs of and restart this install's containers, and nothing else |
+| `mm-*` | your finance data | Money Matters |
+| `traefik`, `authelia` | certificates, accounts | HTTPS and sign-in |
+
+Only `maint-docker` has the Docker socket, and it answers four kinds of request for this install's containers (list, inspect with environment values hidden, logs, restart). Switch the maintenance channel off and nothing has it. Traefik reads its routes from a file.
+
+## Where things live
+
+| Place | What |
+|---|---|
+| `workspace/` (or the folder you chose) | Your files. Neon and the Job Board see it as `~/workspace`. Documents for Writing are in `Documents/`. |
+| Docker volumes (`neon-home`, `engines-home`, `board-home`, ...) | Sign-ins, settings, chat history, databases. They survive a rebuild. |
+| `config/neon.json` | Your setup answers (no secrets) |
+| `config/modules.json`, `config/site-map.md` | Module settings and files you write yourself (no secrets) |
+| `secrets/`, `.env` | Generated secrets. Never commit or share them. |
+| `authelia/config/users_database.yml` | Sign-in accounts (password hashes) |
+
+Add an account with `./neon user add NAME`, and change a password with `./neon user passwd NAME`. A new account can only use Neon once its name is added to `NEON_ALLOWED_USERS` in `.env`, followed by `./neon up`.
+
+## Security notes
+
+- Sign-in is Authelia behind Traefik, with HTTPS on every host name. Neon and Money Matters use OpenID Connect; the Job Board page is behind Authelia's forward-auth (its page carries the board's own API key). Two-factor sign-in is on unless you turned it off in setup. To register an authenticator app, Authelia sends a one-time code by "email". There is no mail server, so read the code with `./neon codes`.
+- Let's Encrypt needs all host names in public DNS and ports 80 and 443 reachable from the internet. Otherwise use self-signed certificates and keep Neon on your own network or behind a VPN.
+- The assistants cannot read Neon's own config folder, tokens or sign-in files, even with admin elevation. Settings > Gateway rules shows and edits every other wall. The workspace container has its own second wall (`/run/secrets`, ssh keys, `.env` files and the like are refused there too).
+- The Terminal is a real shell in the workspace container. It sees your files, not Neon's secrets.
+- Job Board agents edit the project folders they are started on. That is the point of a card; start the ones you mean to.
+
+## Updating
+
+`git pull` (or replace the folder, keeping `.env`, `config/`, `secrets/`, `authelia/config/`, `traefik/dynamic/` and `workspace/`), then run `./neon up`.
+
+## Troubleshooting
+
+- **Certificate warning**: expected with self-signed certificates. Accept it for each host name.
+- **Sign-in loops or says "invalid"**: check that every name points at this machine from the computer you browse on, and that the machine's clock is right.
+- **The Job Board says 403**: the sign-in page's settings changed but Authelia was not restarted. Run `./neon up` (it restarts Authelia when its config changed).
+- **An engine shows "not logged in"**: run `./neon login <engine>`.
+- **"could not find an available, non-overlapping IPv4 address pool"**: Docker has run out of network ranges (many stacks on one machine). Remove unused networks (`docker network ls`; only ones you know are unused), or add `default-address-pools` to `/etc/docker/daemon.json`.
+- **Anything else**: `./neon logs` (Neon), or `./neon logs <service>` for any container above.
+
+## For developers
+
+`npm install && npm test` runs Neon's test suite: about 600 tests, no network or accounts needed. The server starts from `app/bin/serve.mjs`, and every install-specific value comes from `app/core/config/index.mjs` (`neon.json`, validated against `neon.schema.json`, plus `modules.json`). The code is in `app/core` (server, gateway, policy, engines, chat), `app/devices`, `app/memory` and `app/jobs`. Each module under `modules/` describes itself in `module.json`, which drives the add-on list; `board` is ai-agent-board (MIT) with Neon's patches.

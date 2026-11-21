@@ -1,0 +1,426 @@
+# Neon behind Traefik (TLS) and Authelia (sign-in). Run ./neon setup first: it writes .env, config/neon.json, the Authelia config and secrets,
+# and traefik/dynamic/neon.yml. Add-ons that need a container are compose profiles (COMPOSE_PROFILES in .env): websearch, ollama.
+name: neon
+
+services:
+  traefik:
+    image: traefik:v3.6
+    restart: unless-stopped
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --log.level=INFO
+      - --accesslog=false
+    ports:
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-80}:80"
+      - "${HTTPS_BIND:-0.0.0.0}:${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro
+      - letsencrypt:/letsencrypt
+    networks:
+      default:
+        # Containers that must use the public names (Money Matters' sign-in, Neon's Money Matters client) reach them through Traefik.
+        aliases: ["${AUTH_HOST:-auth.localhost}", "${MONEY_HOST:-money.localhost}", "${MAINT_HOST:-maint.localhost}"]
+      maint: {} # the only other member of the maintenance channel's network
+
+  authelia:
+    image: authelia/authelia:4.39
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      X_AUTHELIA_CONFIG_FILTERS: template
+      AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE: /secrets/jwt_secret
+      AUTHELIA_SESSION_SECRET_FILE: /secrets/session_secret
+      AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE: /secrets/storage_encryption_key
+      AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE: /secrets/oidc_hmac_secret
+    volumes:
+      - ./authelia/config:/config:ro
+      - ./secrets/authelia:/secrets:ro
+      - authelia-data:/data
+
+  # ---- Neon, split by what each part may touch. No service relaxes Docker's default seccomp, AppArmor or /proc masking.
+  neon: # config, tokens, chat history, the gateway, Claude Code. Commands never run here.
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        NEON_UID: ${NEON_UID:-1000}
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [authelia]
+    environment:
+      NEON_ROLE: server
+      NEON_DOCKER: "1"
+      TZ: ${TZ:-UTC}
+      NEON_PUBLIC_URL: https://${NEON_HOST:-neon.localhost}
+      NEON_OIDC_ISSUER: https://${AUTH_HOST:-auth.localhost}
+      NEON_OIDC_INTERNAL_ISSUER: http://authelia:9091
+      NEON_OIDC_CLIENT_ID: neon
+      NEON_OIDC_CLIENT_SECRET_FILE: /run/secrets/neon/oidc_client_secret
+      NEON_ALLOWED_USERS: ${NEON_ALLOWED_USERS:-}
+      NEON_GATEWAY_URL: http://neon:8791/mcp/shell
+      NEON_TERM_SOCKET: /run/neon-term/term.sock
+      NEON_BOARD_URL: https://${BOARD_HOST:-board.localhost}
+      NEON_MONEYMATTERS_URL: https://${MONEY_HOST:-money.localhost}
+      NODE_EXTRA_CA_CERTS: /run/neon-ca/cert.pem
+    volumes:
+      - neon-home:/home/neon
+      - ${NEON_WORKSPACE_DIR:-./workspace}:/home/neon/workspace:ro # read-only here: only for skills in ~/workspace/skills
+      - ./config:/run/neon:ro # neon.json (setup) and modules.json (yours)
+      - instructions:/run/neon-instructions # the one AGENTS.md every CLI reads; only Neon writes it
+      - memory-signal:/run/neon-signal # asks search to re-index (Memory module)
+      - docs:/run/neon-docs # the text of the folders you chose to make searchable (Settings > Schedules > Index documents)
+      - ./secrets/neon:/run/secrets/neon:ro
+      - ./secrets/nodes:/run/secrets/nodes:ro
+      - ./secrets/engines:/run/secrets/engines:ro
+      - ./secrets/browser:/run/secrets/browser:ro
+      - ./secrets/board:/run/secrets/board:ro
+      - ./secrets/writing:/run/secrets/writing:ro
+      - ./secrets/phone:/run/secrets/phone:ro
+      - ./secrets/memory:/run/secrets/memory:ro
+      - ./traefik/dynamic/certs:/run/neon-ca:ro
+      - term-sock:/run/neon-term
+    networks: [default, sandbox-internal, egress]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/auth/me | grep -qE '^(200|401)$'"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+
+  engines: # Codex and OpenCode, one process per chat turn. Holds only their own sign-ins (./neon login codex|opencode).
+    image: neon:local
+    restart: unless-stopped
+    environment:
+      NEON_ROLE: engines
+      TZ: ${TZ:-UTC}
+    volumes:
+      - instructions:/run/neon-instructions:ro
+      - engines-home:/home/neon
+      - ./secrets/engines:/run/secrets/engines:ro
+
+  workspace: # THE device: your files, run_command, the terminal. Holds none of Neon's secrets; it dials in to Neon with its own token.
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      NEON_ROLE: workspace
+      TZ: ${TZ:-UTC}
+      NEON_NODE_URL: http://neon:8791
+      NEON_TERM_SOCKET: /run/neon-term/term.sock
+    volumes:
+      - instructions:/run/neon-instructions:ro
+      - workspace-home:/home/neon
+      - ${NEON_WORKSPACE_DIR:-./workspace}:/home/neon/workspace
+      - ./secrets/nodes/workspace.token:/run/secrets/node/token:ro
+      - term-sock:/run/neon-term
+
+  sandbox: # sandbox_run with no network at all: its only network reaches Neon and nothing else.
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      NEON_ROLE: sandbox
+      NEON_NODE_URL: http://neon:8791
+    volumes:
+      - sandbox-work:/sandbox
+      - ./secrets/nodes/sandbox.token:/run/secrets/node/token:ro
+    networks: [sandbox-internal]
+    mem_limit: 4g
+    pids_limit: 512
+
+  sandbox-net: # the same scratch folders, with internet access, for sandbox runs you approved with network on.
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      NEON_ROLE: sandbox
+      NEON_NODE_URL: http://neon:8791
+    volumes:
+      - sandbox-work:/sandbox
+      - ./secrets/nodes/sandbox-net.token:/run/secrets/node/token:ro
+    networks: [egress]
+    mem_limit: 4g
+    pids_limit: 512
+
+  browser: # a headless Chromium Neon drives over a WebSocket; holds nothing. Neon checks every request it makes.
+    image: neon:local
+    restart: unless-stopped
+    environment:
+      NEON_ROLE: browser
+    volumes:
+      - ./secrets/browser/token:/run/secrets/browser/token:ro
+    networks: [egress]
+    shm_size: 512m
+
+  board: # the Job Board, part of Neon: cards run coding agents in your workspace. Its own sign-ins (./neon login board-claude|board-codex), its own database.
+    build:
+      context: modules/board # FROM neon:local, so ./neon up builds the neon image first
+    image: neon-board:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      TZ: ${TZ:-UTC}
+      NEON_PUBLIC_URL: https://${NEON_HOST:-neon.localhost}
+      BOARD_HOST: ${BOARD_HOST:-board.localhost}
+      BOARD_PUBLIC_URL: https://${BOARD_HOST:-board.localhost}
+      BOARD_NOTIFY_URL: http://neon:8791/hooks/board
+      DRAFT_LLM_BASE_URL: ${LM_URL:-http://ollama:11434/v1}
+      DRAFT_LLM_MODEL: ${LM_MODEL:-qwen3:8b}
+      NEON_LOCAL_MODEL_URL: ${LM_URL:-} # ask-local for card agents (empty when the local-model add-on is off)
+      NEON_LOCAL_MODEL: ${LM_MODEL:-}
+    volumes:
+      - instructions:/run/neon-instructions:ro
+      - board-home:/home/neon
+      - ${NEON_WORKSPACE_DIR:-./workspace}:/home/neon/workspace
+      - ./secrets/board:/run/secrets/board:ro
+
+  writing: # the Writing module (and Grading, with NEON_GRADING=1): the document workbench. Documents in your workspace; no Neon secrets here.
+    build:
+      context: modules/writing # FROM neon:local
+    image: neon-writing:local
+    profiles: [writing]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      WB_OWNER: ${NEON_OWNER_USER:-owner}
+      WB_GRADING: ${NEON_GRADING:-0}
+      WB_STORAGE: local
+      EXPERT_LLM_URL: ${LM_URL:-}
+      EXPERT_LLM_MODEL: ${LM_MODEL:-}
+      GRADER_ENGINE_URL: http://grader:8096 # the Grading module's scoring engine
+      GRADER_TRANSPORT: http
+    volumes:
+      - writing-home:/home/neon
+      - ${NEON_WORKSPACE_DIR:-./workspace}:/home/neon/workspace
+      - ./secrets/writing/token:/run/secrets/writing/token:ro
+
+  phone-gateway: # the Phone module: the phone's own link (WebSocket + pairing, through Traefik on PHONE_HOST) and its MCP tools for Neon.
+    build:
+      context: modules/phone
+      args: { NEON_UID: "${NEON_UID:-1000}" }
+    image: neon-phone-gateway:local
+    profiles: [phone]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      NEON_OWNER_NAME: ${NEON_OWNER_NAME:-the owner}
+      PHONE_GATEWAY_PUBLIC_URL: https://${PHONE_HOST:-phone.localhost}
+      NEON_PUBLIC_URL: https://${NEON_HOST:-neon.localhost}
+      PHONE_GATEWAY_ALLOWED_HOSTS: phone-gateway:11410,${PHONE_HOST:-phone.localhost}
+      PHONE_GATEWAY_NEON_TOKEN_FILE: /run/secrets/phone/neon_token
+      PHONE_GATEWAY_ADMIN_TOKEN_FILE: /run/secrets/phone/admin_token
+      NEON_SHELL_URL: http://neon:8791
+      NEON_ASK_TOKEN_FILE: /run/secrets/phone/ask_token
+      ASSIST_LLM_URL: ${LM_URL:-http://ollama:11434/v1}/chat/completions
+      ASSIST_SMALL_MODEL: ${LM_MODEL:-qwen3:8b}
+      ASSIST_BIG_MODEL: ${LM_MODEL:-qwen3:8b}
+      ASSIST_VISION_MODEL: ${LM_VISION:-${LM_MODEL:-qwen3:8b}}
+      WHISPER_HOST: ${WHISPER_HOST:-}
+      PHONE_GATEWAY_FALLBACK_URLS: ${PHONE_FALLBACK_URLS:-} # optional backup routes the app tries after the paired address (comma separated)
+    volumes:
+      - phone-data:/data
+      - ./secrets/phone:/run/secrets/phone:ro
+
+  maintenance: # the Maintenance channel: Omnigent (server + host) with its own engines, for repairs when Neon is broken. Never goes through Neon.
+    build:
+      context: modules/maintenance
+      args: { NEON_UID: "${NEON_UID:-1000}" }
+    image: neon-maintenance:local
+    hostname: neon-maintenance # the host's name in Omnigent
+    profiles: [maintenance]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-UTC}
+      MAINT_OWNER_EMAIL: ${NEON_OWNER_EMAIL:-}
+      MAINT_PUBLIC_URL: https://${MAINT_HOST:-maint.localhost}
+      MAINT_DOCKER: http://maint-docker:2375
+      MAINT_INSTALL_DIR: /neon
+    volumes:
+      - maint-home:/home/maint # its own engine sign-ins and Omnigent's history
+      - .:/neon # the install, read-write, so it can repair config; secrets are hidden below
+      - ${NEON_WORKSPACE_DIR:-./workspace}:/home/maint/workspace
+    tmpfs: # empty folders over what it must never read
+      - /neon/secrets:size=1m
+      - /neon/authelia/config:size=1m
+      - /neon/traefik/dynamic/certs:size=1m
+    networks: [maint, maint-docker] # Traefik is the only other container on `maint`, so only signed-in requests reach it
+
+  maint-docker: # the Maintenance channel's Docker guard: list, inspect, logs and restart of THIS install's containers, nothing else
+    build: { context: modules/maintenance/dockerguard }
+    image: neon-maint-docker:local
+    profiles: [maintenance]
+    restart: unless-stopped
+    read_only: true # it finds its own install from its container's compose label
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [maint-docker]
+
+  memq: # the Memory module's write path: proposals, review, the vault in git. Engines only propose; Neon's server is the curator.
+    build: { context: modules/memory/memq, args: { NEON_UID: "${NEON_UID:-1000}" } }
+    image: neon-memq:local
+    profiles: [memory]
+    restart: unless-stopped
+    volumes:
+      - vault:/vault
+      - memory-signal:/signal
+      - ./secrets/memory:/run/secrets/memory:ro
+
+  qmd: # the Memory module's search over the vault (read-only), served to Neon as MCP; models and index in its own volume
+    build: { context: modules/memory/qmd, args: { NEON_UID: "${NEON_UID:-1000}" } }
+    image: neon-qmd:local
+    profiles: [memory]
+    restart: unless-stopped
+    environment:
+      QMD_ALLOWED_HOSTS: qmd:8995,qmd # only Neon reaches it, by this name (its port is not published)
+    volumes:
+      - vault:/vault:ro
+      - qmd-data:/data
+      - memory-signal:/signal
+      - docs:/docs:ro # chosen workspace folders, copied by Neon with the walls applied
+
+  grader: # the Grading module's scoring engine: rubric scores from the private local model. Papers arrive per request; nothing is stored here.
+    build:
+      context: modules/grading/engine
+    image: neon-grader:local
+    profiles: [grading]
+    restart: unless-stopped
+    environment:
+      GRADER_LLM_BASE_URL: ${LM_URL:-http://ollama:11434/v1}
+      GRADER_LLM_MODEL: ${LM_MODEL:-qwen3:8b}
+      GRADER_LLM_TIMEOUT_SEC: "600"
+      GRADER_CANARY_DIR: /app/canaries
+
+  # ---- the Money Matters module (MoneyMatter / budget-tracker, AGPL-3.0, official images). Its own sign-in uses your Authelia account (OIDC).
+  mm-backend:
+    image: letehaha/budget-tracker-be:v0.33.15
+    profiles: [moneymatters]
+    restart: unless-stopped
+    depends_on:
+      mm-db: { condition: service_healthy }
+      mm-redis: { condition: service_healthy }
+      mm-rates: { condition: service_healthy }
+    env_file: ./secrets/moneymatters/backend.env
+    environment:
+      IS_SELF_HOST: "true"
+      SYSTEM_DEMO_DISABLED: "true"
+      NODE_EXTRA_CA_CERTS: /run/neon-ca/cert.pem # trusts the self-signed certificate when ./neon setup made one (sign-in discovery goes to the public address)
+    volumes:
+      - ./traefik/dynamic/certs:/run/neon-ca:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+  mm-frontend:
+    build:
+      context: modules/moneymatters/frontend
+    image: neon-moneymatters-fe:local
+    profiles: [moneymatters]
+    restart: unless-stopped
+    depends_on:
+      mm-backend: { condition: service_healthy }
+    environment:
+      IS_SELF_HOST: "true"
+      BACKEND_URL: http://mm-backend:8081
+      API_VER: /api/v1
+      MCP_BASE_URL: https://${MONEY_HOST:-money.localhost}
+      NEON_ORIGIN: https://${NEON_HOST:-neon.localhost} # lets Neon's Money Matters tab frame it
+      CSP_EXTRA_CONNECT: ""
+      CSP_EXTRA_FORM_ACTION: https://${AUTH_HOST:-auth.localhost}
+  mm-db:
+    image: postgres:16
+    profiles: [moneymatters]
+    restart: unless-stopped
+    env_file: ./secrets/moneymatters/db.env
+    volumes: [mm-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  mm-redis:
+    image: redis:7
+    profiles: [moneymatters]
+    restart: unless-stopped
+    volumes: [mm-redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  mm-rates:
+    image: letehaha/currency-rates-api@sha256:983fce3a65571a93749578176cf65e58695f81bb2f960c4ce7eeaa4632d7bf41
+    profiles: [moneymatters]
+    restart: unless-stopped
+    volumes: [mm-rates:/app/data]
+    environment:
+      DATABASE_URL: sqlite:/app/data/currency_rates.db?mode=rwc
+      HOST: 0.0.0.0
+      PORT: "8080"
+      DEFAULT_API_BASE: USD
+      SEED_ON_STARTUP: "true"
+      SYNC_ON_STARTUP: "true"
+      SYNC_CRON: "0 0 8,12,16,20 * * *"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  searxng:
+    image: searxng/searxng:2026.9.21-df67eb6c2
+    profiles: [websearch]
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-change-me}
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+
+  ollama:
+    image: ollama/ollama:0.40.16
+    profiles: [ollama]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+    # For an NVIDIA GPU, also use compose.gpu.yaml (see README).
+
+networks:
+  default:
+  sandbox-internal: # internal: no route out. Only Neon and the offline sandbox are on it.
+    internal: true
+  egress: # internet, but none of the other services: Neon, the browser and the networked sandbox.
+  maint: # the maintenance channel and Traefik only (internet for its engines)
+  maint-docker: # the maintenance channel and its Docker guard only
+    internal: true
+
+volumes:
+  instructions:
+  vault:
+  qmd-data:
+  maint-home:
+  docs:
+  memory-signal:
+  phone-data:
+  neon-home:
+  engines-home:
+  board-home:
+  writing-home:
+  mm-db:
+  mm-redis:
+  mm-rates:
+  workspace-home:
+  sandbox-work:
+  term-sock:
+  authelia-data:
+  letsencrypt:
+  ollama:

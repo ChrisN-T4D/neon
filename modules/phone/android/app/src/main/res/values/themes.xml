@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="neon_bg">#0E1118</color>
+    <color name="neon_primary">#6A7CF4</color>
+    <!-- Neon's dark theme for every native screen (the Home web view brings its own page styling from the shell). -->
+    <style name="Theme.Neon" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/neon_bg</item>
+        <item name="android:statusBarColor">@color/neon_bg</item>
+        <item name="android:navigationBarColor">@color/neon_bg</item>
+        <item name="android:colorAccent">@color/neon_primary</item>
+        <item name="android:textColorPrimary">#EEF1F9</item>
+        <item name="android:textColorSecondary">#9AA3BD</item>
+    </style>
+</resources>

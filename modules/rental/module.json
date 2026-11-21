@@ -1,0 +1,7 @@
+{
+  "id": "rental",
+  "label": "Rental",
+  "default": false,
+  "summary": "Your rental management app (for example MicroRealEstate, run on its own) as a Stage tab. Neon only frames it; properties, leases and tenants stay in that app.",
+  "settings": { "url": "the app's address, like http://192.168.1.20:8181/landlord" }
+}

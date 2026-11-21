@@ -1,0 +1,11 @@
+{
+  "id": "maintenance",
+  "label": "Maintenance channel",
+  "default": true,
+  "summary": "A separate way in for repairs when Neon is broken: Omnigent with its own Claude Code, Codex and OpenCode, at its own address, behind a two-factor sign-in for the owner only. It can read and fix the install's config, see logs and restart services; it never goes through Neon.",
+  "compose": { "profile": "maintenance", "services": ["maintenance", "maint-docker"] },
+  "settings": {
+    "mode": "bundled (the maintenance container here) or external (an Omnigent you already run elsewhere: give url)",
+    "url": "the address you open it at, like https://maint.example.com"
+  }
+}

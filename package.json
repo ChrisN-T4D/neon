@@ -1,0 +1,18 @@
+{
+  "name": "neon",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Neon: one assistant over Claude Code, Codex and OpenCode, with a gateway that walls off secrets and private data.",
+  "type": "module",
+  "scripts": {
+    "start": "node app/bin/serve.mjs",
+    "test": "NEON_TZ=America/Chicago NEON_CONFIG=${TMPDIR:-/tmp}/neon-test/cfg NEON_DATA=${TMPDIR:-/tmp}/neon-test/data node --test --test-timeout=60000 app/test/*.test.mjs contract/*.test.mjs"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "pdfjs-dist": "6.5.438",
+    "playwright-core": "1.64.1",
+    "three": "0.186.1"
+  }
+}

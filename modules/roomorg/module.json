@@ -1,0 +1,9 @@
+{
+  "id": "roomOrganizer",
+  "label": "Room organizer",
+  "default": false,
+  "summary": "Organize a room or the house with Neon: an interview, photos read only by the local model, a method that fits you, then guided small steps (roomorg_* tools and the room-organizer skill). Needs the Local model add-on for photos. Put photos in room-organizer/photos in your workspace.",
+  "requires": ["localModel"],
+  "gateway": { "tools": "roomorg_*" },
+  "settings": {}
+}

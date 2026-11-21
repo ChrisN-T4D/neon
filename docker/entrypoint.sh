@@ -1,0 +1,41 @@
+#!/bin/sh
+# One image, several roles (NEON_ROLE). Every role runs as the unprivileged user `neon` under Docker's default seccomp, AppArmor and /proc masking.
+#   server     Neon itself: config, tokens, chat history, the gateway, Claude Code
+#   engines    Codex and OpenCode, started per chat turn by the engine agent; holds only their sign-ins
+#   workspace  the device: your files, run_command, the terminal (ttyd + tmux); holds none of Neon's secrets
+#   sandbox    a scratch container for sandbox_run (no network for `sandbox`, network for `sandbox-net`)
+#   browser    a headless Chromium Neon drives; holds nothing
+set -e
+umask 077
+APP=/opt/neon/app
+case "${NEON_ROLE:-server}" in
+  server)
+    mkdir -p "$NEON_CONFIG" "$NEON_DATA" "$HOME/.claude"
+    chmod 700 "$NEON_CONFIG" "$NEON_DATA"
+    # neon.json is written by ./neon setup on the host and mounted read-only; copy it in so the config folder stays the one place Neon reads.
+    if [ -f /run/neon/neon.json ]; then cp /run/neon/neon.json "$NEON_CONFIG/neon.json"; chmod 600 "$NEON_CONFIG/neon.json"; fi
+    if [ -f /run/neon/modules.json ]; then cp /run/neon/modules.json "$NEON_CONFIG/modules.json"; chmod 600 "$NEON_CONFIG/modules.json"; fi
+    sh /usr/local/bin/neon-link-instructions
+    exec node "$APP/bin/serve.mjs" ;;
+  engines)
+    mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode"
+    sh /usr/local/bin/neon-link-instructions
+    exec node "$APP/core/engines/agent.mjs" ;;
+  workspace)
+    mkdir -p "$HOME/workspace" "$HOME/.neon-node"
+    sh /usr/local/bin/neon-link-instructions
+    if [ -n "$NEON_TERM_SOCKET" ]; then
+      # The Coding tab's terminal: ttyd on a UNIX socket in a volume only Neon shares; tmux keeps the session when the tab closes.
+      ( while :; do rm -f "$NEON_TERM_SOCKET"
+          ttyd -W -i "$NEON_TERM_SOCKET" -t fontSize=14 -t cursorBlink=true -t 'theme={"background":"#0b0f14"}' -w "$HOME/workspace" tmux new-session -A -s coding || true
+          sleep 2; done ) &
+    fi
+    NEON_NODE_MODE=device exec node "$APP/devices/agents/node/agent.mjs" ;;
+  sandbox)
+    mkdir -p "${NEON_SANDBOX_DIR:-/sandbox}"
+    NEON_NODE_MODE=sandbox exec node "$APP/devices/agents/node/agent.mjs" ;;
+  browser)
+    exec node "$APP/core/browser/server.mjs" ;;
+  *)
+    exec "$@" ;;
+esac

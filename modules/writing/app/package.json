@@ -1,0 +1,25 @@
+{
+  "name": "assistant-workbench",
+  "private": true,
+  "type": "module",
+  "description": "Shared writing workbench: collaborator service + tools. Apache-2.0 eigenpal core only; never the Pro packages.",
+  "dependencies": {
+    "@docx-editor.dev/core": "^2.34.0",
+    "@docx-editor.dev/react": "^2.34.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "fflate": "^0.8.3",
+    "pdfjs-dist": "^6.5.438",
+    "playwright-core": "^1.64.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.186.1",
+    "zod": "^4.6.7"
+  },
+  "scripts": {
+    "test": "node --test test/p1.test.mjs test/uploads.test.mjs test/student-policy.test.mjs test/grader.test.mjs test/batch.test.mjs test/refcheck.test.mjs test/style.test.mjs test/integrity.test.mjs test/sources.test.mjs test/canvasimport.test.mjs test/rubric.test.mjs test/experts.test.mjs test/feedback.test.mjs test/studentvoice.test.mjs test/apaformat.test.mjs test/closeout.test.mjs"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.2.1",
+    "vite": "^8.3.5"
+  }
+}
