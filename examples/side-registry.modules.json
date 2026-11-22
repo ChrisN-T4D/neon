@@ -1,0 +1,18 @@
+{
+  "connections": {
+    "servers": {
+      "lab-registry": {
+        "url": "http://127.0.0.1:18953/mcp",
+        "token": "lab-registry",
+        "session": false,
+        "tools": {
+          "list_devices": {},
+          "how_do_i_reach": {},
+          "find_capability": {},
+          "access_matrix": {},
+          "device_status": {}
+        }
+      }
+    }
+  }
+}
