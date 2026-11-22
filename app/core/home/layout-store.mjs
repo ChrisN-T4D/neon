@@ -1,14 +1,23 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-// Per-device home layout store. Layout is saved server-side so it survives reinstall.
+// Per-device Home layout store. Layout is saved server-side so it survives reinstall.
 // Each device (identified by a stable device id sent from the client) gets its own layout.
 // Falls back to a hash of user + user-agent if no device id is provided.
+//
+// A layout is a set of places on the Home screen, each holding one card from the catalog or nothing:
+//   { v: 2, places: { need: 'k-need', today: 'k-up', done: null, run: 'k-money', lab: 'k-dev' } }
+// A card sits in at most one place. Cards in no place are in the library (the editor offers them).
+// Layouts saved before places existed were a list [{ id, show }]; they are still read, and converted:
+// each shown card goes to its own default place, a hidden card leaves its place empty.
 
-// Known card ids (must match the client-side registry)
-const KNOWN_CARDS = ['k-need', 'k-run', 'k-up', 'k-done', 'k-dev'];
+const CATALOG = JSON.parse(readFileSync(new URL('./cards.json', import.meta.url), 'utf8'));
+export const PLACES = Object.freeze([...CATALOG.places]);
+export const KNOWN_CARDS = Object.freeze(CATALOG.cards.map((c) => c.id));
+const HOME_OF = Object.fromEntries(CATALOG.cards.map((c) => [c.id, c.home]));
 
-export const DEFAULT_LAYOUT = KNOWN_CARDS.map((id) => ({ id, show: true }));
+export const DEFAULT_LAYOUT = Object.freeze({ v: 2, places: Object.freeze(Object.fromEntries(PLACES.map((p) => [p, CATALOG.cards.find((c) => c.home === p)?.id ?? null]))) });
+const fresh = () => ({ v: 2, places: { ...DEFAULT_LAYOUT.places } });
 
 // A device id becomes part of a file name, so it may only be letters, digits, - and _.
 export const SAFE_DEVICE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -23,6 +32,33 @@ function hashFallback(user, userAgent) {
   return `ua-${Math.abs(h).toString(36)}`;
 }
 
+const isLegacy = (layout, cardIds) => Array.isArray(layout) && layout.every((l) => l && typeof l.id === 'string' && cardIds.has(l.id) && typeof l.show === 'boolean');
+
+// Old list form -> places. Entries the list does not mention keep their default place.
+export function fromLegacy(list) {
+  const out = fresh();
+  for (const l of list) { const home = HOME_OF[l.id]; if (home && out.places[home] === l.id && !l.show) out.places[home] = null; }
+  return out;
+}
+
+// The one check for a places layout: v 2, only known places, each a known card or null, no card twice.
+// Missing places are allowed on input and come back filled with null by normalize().
+export function validPlaces(layout, cardIds = new Set(KNOWN_CARDS)) {
+  if (!layout || typeof layout !== 'object' || Array.isArray(layout) || layout.v !== 2) return false;
+  const places = layout.places;
+  if (!places || typeof places !== 'object' || Array.isArray(places)) return false;
+  const seen = new Set();
+  for (const [place, id] of Object.entries(places)) {
+    if (!PLACES.includes(place)) return false;
+    if (id === null) continue;
+    if (typeof id !== 'string' || !cardIds.has(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+const normalize = (layout) => ({ v: 2, places: Object.fromEntries(PLACES.map((p) => [p, layout.places[p] ?? null])) });
+
 export function createLayoutStore({ dir, knownCards = KNOWN_CARDS } = {}) {
   const layoutsDir = `${dir}/home-layouts`;
   const cardIds = new Set(knownCards);
@@ -34,40 +70,40 @@ export function createLayoutStore({ dir, knownCards = KNOWN_CARDS } = {}) {
     return `${layoutsDir}/${key}.json`;
   }
 
-  function validateLayout(layout) {
-    if (!Array.isArray(layout)) return false;
-    return layout.every((l) => l && typeof l.id === 'string' && cardIds.has(l.id) && typeof l.show === 'boolean');
+  // Either form in, places out; null when it is neither.
+  function accept(layout) {
+    if (validPlaces(layout, cardIds)) return normalize(layout);
+    if (isLegacy(layout, cardIds)) return fromLegacy(layout);
+    return null;
   }
 
   return {
     get(user, device) {
       if (!device) throw new Error('device id required');
       const file = layoutFile(user, device);
-      if (!existsSync(file)) return DEFAULT_LAYOUT;
-      try {
-        const layout = JSON.parse(readFileSync(file, 'utf8'));
-        return validateLayout(layout) ? layout : DEFAULT_LAYOUT;
-      } catch {
-        return DEFAULT_LAYOUT;
-      }
+      if (!existsSync(file)) return fresh();
+      let layout;
+      try { layout = accept(JSON.parse(readFileSync(file, 'utf8'))); } catch { layout = null; }
+      if (!layout) throw new Error('could not read saved layout; it has not been changed');
+      return layout;
     },
     set(user, device, layout) {
       if (!device) throw new Error('device id required');
-      if (!validateLayout(layout)) {
-        throw Object.assign(new Error('invalid layout'), { status: 400 });
-      }
+      const clean = accept(layout);
+      if (!clean) throw Object.assign(new Error('invalid layout'), { status: 400 });
       const file = layoutFile(user, device);
       mkdirSync(dirname(file), { recursive: true });
       const tmp = `${file}.tmp-${process.pid}`;
-      writeFileSync(tmp, JSON.stringify(layout, null, 2));
+      writeFileSync(tmp, JSON.stringify(clean, null, 2));
       renameSync(tmp, file);
-      return layout;
+      return clean;
     },
     reset(user, device) {
       if (!device) throw new Error('device id required');
       rmSync(layoutFile(user, device), { force: true });
-      return DEFAULT_LAYOUT;
+      return fresh();
     },
-    knownCards: KNOWN_CARDS
+    knownCards: KNOWN_CARDS,
+    places: PLACES
   };
 }

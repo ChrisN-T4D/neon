@@ -1,10 +1,10 @@
 import { TZ } from '../config/index.mjs';
 import { mcpCall } from '../home/mcp.mjs';
+import { isNcStudent } from './nextcloud-policy.mjs';
 import { createCatalog } from './catalog.mjs';
 import { errorData, makeDiagnostic, saveDiagnostic } from '../engines/runners/diagnostics.mjs';
 import { classify, policyHits, tokenize } from '../policy/classify.mjs';
 import { posix as posixPath } from 'node:path';
-import { isNcStudent } from './nextcloud-policy.mjs';
 import { SCOPES, FLOOR_SAY, MAX_MINUTES, validateGrant } from '../policy/elevation.mjs';
 import { isSecretPath, isStudentPath, looksStudent, looksStudentUrl, needsCardToWrite, normalize, redact, pausedText, getExtraRules, isCredentialRegistry } from '../policy/policy.mjs';
 import { posix } from 'node:path';
@@ -28,8 +28,9 @@ import { register as boardTools } from './tools/board.mjs';
 import { register as railwayTools } from './tools/railway.mjs';
 import { register as sitemapTools } from './tools/sitemap.mjs';
 import { register as roomorgTools } from './tools/roomorg.mjs';
+import { register as goalsTools } from './tools/goals.mjs';
 
-export function createGateway({ roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [] }) {
+export function createGateway({ goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [] }) {
   const tools = new Map();
   // Tools that take a device default to the one the user is using right now (presence), when there is one.
   const add = (name, description, properties, required, handler) => {
@@ -92,8 +93,8 @@ export function createGateway({ roomorg = null, siteMapFile = null, railway = fa
   const upToken = async (c, tool) => { if (typeof c.token !== 'function') return c.token; const v = await c.token(); if (!v) bad(`${tool}: Neon is not signed in to this service yet (${c.loginHint ?? 'The user has to sign in once'}).`); return v; };
 
   // Every tool group registers its tools on the one registry, in this order (the order is the tool list engines see).
-  const ctx = { roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
-  for (const register of [documentsTools, elevationTools, devicesTools, sandboxTools, credentialsTools, desktopTools, cadTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools]) register(ctx);
+  const ctx = { goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
+  for (const register of [documentsTools, elevationTools, devicesTools, sandboxTools, credentialsTools, desktopTools, cadTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools, goalsTools]) register(ctx);
 
   return {
     list: () => [...tools.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
@@ -103,6 +104,7 @@ export function createGateway({ roomorg = null, siteMapFile = null, railway = fa
     async call(name, args, caller) { const t = tools.get(name); if (!t) bad(`unknown tool '${name}'`); const p = asks?.checkPaused?.(caller); if (p) bad(pausedText(p.kind));
       // A tool the user marked "always ask" (Settings > Gateway rules) shows a card before it runs, whatever its own rules say. The shell's own clock is exempt.
       // Tools with walls of their own (secrets, student data) check those FIRST and then ask instead of running, so a refused call never raises a card; every other tool just asks.
+      if (t.localOnly && caller.class !== "local") { log(caller, name, "refused", "", "refused:personal"); bad("refused: " + name + " reads personal data (phone or PC screen), which only the private (local) model may see. Switch to Private mode."); }
       if (asks && caller?.user !== 'scheduler' && getExtraRules().toolAsk.includes(name)) {
         if (['run_command', 'read_file', 'list_dir', 'write_file'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
         return askFirst(caller, name, args ?? {}, trunc(JSON.stringify(args ?? {}), 160));
@@ -136,7 +138,7 @@ export function createGateway({ roomorg = null, siteMapFile = null, railway = fa
       if (tool === 'list_dir') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const t = await devices.listDir(a.device, n); log(caller, 'list_dir', 'approved', `${a.device}:${n}`, 'ok'); return redact(t).slice(0, 6000); }
       if (tool === 'write_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const w = await devices.writeFile(a.device, n, a.content, { by: caller.user }); log(caller, 'write_file', 'approved', `${a.device}:${n}`, 'ok', { undoId: w.undoId }); return `Written (${w.bytes} bytes). Undo id: ${w.undoId}`; }
       { const t = tools.get(tool); if (t?.catalog) return t.catalog.runApproved(a ?? {}, caller); }
-      { const t = tools.get(tool); if (t?.upstreamCfg && t.approveIf) { const text = await mcpCall({ url: t.upstreamCfg.url, token: await upToken(t.upstreamCfg, tool), name: t.upstreamName, args: a ?? {}, timeoutMs: t.upstreamCfg.timeoutMs ?? 30000, session: !!t.upstreamCfg.session }); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(text).slice(0, 4000)}`; } }
+      { const t = tools.get(tool); if (t?.upstreamCfg && t.approveIf) { if (t.localOnly && caller.class !== 'local') bad('refused: this tool requires Private mode'); const text = await mcpCall({ url: t.upstreamCfg.url, token: await upToken(t.upstreamCfg, tool), name: t.upstreamName, args: a ?? {}, timeoutMs: t.upstreamCfg.timeoutMs ?? 30000, session: !!t.upstreamCfg.session }); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(text).slice(0, 4000)}`; } }
       { const t = tools.get(tool); if (t && getExtraRules().toolAsk.includes(tool)) { const r = await t.handler(a ?? {}, caller); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(r?.text ?? '').slice(0, 4000)}`; } } // a tool the user marked "always ask": run it as asked, now that they approved
       bad(`cannot execute '${tool}'`);
     },

@@ -1,0 +1,13 @@
+{
+  "_about": "The Home card catalog, shared by the server (layout-store.mjs validates against it) and the client (web/home-cards.js must define exactly these ids; test/home-places.test.mjs checks). places: the Home screen's places, in phone order. home: the place a card sits in by default, or null for a library card that starts off Home.",
+  "places": ["need", "today", "done", "run", "lab"],
+  "cards": [
+    { "id": "k-need", "home": "need" },
+    { "id": "k-up", "home": "today" },
+    { "id": "k-done", "home": "done" },
+    { "id": "k-run", "home": "run" },
+    { "id": "k-dev", "home": "lab" },
+    { "id": "k-money", "home": null },
+    { "id": "k-goals", "home": null }
+  ]
+}

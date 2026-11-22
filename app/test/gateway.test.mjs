@@ -126,14 +126,14 @@ test('upstream tools are re-exported under one name for every assistant, with th
   up.closeAllConnections(); up.close();
 });
 
-test('the phone: a session-aware MCP call (initialize, session id, initialized, call), and personal-data tools are private-model-only', async () => {
+test('the phone: a session-aware MCP call (initialize, session id, initialized, call), and personal-data tools are private-model-only', async (t) => {
   const seen = [];
   const up = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { const m = JSON.parse(b); seen.push({ method: m.method, sid: req.headers['mcp-session-id'] ?? null, auth: req.headers.authorization });
     if (m.method === 'initialize') { res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'S-1' }); return res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'phone' } } })); }
     if (m.method === 'notifications/initialized') { res.writeHead(202); return res.end(); }
     if (!req.headers['mcp-session-id']) { res.writeHead(400); return res.end(); }
     res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, tool: m.params?.name, level: 82 }) }], isError: false } })}\n\n`); }); });
-  await new Promise((r) => up.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${up.address().port}/mcp`;
+  await new Promise((r) => up.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${up.address().port}/mcp`; t.after(() => { up.closeAllConnections(); up.close(); });
   const audit = [];
   const gw = createGateway({ devices: { known: () => ['neon'] }, ha: null, asks: null, home: '/home/neon', audit: (e) => audit.push(e), upstreams: { phone: { url, token: 'PHONE-TOKEN', session: true, timeoutMs: 5000, tools: [
     { name: 'phone_battery', upstream: 'phone_battery', description: 'Battery', inputSchema: { type: 'object', properties: {} }, tier: 'read' },
@@ -142,7 +142,6 @@ test('the phone: a session-aware MCP call (initialize, session id, initialized, 
   assert.deepEqual(seen.map((s) => [s.method, s.sid]), [['initialize', null], ['notifications/initialized', 'S-1'], ['tools/call', 'S-1']], 'the session handshake happens, then the call carries the session id'); assert.ok(seen.every((s) => s.auth === 'Bearer PHONE-TOKEN'));
   await assert.rejects(() => gw.call('phone_read_notifications', {}, cloud), /only the private \(local\) model/); assert.equal(seen.length, 3, 'a refused call never reaches the phone'); assert.equal(audit.at(-1).outcome, 'refused:personal');
   assert.match((await gw.call('phone_read_notifications', {}, local)).text, /"ok":true/); assert.match(gw.list().find((t) => t.name === 'phone_read_notifications').description, /Private mode only/);
-  up.closeAllConnections(); up.close();
 });
 
 // ---------------------------------------------------------------- sandbox

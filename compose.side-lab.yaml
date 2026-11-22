@@ -1,0 +1,5 @@
+# Side-instance integration with the existing lab services. No credentials are stored here.
+services:
+  neon:
+    volumes:
+      - ./side-config:/run/neon:ro

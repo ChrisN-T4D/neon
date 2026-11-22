@@ -1,5 +1,5 @@
 'use strict';
-const { CARDS, setHelpers, getVisibleCards, validateLayout, mergeLayout, DEFAULT_LAYOUT } = window.NEON_CARDS;
+const { CARDS, setHelpers, validateLayout, placed, copyLayout, DEFAULT_LAYOUT } = window.NEON_CARDS;
 
 const go = (link) => `#/write?${link.replace(/^#/, '')}`;
 const el = (tag, attrs = {}, ...kids) => {
@@ -87,7 +87,7 @@ async function act(row, control, path, body) {
     const r = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `failed (${r.status})`);
-    row.classList.add('gone'); row.querySelector('.l small')?.replaceChildren(document.createTextNode(path.endsWith('park') ? `parked until ${j.due}` : 'done'));
+    row.classList.add('gone'); row.querySelector('.l small')?.replaceChildren(document.createTextNode(j.note ?? (path.endsWith('park') ? `parked until ${j.due}` : 'done')));
     setTimeout(() => load(true), 700);
   } catch (e) { all.forEach((x) => { x.disabled = false; }); if (control.tagName === 'SELECT') control.value = ''; row.append(el('div', { class: 'rowerr', role: 'alert', text: `Could not do that: ${e.message}` })); }
 }
@@ -130,7 +130,7 @@ async function labApi(path, method = 'POST', body) {
 }
 
 // Section helper (used both by card renderers and directly)
-const GLYPHS = { 'k-need': 'M12 3a6 6 0 0 0-6 6v3l-2 3h16l-2-3V9a6 6 0 0 0-6-6Zm-2 14a2 2 0 0 0 4 0', 'k-run': 'M3 12h4l2-6 4 12 2-6h6', 'k-up': 'M5 5h14v15H5ZM5 9h14M9 3v4M15 3v4', 'k-done': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM7.5 12.5l3 3 6-6.5', 'k-dev': 'M4 5h16v6H4ZM4 13h16v6H4ZM8 8h.01M8 16h.01' };
+const GLYPHS = { 'k-need': 'M12 3a6 6 0 0 0-6 6v3l-2 3h16l-2-3V9a6 6 0 0 0-6-6Zm-2 14a2 2 0 0 0 4 0', 'k-run': 'M3 12h4l2-6 4 12 2-6h6', 'k-up': 'M5 5h14v15H5ZM5 9h14M9 3v4M15 3v4', 'k-done': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM7.5 12.5l3 3 6-6.5', 'k-dev': 'M4 5h16v6H4ZM4 13h16v6H4ZM8 8h.01M8 16h.01', 'k-money': 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-2.8.8-2.8 2s1.1 1.7 2.8 2 2.8.8 2.8 2-1.1 2-2.8 2c-1.4 0-2.5-.5-3-1.5M12 6.5v1.5M12 16v1.5', 'k-goals': 'M5 21V4M5 4h11l-2 4 2 4H5' };
 function glyph(cls) {
   const k = Object.keys(GLYPHS).find((x) => cls.includes(x));
   const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
@@ -190,21 +190,23 @@ function getDeviceId() {
 }
 
 function layoutFetch(path, opts = {}) {
-  const headers = { 'credentials': 'same-origin' };
+  const headers = {};
   if (opts.body) headers['content-type'] = 'application/json';
   headers['x-neon-device'] = getDeviceId();
   return fetch(path, { ...opts, headers });
 }
 
-async function loadLayout() {
+async function loadLayout({ strict = false } = {}) {
   try {
     const r = await layoutFetch('/home/layout');
     if (r.ok) {
       const layout = await r.json();
-      return validateLayout(layout) ? mergeLayout(layout) : DEFAULT_LAYOUT; // a layout saved before a card existed gets that card added, shown
+      if (!validateLayout(layout)) throw new Error('invalid saved layout');
+      return copyLayout(layout);
     }
-  } catch { }
-  return DEFAULT_LAYOUT;
+    throw new Error('could not load layout');
+  } catch (e) { if (strict) throw e; }
+  return copyLayout(DEFAULT_LAYOUT);
 }
 
 async function saveLayout(layout) {
@@ -220,7 +222,9 @@ async function resetLayout() {
   return r.json();
 }
 
-let homeLayout = DEFAULT_LAYOUT;
+let homeLayout = copyLayout(DEFAULT_LAYOUT);
+
+// The Home layout editor (Settings > Home layout) is web/layout-editor.js, loaded after this file.
 
 function render(h, me) {
   const main = document.getElementById('view-home'); main.replaceChildren(); main.className = 'view home'; document.documentElement.dataset.mood = main.dataset.mood = h.needsYou.length ? 'attention' : (h.running.length || (h.otherSessions?.items ?? []).some((x) => x.activity === 'working') ? 'busy' : 'calm');
@@ -238,54 +242,16 @@ function render(h, me) {
   if (!wide) main.append(hero);
   if (h.problems.length) main.append(el('div', { class: 'warnbar', role: 'status', text: `Some sources did not answer: ${h.problems.map((p) => p.source).join(', ')}.` }));
 
-  // Layout editor: allow adding, removing, reordering cards per device
-  const editing = { active: false };
-  let layoutPanel = null;
-  function buildLayoutPanel() {
-    layoutPanel = el('details', { class: 'layout-editor' });
-    if (editing.active) layoutPanel.open = true;
-    layoutPanel.append(el('summary', { class: 'layout-summary' }, 'Edit layout'));
-    const list = el('div', { class: 'layout-list' });
-    homeLayout.forEach((entry, idx) => {
-      const def = CARDS.find((c) => c.id === entry.id);
-      if (!def) return;
-      const row = el('div', { class: 'layout-row' });
-      row.append(
-        el('input', { type: 'checkbox', checked: entry.show, 'aria-label': `Show ${def.title}`, onchange: (e) => {
-          homeLayout[idx].show = e.target.checked;
-          saveLayout(homeLayout).then(() => load(true)).catch(() => {});
-        }}),
-        el('span', { class: 'layout-name', text: def.title }),
-        el('button', { class: 'btn quiet layout-btn', type: 'button', text: '↑', title: 'Move up', onclick: () => {
-          if (idx > 0) { const t = homeLayout[idx - 1]; homeLayout[idx - 1] = homeLayout[idx]; homeLayout[idx] = t; buildLayoutPanel(); saveLayout(homeLayout).then(() => load(true)).catch(() => {}); }
-        }}),
-        el('button', { class: 'btn quiet layout-btn', type: 'button', text: '↓', title: 'Move down', onclick: () => {
-          if (idx < homeLayout.length - 1) { const t = homeLayout[idx + 1]; homeLayout[idx + 1] = homeLayout[idx]; homeLayout[idx] = t; buildLayoutPanel(); saveLayout(homeLayout).then(() => load(true)).catch(() => {}); }
-        }})
-      );
-      list.append(row);
-    });
-    layoutPanel.append(list);
-    const resetBtn = el('button', { class: 'btn quiet', type: 'button', text: 'Reset to default', onclick: () => {
-      resetLayout().then((l) => { homeLayout = l; load(true); }).catch(() => {});
-    }});
-    layoutPanel.append(resetBtn);
-    layoutPanel.addEventListener('toggle', () => { editing.active = layoutPanel.open; });
-    return layoutPanel;
-  }
-  main.append(buildLayoutPanel());
-
   // Build cards from registry using saved layout
-  const visibleIds = getVisibleCards(homeLayout);
   const cards = [];
-  for (const id of visibleIds) {
+  for (const { place, id } of placed(homeLayout)) {
     const def = CARDS.find((c) => c.id === id);
     if (!def) continue;
     // A card that cannot be drawn says so and leaves the others alone; it never blanks Home.
     let count = null, body;
     try { count = typeof def.count === 'function' ? def.count(h) : null; body = def.render(h); } catch (e) { body = [el('p', { class: 'empty', text: `${def.title} is unavailable right now.` })]; }
     const s = sec(def.title, def.cls, count, ...body);
-    s.dataset.area = def.area || id.replace('k-', ''); // the desk grid place: need, run, today, done, lab
+    s.dataset.area = place; // the place it was put in (any card can go anywhere): need, today, done, run, lab
     cards.push(s);
   }
 

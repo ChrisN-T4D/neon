@@ -35,8 +35,11 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
   // installed CLIs and their quota windows (core/quotas/quotas.mjs); null = the source is not wired
   for (const p of quotas?.problems ?? []) problems.push({ source: 'quotas', error: p });
   const slots = await run('slots', sources.slots, []); // model slots (core/engines/slots.mjs): one per discovered model, counts and phases only; [] on a clean install
-  const addons = await run('addons', sources.addons, []); // [{ id, label, on, note }] from config.mjs, for the Lab card
+  const addons = await run('addons', sources.addons, []);
+  const goals = await run('goals', sources.goals, null); // Plans and goals card (goals-store.mjs): { items, problems } or null when not wired
+  const money = await run('money', sources.money, null); // Money card: read-only glance from Money Matters, or null when it is not connected // [{ id, label, on, note }] from config.mjs, for the Lab card
   for (const p of doneRaw?.problems ?? []) problems.push({ source: 'done', error: p });
+  for (const p of goals?.problems ?? []) problems.push({ source: 'goals', error: p });
   for (const p of upcoming.problems ?? []) problems.push({ source: 'upcoming', error: p });
   for (const p of others.problems ?? []) problems.push({ source: 'sessions', error: p });
   for (const p of gpu?.problems ?? []) problems.push({ source: 'gpu', error: p });
@@ -69,6 +72,8 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
     quotas: quotas ? { clis: quotas.clis } : null, // detected CLIs, each with its quota windows (5 h / week / month / custom), reset times and trend; percentages only
     done: doneRaw ? summarizeDone({ items: doneRaw.items, boardDone: board.done ?? [], now }) : null, // what got finished, from dated records only (see done.mjs); counts and board card titles, nothing from student work
     slots: Array.isArray(slots) ? slots : [], // model slots, see core/engines/slots.mjs
+    goals: goals ? { items: goals.items } : null, // active goals with their objectives; no student data goes here
+    money: money ?? null, // amounts only, drawn hidden until the person taps Show; never logged
     devices, access, addons, problems,
   };
 }

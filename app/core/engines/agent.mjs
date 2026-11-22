@@ -18,22 +18,65 @@ const HOME = homedir();
 const MODULES = process.env.NEON_ENGINE_MODULES || '/opt/engines/lib/node_modules';
 // The only programs this agent starts. Anything else is refused.
 export const PROGRAMS = {
+  claude: { bin: `${MODULES}/@anthropic-ai/claude-code/cli.js`, pre: [], check: '/usr/local/bin/claude' },
   codex: { bin: process.execPath, pre: [`${MODULES}/@openai/codex/bin/codex.js`], check: `${MODULES}/@openai/codex/bin/codex.js` },
   opencode: { bin: `${MODULES}/opencode-ai/bin/opencode.exe`, pre: [], check: `${MODULES}/opencode-ai/bin/opencode.exe` },
 };
+export const LOGIN_ENGINES = ['claude', 'codex', 'opencode'];
 const ENV_KEYS = /^(CODEX_HOME|OPENCODE_CONFIG|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|LANG|NO_COLOR|TERM)$/;
 const sha = (s) => createHash('sha256').update(String(s)).digest();
 const underHome = (p) => { const n = normalize(String(p ?? '')); return n.startsWith(`${HOME}/`) && !n.split('/').includes('..') ? n : null; };
 
 export function status() {
   return {
+    claude: { installed: existsSync(PROGRAMS.claude.check) || existsSync('/usr/local/bin/claude'), loggedIn: existsSync(`${HOME}/.claude/.credentials.json`) || existsSync(`${HOME}/.claude.json`) },
     codex: { installed: existsSync(PROGRAMS.codex.check), loggedIn: existsSync(`${HOME}/.codex/auth.json`) },
     opencode: { installed: existsSync(PROGRAMS.opencode.check), signedIn: existsSync(`${HOME}/.local/share/opencode/auth.json`) },
   };
 }
 
-export function createEngineAgent({ token, log = console.log }) {
-  const want = sha(token); const procs = new Map();
+// Login is deliberately a separate, short-lived process. Its output is kept in memory only
+// long enough to extract device-auth instructions; API keys are never put in an event or log.
+export function createLoginController({ spawnImpl = spawn, log = () => {}, timeoutMs = 300000, unrefTimeout = true, programs = PROGRAMS } = {}) {
+  const jobs = new Map();
+  const start = ({ engine, provider = '' , key = '' }) => {
+    if (!LOGIN_ENGINES.includes(engine)) throw new Error('engine login is not offered here');
+    if (engine === 'opencode' && (!provider || typeof key !== 'string' || !key)) throw new Error('OpenCode provider and API key are required');
+    const id = randomBytes(9).toString('base64url');
+    const p = engine === 'codex'
+      ? spawnImpl(process.execPath, [`${MODULES}/@openai/codex/bin/codex.js`, 'login', '--device-auth'], { cwd: HOME, env: { PATH: '/opt/engines/bin:/usr/local/bin:/usr/bin:/bin', HOME, LANG: 'C.UTF-8' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+      : engine === 'claude'
+        ? spawnImpl(programs.claude?.bin || 'claude', [...(programs.claude?.pre || []), 'setup-token'], { cwd: HOME, env: { PATH: '/opt/engines/bin:/usr/local/bin:/usr/bin:/bin', HOME, LANG: 'C.UTF-8' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+        : spawnImpl(programs.opencode.bin, [...programs.opencode.pre, 'auth', 'login'], { cwd: HOME, env: { PATH: '/opt/engines/bin:/usr/local/bin:/usr/bin:/bin', HOME, LANG: 'C.UTF-8' }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const job = { id, engine, process: p, events: [], waiters: new Set(), done: false };
+    jobs.set(id, job);
+    const publish = (event) => { job.events.push(event); for (const wake of job.waiters) wake(); job.waiters.clear(); };
+    if (engine === 'opencode') p.stdin.write(`${provider}\n${key}\n`); // key is never published
+    const output = (d, stream) => {
+      if (engine === 'opencode') return;
+      const s = String(d);
+      const url = s.match(/https?:\/\/[^\s)]+/i)?.[0];
+      const code = s.match(/(?:code|device code|paste.*?code)\s*[:=]?\s*([A-Z0-9-]{4,80})/i)?.[1];
+      if (url || code) publish({ type: 'device', ...(url ? { url } : {}), ...(code ? { code } : {}) });
+      void stream;
+    };
+    p.stdout?.on('data', (d) => output(d, 'stdout')); p.stderr?.on('data', (d) => output(d, 'stderr'));
+    p.on('error', (e) => { publish({ type: 'error', error: String(e.message).slice(0, 200) }); finish(1); });
+    p.on('close', (code, signal) => finish(code ?? 1, signal));
+    const stop = (signal, reason) => { finish(1, reason); try { if (p.pid) process.kill(-p.pid, signal); else p.kill(signal); } catch { try { p.kill(signal); } catch {} } };
+    const timeout = setTimeout(() => stop('SIGTERM', 'TIMEOUT'), timeoutMs); job.timeout = timeout; if (unrefTimeout) timeout.unref();
+    function finish(code, signal) { if (job.done) return; clearTimeout(timeout); job.done = true; publish({ type: 'done', ok: code === 0, code, signal }); setTimeout(() => jobs.delete(id), 60000).unref(); }
+    job.finish = finish;
+    return { id };
+  };
+  const get = (id) => jobs.get(id);
+  const cancel = (id) => { const j = jobs.get(id); if (!j || j.done) return false; j.finish?.(1, 'CANCELLED'); try { if (j.process.pid) process.kill(-j.process.pid, 'SIGTERM'); else j.process.kill('SIGTERM'); } catch { try { j.process.kill('SIGTERM'); } catch {} } return true; };
+  const events = async function* (id) { const j = jobs.get(id); if (!j) return; let i = 0; while (true) { while (i < j.events.length) yield j.events[i++]; if (j.done) return; await new Promise((r) => j.waiters.add(r)); } };
+  return { start, get, cancel, events };
+}
+
+export function createEngineAgent({ token, log = console.log, loginOptions = {} }) {
+  const want = sha(token); const procs = new Map(); const logins = createLoginController({ log, ...loginOptions });
   const authed = (req) => { const got = sha(String(req.headers.authorization ?? '').replace(/^Bearer /, '')); return timingSafeEqual(got, want); };
   const body = (req, max = 64e6) => new Promise((resolve, reject) => { const c = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else c.push(d); }); req.on('end', () => resolve(Buffer.concat(c))); req.on('error', reject); });
   const json = (res, code, v) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
@@ -43,6 +86,15 @@ export function createEngineAgent({ token, log = console.log }) {
       if (!authed(req)) return json(res, 401, { error: 'unauthorized' });
       const url = new URL(req.url, 'http://x'), parts = url.pathname.split('/').filter(Boolean);
       if (req.method === 'GET' && url.pathname === '/status') return json(res, 200, status());
+      if (req.method === 'POST' && url.pathname === '/login/start') {
+        const b = JSON.parse((await body(req, 10000)).toString('utf8')); return json(res, 202, logins.start(b));
+      }
+      if (req.method === 'POST' && parts[0] === 'login' && parts[1] === 'cancel') return json(res, 200, { cancelled: logins.cancel(parts[2]) });
+      if (req.method === 'GET' && parts[0] === 'login' && parts[1] === 'events') {
+        const j = logins.get(parts[2]); if (!j) return json(res, 404, { error: 'no such login' });
+        res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+        for await (const event of logins.events(parts[2])) res.write(`${JSON.stringify(event)}\n`); return res.end();
+      }
       if (req.method === 'POST' && url.pathname === '/spawn') {
         const b = JSON.parse((await body(req)).toString('utf8'));
         const prog = PROGRAMS[b.bin]; if (!prog) return json(res, 400, { error: `program '${b.bin}' is not offered here` });

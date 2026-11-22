@@ -1,0 +1,15 @@
+# Opt-in only. Start the private host relay before applying this override.
+# Credentials are provisioned separately and are not included here.
+services:
+  neon:
+    environment:
+      NEON_RELAY_DIR: /run/neon-relay
+      NEON_BOARD_MCP_URL: http://127.0.0.1:18952/mcp
+      NEON_BOARD_URL: https://board.lab.example.com
+    volumes:
+      - type: bind
+        source: /run/user/1000/neon-relay
+        target: /run/neon-relay
+        read_only: true
+        bind:
+          create_host_path: false

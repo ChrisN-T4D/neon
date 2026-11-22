@@ -3,7 +3,24 @@ import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineSta
 import { explainPath } from '../../policy/policy.mjs';
 import { NEXT } from './next.mjs';
 
-export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, json, body }, { req, res, url, parts, who }) {
+export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, json, body }, { req, res, url, parts, who }) {
+      if (parts[0] === 'settings' && parts[1] === 'engines') {
+        if (!engineControl) return json(res, 404, { error: 'engine controls are not configured' });
+        if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });
+        try {
+          if (!parts[2] && req.method === 'GET') return json(res, 200, await engineControl.status());
+          if (parts[2] === 'login' && parts[3] === 'start' && req.method === 'POST') return json(res, 202, await engineControl.startLogin(await body(req, 10000)) ?? { error: 'engine is not answering' });
+          if (parts[2] === 'login' && parts[3] === 'cancel' && req.method === 'POST') return json(res, 200, await engineControl.cancelLogin(parts[4]) ?? { cancelled: false });
+          if (parts[2] === 'login' && parts[3] === 'events' && req.method === 'GET') {
+            const upstream = await engineControl.events(parts[4]); if (!upstream) return json(res, 404, { error: 'login is not available' });
+            res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' }); for await (const chunk of upstream.body) res.write(chunk); return res.end();
+          }
+          if (parts[2] === 'helper' && req.method === 'POST') return json(res, 200, await engineControl.helper(await body(req, 1000)) ?? { ok: false, error: 'host helper is not running' });
+          if (parts[2] === 'local-test' && req.method === 'POST') return json(res, 200, await engineControl.testLocal());
+          if (parts[2] === 'local' && req.method === 'PUT') return json(res, 200, await engineControl.saveLocalModel(await body(req, 10000)));
+        } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300) }); }
+        return json(res, 404, { error: 'not found' });
+      }
       if (parts[0] === 'settings' && parts[1] === 'roles') { // Settings > Engine roles: which engine and model does which job. Signed-in person only; a save applies to the next turn or card.
         if (!engineRoles) return json(res, 404, { error: 'engine roles are not configured' });
         if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });

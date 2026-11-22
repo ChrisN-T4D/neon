@@ -69,6 +69,13 @@ export function loadConfig(file = `${CFG_DIR}/neon.json`) {
     if (!extra || typeof extra !== 'object' || Array.isArray(extra) || Object.values(extra).some((v) => !v || typeof v !== 'object' || Array.isArray(v))) throw new Error(`${modFile} must be { "<module>": { ...settings } }.`);
     saved = { ...saved, modules: { ...(saved.modules ?? {}), ...extra } };
   }
+  // User changes to the local model survive host config refreshes.
+  const localFile = join(dirname(file), "local-model.json");
+  if (existsSync(localFile)) {
+    let local; try { local = JSON.parse(readFileSync(localFile, "utf8")); } catch (e) { throw new Error(`${localFile} is not valid JSON (${e.message}).`); }
+    checkConfig(local, localFile);
+    if (local.localModel) saved.localModel = { ...(saved.localModel ?? {}), ...local.localModel };
+  }
   const merged = { ...DEFAULTS, ...saved };
   for (const k of ['owner', 'addons', 'localModel', 'websearch', 'homeAssistant', 'nextcloud', 'remotes', 'slots', 'modules']) merged[k] = { ...DEFAULTS[k], ...(saved[k] ?? {}) };
   if (process.env.NEON_OWNER) merged.owner.name = process.env.NEON_OWNER;

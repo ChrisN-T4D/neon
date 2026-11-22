@@ -1,0 +1,15 @@
+/* Home layout wireframe: the areas match the wide Home desk. */
+.layout-editor{margin:0 0 16px;padding:0}
+.layout-editor summary{cursor:pointer;font-weight:600;font-size:.9rem;color:var(--muted);padding:6px 0}
+.layout-hint{margin:6px 0 10px;color:var(--muted);font-size:.82rem}
+.layout-preview{display:grid;width:min(100%,620px);box-sizing:border-box;padding:12px;gap:8px;grid-template-columns:minmax(0,1fr) minmax(100px,.7fr) minmax(0,1fr);grid-template-rows:96px 96px 52px;grid-template-areas:"need center today" "done center run" "lab lab lab";border:1px solid var(--line);border-radius:16px;background:var(--panel2)}
+.layout-slot{display:flex;min-width:0;align-items:center;justify-content:space-between;gap:6px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.layout-slot[data-area=need]{grid-area:need}.layout-slot[data-area=today]{grid-area:today}.layout-slot[data-area=done]{grid-area:done}.layout-slot[data-area=run]{grid-area:run}.layout-slot[data-area=lab]{grid-area:lab}
+.layout-slot.is-empty{border-style:dashed;background:transparent}
+.layout-slot-label{overflow:hidden;text-overflow:ellipsis;font-size:.82rem;font-weight:600}
+.layout-slot.is-empty .layout-slot-label{color:var(--muted)}
+.layout-slot-action{flex:none;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--fg);padding:5px 7px;font:inherit;font-size:.72rem;cursor:pointer}
+.layout-slot-action:hover,.layout-slot-action:focus-visible{border-color:var(--accent);color:var(--accent)}
+.layout-center{grid-area:center;justify-content:center;border-style:dashed;color:var(--muted);font-size:.9rem}
+.layout-reset{margin-top:10px}
+@media(max-width:560px){.layout-preview{grid-template-columns:minmax(0,1fr) 56px minmax(0,1fr);grid-template-rows:86px 86px 50px;gap:5px;padding:6px}.layout-slot{flex-direction:column;align-items:flex-start;justify-content:center;padding:5px}.layout-slot[data-area=lab]{flex-direction:row;align-items:center;justify-content:space-between}.layout-slot-label{font-size:.7rem}.layout-slot-action{font-size:.66rem;padding:3px 5px}.layout-center{align-items:center;font-size:.7rem}}

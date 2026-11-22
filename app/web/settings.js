@@ -132,7 +132,10 @@
 
   // ---- the tabs. Engine roles is here; Gateway rules and Soul register themselves from settings-rules.js.
   // A tab is { id, label, mount(host) -> { dirty() } | undefined }: mount draws into the host it is given (fresh each time the tab opens) and may report unsaved edits.
-  const tabs = [{ id: 'roles', label: 'Engine roles', mount: (host) => { host.replaceChildren(body); loadRoles(); return { dirty: rolesDirty }; } }];
+  const tabs = [
+    { id: 'roles', label: 'Engine roles', mount: (host) => { host.replaceChildren(body); loadRoles(); return { dirty: rolesDirty }; } },
+    { id: 'home-layout', label: 'Home layout', mount: (host) => { window.neonHomeLayout.mount(host).catch((e) => host.replaceChildren(el('div', { class: 'warnbar', role: 'alert', text: `Could not load Home layout: ${e.message}` }))); } }
+  ];
   const register = (tab) => { if (tab?.id && typeof tab.mount === 'function' && !tabs.some((t) => t.id === tab.id)) tabs.push(tab); };
   let current = null, tabBar = null, host = null;
   const leaveOk = () => !current?.dirty?.() || confirm('You have unsaved changes on this tab. Leave without saving them?');
@@ -165,4 +168,5 @@
     show(tab);
   }
   window.neonSettings = { open, register };
+  document.getElementById('settings-open')?.addEventListener('click', () => open());
 })();

@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLayoutStore } from '../core/home/layout-store.mjs';
 
+const layout = { v: 2, places: { need: 'k-run', today: null, done: null, run: 'k-need', lab: null } };
+
 test('layout store: a device id with path characters never leaves the layouts folder', () => {
   const root = mkdtempSync(join(tmpdir(), 'layout-safety-'));
   const dir = join(root, 'data');
   try {
     const store = createLayoutStore({ dir });
-    const layout = [{ id: 'k-run', show: false }, { id: 'k-need', show: true }];
     for (const bad of ['../../escape', '..', 'a/b', 'a\\b', '.hidden', 'x'.repeat(65)]) {
       store.set('owner', bad, layout);
     }
@@ -29,7 +30,7 @@ test('layout store: a normal device id is used as typed', () => {
   const root = mkdtempSync(join(tmpdir(), 'layout-safety-'));
   try {
     const store = createLayoutStore({ dir: root });
-    store.set('owner', 'abc123_-X', [{ id: 'k-up', show: true }]);
+    store.set('owner', 'abc123_-X', layout);
     assert.ok(existsSync(join(root, 'home-layouts', 'abc123_-X.json')));
   } finally {
     rmSync(root, { recursive: true, force: true });

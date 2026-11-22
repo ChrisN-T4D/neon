@@ -1,0 +1,101 @@
+# Side-by-side instance, step 2: the modules that hold no personal data (engines, workspace, sandboxes, browser, web search).
+# Use with the sign-in file:  docker compose -f compose.side-login.yaml -f compose.side-modules.yaml up -d
+# Tokens live in ./secrets (gitignored), one per container. The workspace is ./workspace (gitignored, starts empty), not your home folder.
+# Web search uses the lab's existing SearXNG on mainhost instead of a bundled one.
+services:
+  neon:
+    environment:
+      NEON_DOCKER: "1"
+      NEON_GATEWAY_URL: http://neon:8791/mcp/shell
+      NEON_TERM_SOCKET: /run/neon-term/term.sock
+      NEON_SEARXNG_URL: http://192.168.1.20:8888
+    volumes:
+      - ./workspace:/home/neon/workspace:ro
+      - instructions:/run/neon-instructions
+      - ./secrets/nodes:/run/secrets/nodes:ro
+      - ./secrets/engines:/run/secrets/engines:ro
+      - ./secrets/browser:/run/secrets/browser:ro
+      - term-sock:/run/neon-term
+      - ${NEON_HELPER_SOCKET_DIR:-./.neon-helper}:/run/neon-helper
+    networks: [default, sandbox-internal, egress]
+
+  engines:
+    image: neon:local
+    restart: unless-stopped
+    environment:
+      NEON_ROLE: engines
+      TZ: America/Chicago
+    volumes:
+      - instructions:/run/neon-instructions:ro
+      - engines-home:/home/neon
+      - ./secrets/engines:/run/secrets/engines:ro
+
+  workspace:
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      NEON_ROLE: workspace
+      TZ: America/Chicago
+      NEON_NODE_URL: http://neon:8791
+      NEON_TERM_SOCKET: /run/neon-term/term.sock
+    volumes:
+      - instructions:/run/neon-instructions:ro
+      - workspace-home:/home/neon
+      - ./workspace:/home/neon/workspace
+      - ./secrets/nodes/workspace.token:/run/secrets/node/token:ro
+      - term-sock:/run/neon-term
+
+  sandbox:
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      NEON_ROLE: sandbox
+      NEON_NODE_URL: http://neon:8791
+    volumes:
+      - sandbox-work:/sandbox
+      - ./secrets/nodes/sandbox.token:/run/secrets/node/token:ro
+    networks: [sandbox-internal]
+    mem_limit: 4g
+    pids_limit: 512
+
+  sandbox-net:
+    image: neon:local
+    restart: unless-stopped
+    depends_on: [neon]
+    environment:
+      NEON_ROLE: sandbox
+      NEON_NODE_URL: http://neon:8791
+    volumes:
+      - sandbox-work:/sandbox
+      - ./secrets/nodes/sandbox-net.token:/run/secrets/node/token:ro
+    networks: [egress]
+    mem_limit: 4g
+    pids_limit: 512
+
+  browser:
+    image: neon:local
+    restart: unless-stopped
+    environment:
+      NEON_ROLE: browser
+    volumes:
+      - ./secrets/browser/token:/run/secrets/browser/token:ro
+    networks: [egress]
+    shm_size: 512m
+
+networks:
+  default:
+  sandbox-internal:
+    internal: true
+  egress: # mainhost's Docker default pools are used up, so this one gets a fixed subnet (172.29.x is unused there)
+    ipam:
+      config:
+        - subnet: 172.29.1.0/24
+
+volumes:
+  instructions:
+  engines-home:
+  workspace-home:
+  sandbox-work:
+  term-sock:

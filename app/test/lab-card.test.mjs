@@ -237,16 +237,11 @@ test('a watch added, listed and removed from the card is the same one schedule_l
 
 // ---- the card registry
 
-test('the registry has the Lab card; a saved layout from before it gets the card added, shown; one failing card render is contained', () => {
+test('the registry has the Lab card in the wide strip by default; one failing card render is contained', () => {
   const win = loadWeb(['home-cards.js']), C = win.NEON_CARDS;
   const lab = C.getCard('k-dev');
-  assert.equal(lab.title, 'Lab'); assert.equal(lab.area, 'lab'); assert.equal(C.getCard('k-up').area, 'today');
-  assert.equal(C.DEFAULT_LAYOUT.at(-1).id, 'k-dev');
-  const old = [{ id: 'k-run', show: true }, { id: 'k-need', show: false }, { id: 'k-up', show: true }, { id: 'k-done', show: true }];
-  const merged = C.mergeLayout(old);
-  assert.deepEqual(JSON.parse(JSON.stringify(merged)), [...old, { id: 'k-dev', show: true }]);
-  assert.ok(C.validateLayout(merged));
-  assert.deepEqual(JSON.parse(JSON.stringify(C.mergeLayout([{ id: 'k-dev', show: false }, { id: 'zzz', show: true }]))), [{ id: 'k-dev', show: false }, ...['k-need', 'k-run', 'k-up', 'k-done'].map((id) => ({ id, show: true }))]);
+  assert.equal(lab.title, 'Lab');
+  assert.equal(C.DEFAULT_LAYOUT.places.lab, 'k-dev'); assert.equal(C.DEFAULT_LAYOUT.places.today, 'k-up');
   // without lab-card.js the card says unavailable instead of throwing
   C.setHelpers({ el });
   assert.match(textOf(el('div', {}, ...lab.render({}))), /unavailable/);
@@ -258,13 +253,13 @@ test('the registry has the Lab card; a saved layout from before it gets the card
   assert.equal(lc.count(full()), '3 to look at'); // 1 device down + 1 watch failing + 1 slot unavailable
 });
 
-test('layout store knows the Lab card, and old four-card layouts are still accepted', () => {
-  assert.equal(DEFAULT_LAYOUT.at(-1).id, 'k-dev');
+test('layout store knows the Lab card, and old four- and five-card list layouts are still accepted as places', () => {
+  assert.equal(DEFAULT_LAYOUT.places.lab, 'k-dev');
   const store = createLayoutStore({ dir: mkdtempSync(join(tmpdir(), 'lab-layout-')) });
   const four = ['k-need', 'k-run', 'k-up', 'k-done'].map((id) => ({ id, show: true }));
-  store.set('owner', 'dev1', four); assert.deepEqual(store.get('owner', 'dev1'), four);
-  const five = [...four, { id: 'k-dev', show: false }];
-  store.set('owner', 'dev2', five); assert.deepEqual(store.get('owner', 'dev2'), five);
+  assert.equal(store.set('owner', 'dev1', four).places.lab, 'k-dev'); // a list from before the Lab card gets it, shown
+  assert.equal(store.set('owner', 'dev2', [...four, { id: 'k-dev', show: false }]).places.lab, null);
+  assert.equal(store.get('owner', 'dev2').places.need, 'k-need');
 });
 
 // ---- the devices source behind the card

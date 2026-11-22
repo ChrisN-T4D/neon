@@ -87,6 +87,7 @@ services:
       - ./secrets/memory:/run/secrets/memory:ro
       - ./traefik/dynamic/certs:/run/neon-ca:ro
       - term-sock:/run/neon-term
+      - ${NEON_HELPER_SOCKET_DIR:-./.neon-helper}:/run/neon-helper
     networks: [default, sandbox-internal, egress]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/auth/me | grep -qE '^(200|401)$'"]
@@ -421,6 +422,7 @@ volumes:
   workspace-home:
   sandbox-work:
   term-sock:
+  # The host-side helper's UNIX socket is bind-mounted separately above.
   authelia-data:
   letsencrypt:
   ollama:

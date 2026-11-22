@@ -1,0 +1,20 @@
+[Unit]
+Description=Neon private relay for the existing Board and registry
+After=network.target
+
+[Service]
+Type=simple
+RuntimeDirectory=neon-relay
+RuntimeDirectoryMode=0700
+ReadWritePaths=%t/neon-relay
+Environment=NEON_RELAY_DIR=%t/neon-relay
+ExecStart=/usr/bin/node /home/owner/neon/app/core/relay/host-relay.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=default.target

@@ -16,3 +16,10 @@ modules/phone/android/**/build/
 modules/phone/android/.gradle/
 modules/phone/android/local.properties
 *.apk
+
+# Lab-specific side-instance configuration
+/side-config/
+# Holds a real registry token despite its "examples" folder; keep it out of git
+/examples/side-registry.modules.json
+# The host-side compose helper's socket folder
+/.neon-helper/

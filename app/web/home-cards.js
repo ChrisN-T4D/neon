@@ -1,8 +1,10 @@
 'use strict';
 (function () {
-// Home card registry. Each card declares its id, title, render function, and which
-// data fields it needs from the home payload. Cards are independently editable and
-// interchangeable. The default layout is the four cards in their current order.
+// Home card registry. Each card declares its id, title, a one-line `about` for the layout editor, its render
+// function and which data fields it needs from the home payload. The ids must match core/home/cards.json, which
+// also says where each card sits by default (test/home-places.test.mjs checks the two agree).
+// A layout is a set of places, each holding one card or nothing: { v: 2, places: { need, today, done, run, lab } }.
+// Any card can go in any place; a card in no place is in the library. The server converts old layouts.
 // Exposed as window.NEON_CARDS for classic script loading.
 
 // Helper functions passed to card renderers
@@ -19,11 +21,30 @@ function setHelpers(helpers) {
   Object.assign(HELPERS, helpers);
 }
 
+// Money: amounts start hidden on every page load; the card's Show button reveals them until the page reloads.
+var moneyShown = false;
+function money(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '?';
+  return n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: Math.abs(n) >= 100 ? 0 : 2 });
+}
+function amt(n) {
+  var el = HELPERS.el;
+  return el('span', { class: 'amt', 'data-v': money(n), text: moneyShown ? money(n) : '$ ••' });
+}
+function revealMoney(btn) {
+  moneyShown = !moneyShown;
+  var sec = btn.closest('.sec') || btn.parentNode;
+  sec.querySelectorAll('.amt').forEach(function (a) { a.textContent = moneyShown ? a.getAttribute('data-v') : '$ ••'; });
+  btn.textContent = moneyShown ? 'Hide amounts' : 'Show amounts';
+  btn.setAttribute('aria-pressed', moneyShown ? 'true' : 'false');
+}
+
 // The card registry
 var CARDS = [
   {
     id: 'k-need',
     title: 'Needs you',
+    about: 'Questions, reviews, memory notes and failing jobs that are waiting on you.',
     cls: 'k-need',
     dataFields: ['needsYou'],
     render: function(h) {
@@ -78,6 +99,7 @@ var CARDS = [
   {
     id: 'k-run',
     title: 'In flight',
+    about: 'Board cards and coding sessions that are working right now, and where you left off.',
     cls: 'k-run',
     dataFields: ['running', 'otherSessions', 'inProgress', 'whereWasI'],
     render: function(h) {
@@ -107,8 +129,8 @@ var CARDS = [
   {
     id: 'k-up',
     title: 'Today',
+    about: 'Your to-dos and calendar for the next week, with Done and Park buttons.',
     cls: 'k-up',
-    area: 'today', // the desk grid calls this place "today"
     dataFields: ['upcoming', 'generatedAt'],
     render: function(h) {
       const item = HELPERS.item, el = HELPERS.el, fold = HELPERS.fold, act = HELPERS.act, ago = HELPERS.ago;
@@ -131,6 +153,7 @@ var CARDS = [
   {
     id: 'k-done',
     title: 'Done',
+    about: 'What got finished in the last day and week, counted from dated records.',
     cls: 'k-done',
     dataFields: ['done'],
     render: function(h) {
@@ -155,8 +178,8 @@ var CARDS = [
     // The Lab card: one line collapsed, the whole state of the lab opened. Drawn by lab-card.js (window.NEON_LAB), which keeps every section independent.
     id: 'k-dev',
     title: 'Lab',
+    about: 'Devices, watches, model slots and plan quotas across the lab.',
     cls: 'k-dev',
-    area: 'lab', // the desk grid place (the others use their id without "k-")
     dataFields: ['devices', 'watches', 'slots', 'quotas', 'addons', 'problems'],
     render: function(h) {
       const el = HELPERS.el;
@@ -167,37 +190,140 @@ var CARDS = [
       }
     },
     count: (h) => { try { const n = window.NEON_LAB.attention(h); return n ? `${n} to look at` : ''; } catch (e) { return ''; } }
+  },
+  {
+    // Money at a glance, read-only from Money Matters. Amounts stay hidden until Show amounts is pressed.
+    // h.money: null (not connected) | { error } | { asOf, stale, fun: { left, of } | null, pace: { spent, budget, dayOfMonth, daysInMonth } | null, due: [{ name, amount, date }] }
+    id: 'k-money',
+    title: 'Money',
+    about: 'Fun money left, spending pace for the month and bills due this week. Amounts stay hidden until you tap Show.',
+    cls: 'k-money',
+    dataFields: ['money', 'generatedAt'],
+    render: function(h) {
+      const el = HELPERS.el, item = HELPERS.item, ago = HELPERS.ago;
+      const m = h.money;
+      if (!m) return [el('p', { class: 'empty', text: 'Money Matters is not connected to Neon yet.' })];
+      if (m.error) return [el('p', { class: 'empty', text: 'Money Matters did not answer just now.' })];
+      const nowMs = Date.parse(h.generatedAt);
+      const out = [];
+      const age = m.asOf ? ago(Math.max(0, (nowMs - Date.parse(m.asOf)) / 1000)) : null;
+      out.push(el('div', { class: 'mhead' },
+        el('small', { class: m.stale ? 'stale' : '', text: age ? `Bank data from ${age}${m.stale ? ', may be out of date' : ''}` : 'Bank data age unknown' }),
+        el('button', { class: 'btn quiet', type: 'button', 'aria-pressed': moneyShown ? 'true' : 'false', text: moneyShown ? 'Hide amounts' : 'Show amounts', onclick: (e) => revealMoney(e.currentTarget) })));
+      if (m.fun) out.push(el('div', { class: 'mrow' }, el('span', { text: 'Fun money left' }), el('b', {}, amt(m.fun.left), m.fun.of != null ? el('small', {}, ' of ', amt(m.fun.of)) : null)));
+      if (m.pace && m.pace.budget > 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((m.pace.spent / m.pace.budget) * 100)));
+        const dayPct = m.pace.daysInMonth ? Math.round((m.pace.dayOfMonth / m.pace.daysInMonth) * 100) : null;
+        const ahead = dayPct != null && pct > dayPct + 5;
+        out.push(el('div', { class: `mpace ${ahead ? 'warn' : 'ok'}` },
+          el('div', { class: 'mrow' }, el('span', { text: 'Spent this month' }), el('b', {}, amt(m.pace.spent), el('small', {}, ' of ', amt(m.pace.budget)))),
+          el('div', { class: 'mbar', role: 'img', 'aria-label': `${pct}% of the month's budget spent${dayPct != null ? `, ${dayPct}% of the month gone` : ''}` },
+            el('i', { style: `width:${pct}%` }), dayPct != null ? el('em', { class: 'today', style: `left:${dayPct}%`, title: 'today' }) : null),
+          el('small', { text: dayPct == null ? `${pct}% of budget` : ahead ? `${pct}% spent, ${dayPct}% of the month gone: running ahead` : `${pct}% spent, ${dayPct}% of the month gone: on pace` })));
+      }
+      const due = (m.due || []).slice(0, 4);
+      if (due.length) {
+        out.push(el('h3', { class: 'subh', text: 'Due in the next 7 days' }));
+        for (const d of due) out.push(item('', [el('b', { text: d.name }), el('small', { text: d.date })], amt(d.amount)));
+      }
+      if (out.length === 1) out.push(el('p', { class: 'empty quiet', text: 'Nothing to show yet.' }));
+      out.push(el('p', { class: 'foot' }, el('a', { href: '#/finance', text: 'Open Finances' })));
+      return out;
+    },
+    count: (h) => (h.money && h.money.due && h.money.due.length ? `${h.money.due.length} due this week` : '')
+  },
+  {
+    // Plans and goals, from Neon's own goals store. An objective can be sent to the to-do list; checking the to-do off there marks the objective done.
+    // h.goals: null (unavailable) | { items: [{ id, title, why, horizon, objectives: [{ id, text, done, todo: { entity, uid } | null }] }] }
+    id: 'k-goals',
+    title: 'Plans and goals',
+    about: 'What you are working toward, each goal broken into objectives you can send to your to-do list.',
+    cls: 'k-goals',
+    dataFields: ['goals'],
+    render: function(h) {
+      const el = HELPERS.el, item = HELPERS.item, act = HELPERS.act;
+      const g = h.goals;
+      if (!g) return [el('p', { class: 'empty', text: 'Goals are not available right now.' })];
+      if (!g.items.length) return [el('p', { class: 'empty', text: 'No goals yet. Tell Neon in chat, for example "new goal: finish the methods chapter by December".' })];
+      const HORIZON = { week: 'this week', month: 'this month', term: 'this term', year: 'this year' };
+      return g.items.map((goal, gi) => {
+        const objs = goal.objectives || [];
+        const done = objs.filter((o) => o.done).length;
+        const next = objs.find((o) => !o.done);
+        const d = el('details', { class: 'dgroup goal', open: gi === 0 ? '' : null },
+          el('summary', {},
+            el('span', { class: 'gn', text: objs.length ? `${done} of ${objs.length}` : '—' }),
+            el('span', { class: 'gl', text: goal.title }),
+            el('span', { class: 'gp', text: next ? `Next: ${next.text}` : objs.length ? 'All objectives done' : 'No objectives yet' })));
+        if (HELPERS.keepOpen) HELPERS.keepOpen(d, `goal-${goal.id}`);
+        const meta = [goal.horizon ? HORIZON[goal.horizon] || goal.horizon : null, goal.why].filter(Boolean).join(' · ');
+        if (meta) d.append(el('p', { class: 'why', text: meta }));
+        if (objs.length) d.append(el('div', { class: 'gbar', role: 'img', 'aria-label': `${done} of ${objs.length} objectives done` }, el('i', { style: `width:${Math.round((done / objs.length) * 100)}%` })));
+        for (const o of objs) {
+          let row;
+          const action = o.done ? null
+            : o.todo ? el('span', { class: 'state', text: 'on your to-dos' })
+              : el('button', { class: 'btn quiet', type: 'button', text: 'Send to to-dos', 'aria-label': `Send to to-dos: ${o.text}`, onclick: (e) => act(row, e.currentTarget, '/actions/goals/send', { goal: goal.id, objective: o.id }) });
+          row = item(o.done ? '' : o.todo ? 'blue' : '', [el(o.done ? 's' : 'b', { text: o.text }), el('small', { text: o.done ? 'done' : o.todo ? 'linked to a to-do' : 'objective' })], action);
+          d.append(row);
+        }
+        return d;
+      });
+    },
+    count: (h) => (h.goals && h.goals.items.length ? `${h.goals.items.length} active` : '')
   }
 ];
 
-// Default layout: all cards in this order
-var DEFAULT_LAYOUT = CARDS.map((c) => ({ id: c.id, show: true }));
-
-// A saved layout that predates a card (it has no entry for it) gets that card added at the end, shown. Entries already saved keep their order and show flag.
-function mergeLayout(layout) {
-  var known = new Set(CARDS.map((c) => c.id));
-  var kept = (layout || []).filter((l) => l && known.has(l.id));
-  var have = new Set(kept.map((l) => l.id));
-  return kept.concat(CARDS.filter((c) => !have.has(c.id)).map((c) => ({ id: c.id, show: true })));
-}
+// The places on Home, in phone order, and what the editor calls them. Keep in step with core/home/cards.json.
+var PLACES = ['need', 'today', 'done', 'run', 'lab'];
+var PLACE_LABEL = { need: 'Top left', today: 'Top right', done: 'Bottom left', run: 'Bottom right', lab: 'Wide strip' };
+var DEFAULT_LAYOUT = { v: 2, places: { need: 'k-need', today: 'k-up', done: 'k-done', run: 'k-run', lab: 'k-dev' } };
+function copyLayout(layout) { return { v: 2, places: Object.assign({}, (layout || DEFAULT_LAYOUT).places) }; }
 
 // Get the card definition by id
 function getCard(id) {
   return CARDS.find((c) => c.id === id);
 }
 
-// Get card ids in layout order, filtering by show flag
-function getVisibleCards(layout) {
-  var order = layout || DEFAULT_LAYOUT;
-  return order.filter((l) => l.show).map((l) => l.id);
-}
-
-// Validate a layout: ensure all entries reference known cards
+// A places layout: v 2, only known places, each a known card or null, no card twice.
 function validateLayout(layout) {
-  if (!Array.isArray(layout)) return false;
-  var known = new Set(CARDS.map((c) => c.id));
-  return layout.every((l) => l && typeof l.id === 'string' && known.has(l.id) && typeof l.show === 'boolean');
+  if (!layout || typeof layout !== 'object' || Array.isArray(layout) || layout.v !== 2 || !layout.places || typeof layout.places !== 'object') return false;
+  var known = new Set(CARDS.map((c) => c.id)), seen = new Set();
+  return Object.keys(layout.places).every((p) => {
+    var id = layout.places[p];
+    if (PLACES.indexOf(p) < 0) return false;
+    if (id === null) return true;
+    if (typeof id !== 'string' || !known.has(id) || seen.has(id)) return false;
+    seen.add(id); return true;
+  });
 }
 
-window.NEON_CARDS = { CARDS, DEFAULT_LAYOUT, setHelpers, getCard, getVisibleCards, validateLayout, mergeLayout };
+// [{ place, id }] for every filled place, in phone order.
+function placed(layout) {
+  var places = (layout || DEFAULT_LAYOUT).places;
+  return PLACES.filter((p) => places[p] && getCard(places[p])).map((p) => ({ place: p, id: places[p] }));
+}
+
+// Card ids on Home, in phone order.
+function getVisibleCards(layout) {
+  return placed(layout).map((x) => x.id);
+}
+
+// Cards in no place: what the editor offers to add.
+function library(layout) {
+  var used = new Set(getVisibleCards(layout));
+  return CARDS.filter((c) => !used.has(c.id));
+}
+
+// Put a card (or null) in a place; returns a new layout. A card already elsewhere swaps with what was here.
+function putCard(layout, place, id) {
+  var next = copyLayout(layout);
+  if (PLACES.indexOf(place) < 0) return next;
+  var from = id ? PLACES.find((p) => next.places[p] === id) : null;
+  if (from && from !== place) next.places[from] = next.places[place] || null;
+  next.places[place] = id || null;
+  return next;
+}
+
+window.NEON_CARDS = { CARDS, PLACES, PLACE_LABEL, DEFAULT_LAYOUT, setHelpers, getCard, getVisibleCards, validateLayout, placed, library, putCard, copyLayout };
 })();

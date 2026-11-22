@@ -94,6 +94,14 @@ One Authelia sign-in covers Neon and every workbench: the Job Board, Writing, Gr
 
 The engines are separate: Claude, Codex and OpenCode (and the Job Board's own agents) each need their own sign-in once, with `./neon login`. Those are your AI accounts, not Neon logins.
 
+### Engines and browser sign-in
+
+Open Settings → Engines to see live state for Claude, Codex and OpenCode: not installed, installing, signed out, or ready. Codex uses device authentication and shows its link and code in the panel. Claude uses the installed `claude setup-token` flow (Claude 2.1.330 and later) and shows only its browser link and paste-back code; the token is never echoed. OpenCode asks for a provider and API key; the key is sent once to the engine container and is never returned or logged. Board and Maintenance show their own-container sign-in commands only when those services are installed: `./neon login board-claude`, `board-codex`, `board-opencode`, or `./neon login maint-claude`, `maint-codex`, `maint-opencode`. These commands keep each add-on's credentials in its own volume.
+
+When the Local model add-on is enabled, Settings → Engines has a separate local-model row for its base URL, model name and optional API key. Save updates `neon.json`; the current runner loads provider config at startup, so the panel says a restart is required for new chat turns. Test sends one short prompt; a successful test is shown as `ready (local model)` even though OpenCode has no provider login. A failed test returns only a generic error. If the config file is not writable, the panel says that `./neon setup` and a restart are required.
+
+Installing or restarting an engine asks for confirmation and uses the host-side `neon-compose-helper` user service. The service listens only on its private Unix socket and has a fixed action allow-list; Neon never receives the Docker socket. Run `./neon setup` once to install and enable it. If it is unavailable, Settings shows the fallback host command. The side-by-side stack is supported by `./neon login` as well: it reads `COMPOSE_FILE` (or an explicitly supplied compose-file environment) instead of assuming the default stack.
+
 ## Engines and models
 
 - Neon picks an engine for each message, or you pick one in the chat. Settings > Engine roles decides which engine and model does which kind of job, for chat and for Job Board cards.

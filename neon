@@ -16,6 +16,7 @@ ENV_FILE=.env
 say() { printf '%s\n' "$*"; }
 die() { printf 'neon: %s\n' "$*" >&2; exit 1; }
 need_docker() { command -v docker >/dev/null || die "Docker is not installed."; docker compose version >/dev/null 2>&1 || die "the Docker compose plugin is missing."; }
+compose_cmd() { local -a fs=(); local f; local cf="${COMPOSE_FILE:-$(envget COMPOSE_FILE)}"; if [ -n "$cf" ]; then IFS=':' read -r -a _compose_files <<< "$cf"; for f in "${_compose_files[@]}"; do [ -n "$f" ] && fs+=(-f "$f"); done; fi; docker compose "${fs[@]}" "$@"; }
 ask() { # ask VAR "Question" default
   local __v="$1" q="$2" d="${3-}" a
   if [ -n "$d" ]; then read -r -p "$q [$d]: " a || true; else read -r -p "$q: " a || true; fi
@@ -318,6 +319,7 @@ AUTH_POLICY=$POLICY
 TZ=$TZV
 NEON_UID=$(id -u)
 NEON_WORKSPACE_DIR=$WORKDIR
+NEON_HELPER_SOCKET_DIR=./.neon-helper
 NEON_ADDONS=$ADDONS
 NEON_GRADING=$(has_addon grading && echo 1 || echo 0)
 LM_URL=${LM_URL:-}
@@ -332,6 +334,31 @@ NC_USER=${NC_USER:-}
 SEARXNG_SECRET=$(cat secrets/neon/searxng_secret)
 ENV
   chmod 600 "$ENV_FILE"
+  install_helper
+}
+
+install_helper() {
+  mkdir -p .neon-helper "$HOME/.config/systemd/user"
+  chmod 700 .neon-helper
+  local root; root="$(pwd)"
+  local files="${COMPOSE_FILE:-}"; [ -n "$files" ] || files="$(envget COMPOSE_FILE)"; [ -n "$files" ] || files=compose.yaml; files="${files//:/,}"
+  cat > "$HOME/.config/systemd/user/neon-compose-helper.service" <<UNIT
+[Unit]
+Description=Neon host-side Docker Compose helper
+
+[Service]
+Type=simple
+WorkingDirectory=$root
+Environment=NEON_HELPER_SOCKET=$root/.neon-helper/compose.sock
+Environment=NEON_COMPOSE_FILES=$files
+ExecStart=/usr/bin/node $root/app/core/engines/host-helper.mjs
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload
+  systemctl --user enable --now neon-compose-helper.service
 }
 
 write_user() { # write_user USER NAME EMAIL DIGEST: adds or replaces one account in users_database.yml
@@ -397,15 +424,15 @@ case "${1:-help}" in
   login)
     need_docker
     case "${2:-}" in
-      claude) docker compose exec -it neon claude ;; # type /login inside, then /exit
-      codex) docker compose exec -it engines codex login --device-auth ;;
-      opencode) docker compose exec -it engines opencode auth login ;;
-      board-claude) docker compose exec -it board claude ;;           # the Job Board's own agents have their own sign-ins
-      board-codex) docker compose exec -it board codex login --device-auth ;;
-      board-opencode) docker compose exec -it board opencode auth login ;;
-      maint-claude) docker compose exec -it maintenance claude ;; # type /login inside, then /exit
-      maint-codex) docker compose exec -it maintenance codex login --device-auth ;;
-      maint-opencode) docker compose exec -it maintenance opencode auth login ;;
+      claude) compose_cmd exec -it neon claude ;; # type /login inside, then /exit
+      codex) compose_cmd exec -it engines codex login --device-auth ;;
+      opencode) compose_cmd exec -it engines opencode auth login ;;
+      board-claude) compose_cmd exec -it board claude ;;           # the Job Board's own agents have their own sign-ins
+      board-codex) compose_cmd exec -it board codex login --device-auth ;;
+      board-opencode) compose_cmd exec -it board opencode auth login ;;
+      maint-claude) compose_cmd exec -it maintenance claude ;; # type /login inside, then /exit
+      maint-codex) compose_cmd exec -it maintenance codex login --device-auth ;;
+      maint-opencode) compose_cmd exec -it maintenance opencode auth login ;;
       moneymatters) # Neon signs in to Money Matters' MCP endpoint once (OAuth): open the link, approve, paste the address you land on
         docker compose exec -it neon node /opt/neon/app/tools/oauth-login.mjs moneymatter start --redirect "https://$(envget NEON_HOST)/oauth/callback/moneymatter"
         read -r -p "Paste the whole address your browser ended on: " landed
