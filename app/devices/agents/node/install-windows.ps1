@@ -5,6 +5,9 @@
 # again whenever it stops. It expects the tray app beside this folder (..\tray: main.js, link.js, package.json, icons), as in the repo.
 # What it does (and nothing else):
 #   1. pairs this PC (first time) and keeps the agent in  %USERPROFILE%\neon-node\   (agent.mjs, lib, ops, sandbox-iso.sh, neon-guard.ps1)
+#      An upgrade stops the old tray-app layout in %USERPROFILE%\tray-app\ (and its node child) before starting the new tray.
+#      If both -NeonUrl and -Code are supplied while already paired, it moves the old .neon-node\ aside to a timestamped backup
+#      and pairs again; with neither supplied, it updates in place as before.
 #   2. restricts %USERPROFILE%\.neon-node\ (it holds this device's token) to this user only
 #   3. tray (default): copies the tray app to %USERPROFILE%\neon-tray\, runs npm install there if Electron is missing, removes the
 #      old "NeonNode" task, and registers a task "NeonTray" that starts the app at logon
@@ -13,6 +16,7 @@
 # Undo:
 #   Unregister-ScheduledTask -TaskName NeonTray -Confirm:$false; Unregister-ScheduledTask -TaskName NeonNode -Confirm:$false
 #   Remove-Item -Recurse $env:USERPROFILE\neon-node, $env:USERPROFILE\neon-tray, $env:USERPROFILE\.neon-node, $env:USERPROFILE\neon-install
+#   A re-pair leaves the old config in %USERPROFILE%\.neon-node.bak-yyyyMMdd-HHmmss (restore it manually to undo the re-pair; backups are never overwritten or deleted by this script).
 param([string]$NeonUrl, [string]$Code, [switch]$NodeOnly)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -21,10 +25,34 @@ $cfgDir = Join-Path $env:USERPROFILE '.neon-node'
 $traySrc = Join-Path (Split-Path -Parent $here) 'tray'
 $trayDest = Join-Path $env:USERPROFILE 'neon-tray'
 if (-not $NodeOnly -and -not (Test-Path (Join-Path $traySrc 'main.js'))) { throw "missing $traySrc\main.js (copy the tray folder beside this one, or run with -NodeOnly)" }
-New-Item -ItemType Directory -Force -Path $dest, $cfgDir | Out-Null
+$rePairWanted = $NeonUrl -and $Code -and (Test-Path (Join-Path $cfgDir 'config.json'))
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Remove-Item -Recurse -Force (Join-Path $dest 'lib'), (Join-Path $dest 'ops') -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $here 'agent.mjs'), (Join-Path $here 'lib'), (Join-Path $here 'ops'), (Join-Path $here 'sandbox-iso.sh'), (Join-Path $here 'neon-guard.ps1') -Destination $dest -Recurse -Force
 $node = (Get-Command node -ErrorAction Stop).Source
+
+# stop whichever way Neon ran before, and end any agent (or tray app) still running, so an update never keeps old code or two links
+foreach ($t in 'NeonNode', 'NeonTray') { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process | Where-Object {
+  (($_.Name -eq 'node.exe' -or $_.Name -eq 'electron.exe') -and $_.CommandLine -like '*neon-node*agent.mjs*') -or
+  ($_.Name -eq 'electron.exe' -and $_.CommandLine -like '*neon-tray*') -or
+  (($_.Name -eq 'node.exe' -or $_.Name -eq 'electron.exe') -and
+    ($_.CommandLine -like '*\tray-app\*' -or $_.Path -like '*\tray-app\*'))
+} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 2
+
+if ($rePairWanted) {
+  $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+  $backup = Join-Path $env:USERPROFILE ".neon-node.bak-$stamp"
+  $n = 1
+  while (Test-Path $backup) {
+    $backup = Join-Path $env:USERPROFILE ".neon-node.bak-$stamp-$n"
+    $n++
+  }
+  Move-Item -Path $cfgDir -Destination $backup
+  Write-Output "moved old pairing: $cfgDir -> $backup"
+}
+New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
 if (-not (Test-Path (Join-Path $cfgDir 'config.json'))) {
   if (-not $NeonUrl -or -not $Code) { throw 'not paired yet: run with -NeonUrl <Neon address> -Code <pairing code>' }
   & $node (Join-Path $dest 'agent.mjs') pair $NeonUrl $Code
@@ -32,14 +60,6 @@ if (-not (Test-Path (Join-Path $cfgDir 'config.json'))) {
 }
 icacls $cfgDir /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" | Out-Null
 $log = Join-Path $cfgDir 'agent.log'
-
-# stop whichever way Neon ran before, and end any agent (or tray app) still running, so an update never keeps old code or two links
-foreach ($t in 'NeonNode', 'NeonTray') { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
-Get-CimInstance Win32_Process | Where-Object {
-  (($_.Name -eq 'node.exe' -or $_.Name -eq 'electron.exe') -and $_.CommandLine -like '*neon-node*agent.mjs*') -or
-  ($_.Name -eq 'electron.exe' -and $_.CommandLine -like '*neon-tray*')
-} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 2
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 
 if ($NodeOnly) {
