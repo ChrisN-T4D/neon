@@ -35,7 +35,7 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
   // installed CLIs and their quota windows (core/quotas/quotas.mjs); null = the source is not wired
   for (const p of quotas?.problems ?? []) problems.push({ source: 'quotas', error: p });
   const slots = await run('slots', sources.slots, []); // model slots (core/engines/slots.mjs): one per discovered model, counts and phases only; [] on a clean install
-  const addons = await run('addons', sources.addons, []); // [{ id, label, on, note }] from config.mjs, for the Lab bar
+  const addons = await run('addons', sources.addons, []); // [{ id, label, on, note }] from config.mjs, for the Lab card
   for (const p of doneRaw?.problems ?? []) problems.push({ source: 'done', error: p });
   for (const p of upcoming.problems ?? []) problems.push({ source: 'upcoming', error: p });
   for (const p of others.problems ?? []) problems.push({ source: 'sessions', error: p });
@@ -62,8 +62,8 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
     running: [...chat, ...wb.running, ...board.working], // work that is actually happening right now
     inProgress: board.inProgress, // Board cards sitting in the In progress column with no agent attached
     otherSessions: { items: others.items, counts: others.counts }, // coding CLIs started outside the shell; recency only
-    watches: watches.filter((w) => !w.settings).map((w) => ({ id: w.id, name: w.name, kind: w.kind, status: w.paused ? 'paused' : w.status, detail: w.lastDetail ?? null, lastRun: w.lastRun ?? null, next: w.next })),
-    gpu: gpu ? { queue: gpu.queue, vram: gpu.vram } : null, // job broker lanes + 3060 VRAM; counts and phases only
+    watches: watches.filter((w) => !w.settings).map((w) => ({ id: w.id, name: w.name, kind: w.kind, target: w.target ?? null, status: w.paused ? 'paused' : w.status, paused: !!w.paused, builtin: !!w.builtin, detail: w.lastDetail ?? null, lastRun: w.lastRun ?? null, next: w.next })),
+    gpu: gpu ? { queue: gpu.queue, vram: gpu.vram } : null, // legacy field: only present when a `gpu` source is wired (none is); the Lab card reads VRAM and queue depth from the slots list
     claude: claude ? { plan: claude.plan, session: claude.session, weekly: claude.weekly, sonnet: claude.sonnet, stale: claude.stale, ageSeconds: claude.ageSeconds } : null, // plan usage percentages only, read-only (see claude-usage.mjs)
     codex: codex ? { plan: codex.plan, session: codex.session, weekly: codex.weekly, stale: codex.stale, ageSeconds: codex.ageSeconds } : null, // Codex plan usage percentages only, read-only (see codex-usage.mjs)
     quotas: quotas ? { clis: quotas.clis } : null, // detected CLIs, each with its quota windows (5 h / week / month / custom), reset times and trend; percentages only

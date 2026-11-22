@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLayoutStore, DEFAULT_LAYOUT } from '../core/home/layout-store.mjs';
 
-test('layout store: default layout is all four cards visible', () => {
+test('layout store: default layout is all five cards visible (the Lab card is a card now)', () => {
   assert.deepEqual(DEFAULT_LAYOUT, [
     { id: 'k-need', show: true },
     { id: 'k-run', show: true },
     { id: 'k-up', show: true },
-    { id: 'k-done', show: true }
+    { id: 'k-done', show: true },
+    { id: 'k-dev', show: true }
   ]);
 });
 

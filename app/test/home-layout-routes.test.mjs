@@ -20,7 +20,7 @@ test('home layout routes: GET/PUT/reset per device', async () => {
     let r = await get('/home/layout');
     assert.equal(r.status, 200);
     let layout = await r.json();
-    assert.equal(layout.length, 4);
+    assert.equal(layout.length, 5);
     assert.ok(layout.every((l) => l.show));
 
     // PUT saves a custom layout

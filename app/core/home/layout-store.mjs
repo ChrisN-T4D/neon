@@ -6,7 +6,7 @@ import { dirname } from 'node:path';
 // Falls back to a hash of user + user-agent if no device id is provided.
 
 // Known card ids (must match the client-side registry)
-const KNOWN_CARDS = ['k-need', 'k-run', 'k-up', 'k-done'];
+const KNOWN_CARDS = ['k-need', 'k-run', 'k-up', 'k-done', 'k-dev'];
 
 export const DEFAULT_LAYOUT = KNOWN_CARDS.map((id) => ({ id, show: true }));
 

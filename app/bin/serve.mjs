@@ -27,6 +27,7 @@ import { describeLogic, describeTools } from '../core/policy/rules-describe.mjs'
 import { AttachmentStore } from '../core/chat/attachments.mjs';
 import { buildHome } from '../core/home/home.mjs';
 import { doneSource } from '../core/home/done.mjs';
+import { createLabDevices } from '../core/home/lab-devices.mjs';
 import { claudeUsageSource } from '../core/home/claude-usage.mjs';
 import { codexUsageSource } from '../core/home/codex-usage.mjs';
 import { createQuotas } from '../core/quotas/quotas.mjs';
@@ -339,6 +340,7 @@ const quotas = createQuotas({
 // ---- Home
 const sources = {
   quotas: (ctx) => quotas.snapshot(ctx),
+  devices: createLabDevices({ devices, hub }), // Lab card: every known device with live status, last seen, offers, and a paired PC's reported engines
   ...(memory ? { memory: async () => { const items = await memory.curator.list(); return { count: items.length, titles: items.map((x) => x.title), items }; } } : {}),
   done: doneSource({ auditFile: `${DATA}/audit.jsonl`, chatFile: `${DATA}/main.jsonl` }),
   slots: () => slots.read(), // model slots: the local broker's models and what paired PCs serve (core/engines/slots.mjs); [] when there are none

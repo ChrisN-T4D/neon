@@ -1,5 +1,5 @@
 'use strict';
-const { CARDS, setHelpers, getVisibleCards, validateLayout, DEFAULT_LAYOUT } = window.NEON_CARDS;
+const { CARDS, setHelpers, getVisibleCards, validateLayout, mergeLayout, DEFAULT_LAYOUT } = window.NEON_CARDS;
 
 const go = (link) => `#/write?${link.replace(/^#/, '')}`;
 const el = (tag, attrs = {}, ...kids) => {
@@ -110,11 +110,6 @@ function meter(label, pct, value, sub) {
     el('div', { class: 'mbar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuetext': known ? value : 'not available', ...(known ? { 'aria-valuenow': String(p) } : {}) }, el('i', { style: `width:${p}%` })),
     el('small', { class: 'ms', title: sub || null, text: sub || ' ' }));
 }
-function planMeters(c, brand) {
-  const stale = c?.stale && c.ageSeconds != null ? `as of ${Math.max(1, Math.round(c.ageSeconds / 60))} min ago` : '';
-  const out = c ? [['5 h', c.session], ['week', c.weekly]].filter(([, x]) => x).map(([n, x]) => meter(`${brand} ${n}`, x.pct, `${x.pct}%`, [x.resetsAt ? `resets in ${resetIn(x.resetsAt)}` : '', stale].filter(Boolean).join(', '))) : [];
-  return out.length ? out : [meter(`${brand} usage`, null, 'n/a', 'not available right now')];
-}
 function quotaSub(w) {
   const t = w.trend ?? {}, parts = [];
   if (w.status === 'reset') parts.push('reset, waiting for a new reading');
@@ -125,17 +120,13 @@ function quotaSub(w) {
   if (t.projectedFullAt && (!w.resetsAt || Date.parse(t.projectedFullAt) < Date.parse(w.resetsAt))) parts.push(`full in ~${resetIn(t.projectedFullAt)} at this pace`);
   return parts.join(', ');
 }
-function quotaMeters(q) {
-  return q.clis.flatMap((c) => (c.windows.length
-    ? c.windows.map((w) => meter(`${c.label} ${w.label}`, w.percent, typeof w.percent === 'number' ? `${w.percent}%` : 'n/a', quotaSub(w)))
-    : [meter(`${c.label} quota`, null, 'not reported', c.note || '')]));
-}
-function quotaDetails(q) {
-  if (!q?.clis.length) return null;
-  const where = (i) => `${i.where}${i.version ? ` ${i.version}` : ''}${i.reachable === false ? ' (not answering)' : ''}`;
-  return el('div', { class: 'lpsec' }, el('h3', { class: 'subh', text: 'Coding CLIs' }),
-    ...q.clis.map((c) => el('div', { class: 'item plain' }, el('i', { class: 'dot', 'aria-hidden': 'true' }), el('div', { class: 'l' }, el('b', { text: `${c.label}${c.plan ? ` · ${c.plan}` : ''}` }),
-      el('small', { text: [c.installs.map(where).join(', '), ...c.windows.filter((w) => w.lastReset).map((w) => `${w.label} last reset ${ago(Math.max(0, (Date.now() - Date.parse(w.lastReset)) / 1000))}`)].join(' · ') })))));
+// The Lab card (lab-card.js) draws the quota windows with meter() and quotaSub(); this is its way to the scheduler for adding, pausing and removing a watch
+// (the same /settings/jobs API Settings > Schedules uses, which is the API behind schedule_add).
+async function labApi(path, method = 'POST', body) {
+  const r = await fetch(path, { method, credentials: 'same-origin', headers: body === undefined ? {} : { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `failed (${r.status})`);
+  return j;
 }
 
 // Section helper (used both by card renderers and directly)
@@ -174,6 +165,10 @@ setHelpers({
   keepOpen,
   openMemory,
   openSettings: (tab) => window.neonSettings?.open(tab),
+  meter,
+  quotaSub,
+  labApi,
+  reload: () => load(true),
   sec,
   item,
   fold
@@ -206,7 +201,7 @@ async function loadLayout() {
     const r = await layoutFetch('/home/layout');
     if (r.ok) {
       const layout = await r.json();
-      return validateLayout(layout) ? layout : DEFAULT_LAYOUT;
+      return validateLayout(layout) ? mergeLayout(layout) : DEFAULT_LAYOUT; // a layout saved before a card existed gets that card added, shown
     }
   } catch { }
   return DEFAULT_LAYOUT;
@@ -286,36 +281,21 @@ function render(h, me) {
   for (const id of visibleIds) {
     const def = CARDS.find((c) => c.id === id);
     if (!def) continue;
-    const count = typeof def.count === 'function' ? def.count(h) : null;
-    const body = def.render(h);
+    // A card that cannot be drawn says so and leaves the others alone; it never blanks Home.
+    let count = null, body;
+    try { count = typeof def.count === 'function' ? def.count(h) : null; body = def.render(h); } catch (e) { body = [el('p', { class: 'empty', text: `${def.title} is unavailable right now.` })]; }
     const s = sec(def.title, def.cls, count, ...body);
-    s.dataset.area = id.replace('k-', ''); // map k-need -> need etc.
+    s.dataset.area = def.area || id.replace('k-', ''); // the desk grid place: need, run, today, done, lab
     cards.push(s);
   }
 
-  // Lab bar (not a registry card per ticket)
-  const failing = (h.watches ?? []).filter((w) => w.status === 'failing');
-  const pill = (warn, text, title) => el('span', { class: `lpill ${warn ? 'warn' : 'ok'}`, title: title ?? null }, el('i', { class: `dot ${warn ? 'amber' : 'green'}`, 'aria-hidden': 'true' }), text);
-  const more = keepOpen(el('details', { class: 'labmore' }, el('summary', { text: 'Details' }), el('div', { class: 'labpanel' },
-    (h.watches ?? []).length ? el('div', { class: 'lpsec' }, el('h3', { class: 'subh', text: `Watching ${h.watches.length} thing${h.watches.length === 1 ? '' : 's'}` }),
-      ...h.watches.map((w) => item({ ok: 'green', failing: 'coral', warn: 'amber' }[w.status] || '', [el('b', { text: w.name }), el('small', { text: [w.status, w.detail, w.lastRun ? `checked ${ago(Math.max(0, (Date.parse(h.generatedAt) - Date.parse(w.lastRun)) / 1000))}` : 'not run yet'].filter(Boolean).join(', ') })]))) : null,
-    quotaDetails(h.quotas),
-    el('div', { class: 'lpsec' }, el('h3', { class: 'subh', text: 'Add-ons' }),
-      el('div', { class: 'chips' }, (h.addons ?? []).map((a) => el('span', { class: `chip ${a.on ? 'ok' : ''}`, title: a.note, text: `${a.label} ${a.on ? 'on' : 'off'}` }))),
-      el('p', { class: 'sub', text: 'Change add-ons with ./neon setup on the server, then restart.' })))), 'lab-more');
-  const lab = sec('Lab', 'k-dev', '', el('div', { class: 'meters' }, ...(h.quotas ? quotaMeters(h.quotas) : [...planMeters(h.claude, 'Claude'), ...planMeters(h.codex, 'Codex')])));
-  lab.dataset.area = 'lab';
-  lab.querySelector('.zh').append(el('div', { class: 'labtop' },
-    pill(false, `${(h.addons ?? []).filter((a) => a.on).length} add-ons on`),
-    (h.watches ?? []).length ? pill(failing.length, `Watching ${h.watches.length}${failing.length ? `, ${failing.length} failing` : ', all fine'}`) : null, more));
-
-  // Map cards to positions for centerDesk (need, today, done, run)
+  // Map cards to positions for centerDesk. The four expandable cards have fixed places; the Lab card sits under them. A hidden card leaves its place empty.
   const byArea = {};
   cards.forEach((c) => { byArea[c.dataset.area] = c; });
   const orderedCards = [byArea['need'], byArea['today'], byArea['done'], byArea['run']];
 
-  if (wide) centerDesk(main, hero, orderedCards, lab);
-  else main.append(el('div', { class: 'deskgrid' }, ...cards, lab));
+  if (wide) centerDesk(main, hero, orderedCards, byArea['lab'] ?? null);
+  else main.append(el('div', { class: 'deskgrid' }, ...cards));
 }
 
 let homeFull = null, homeClose = null;
@@ -323,7 +303,6 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && homeClos
 function centerDesk(main, hero, [need, today, done, run], lab) {
   const desk = el('div', { class: 'deskgrid desk-center' }), sprite = hero.querySelector('.nsprite');
   const areas = [['need', need], ['today', today], ['done', done], ['run', run]];
-  lab.dataset.area = 'lab';
   let transitioning = false;
   const apply = (key) => {
     homeFull = key; desk.classList.toggle('is-full', Boolean(key));
@@ -367,7 +346,7 @@ function centerDesk(main, hero, [need, today, done, run], lab) {
   homeClose = () => { if (homeFull) setFull(null); };
   hero.append(el('button', { class: 'chat-link', type: 'button', title: 'Open the Neon chat', onclick: () => (window.neon?.popout ? window.neon.popout() : (location.hash = '#/chat')) },
     'Talk to Neon ', el('span', { 'aria-hidden': 'true', text: '→' })));
-  desk.append(...areas.map((a) => a[1]).filter(Boolean), lab, hero);
+  desk.append(...areas.map((a) => a[1]).filter(Boolean), ...(lab ? [lab] : []), hero);
   main.append(desk);
   apply(areas.some(([k]) => k === homeFull) ? homeFull : null);
 }
@@ -387,7 +366,7 @@ document.getElementById('refresh').addEventListener('click', () => load(true));
 let lastHome = null;
 addEventListener('resize', () => { if (lastHome && (window.innerWidth > 900) !== lastHome.wide) render(lastHome.h, lastHome.me); });
 loadLayout().then((layout) => { homeLayout = layout; load(false); });
-setInterval(() => { if (!document.hidden) load(false); }, 60000);
+setInterval(() => { if (!document.hidden && !document.activeElement?.closest?.('.watchform')) load(false); }, 60000); // not while you are typing in the Lab card's add-watch form
 
 function pullToRefresh() {
   let startY = null, ind = null;

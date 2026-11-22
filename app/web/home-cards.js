@@ -107,6 +107,7 @@ var CARDS = [
     id: 'k-up',
     title: 'Today',
     cls: 'k-up',
+    area: 'today', // the desk grid calls this place "today"
     dataFields: ['upcoming', 'generatedAt'],
     render: function(h) {
       const item = HELPERS.item, el = HELPERS.el, fold = HELPERS.fold, act = HELPERS.act, ago = HELPERS.ago;
@@ -148,11 +149,36 @@ var CARDS = [
       ];
     },
     count: (h) => h.done ? 'last 24 h' : ''
+  },
+  {
+    // The Lab card: one line collapsed, the whole state of the lab opened. Drawn by lab-card.js (window.NEON_LAB), which keeps every section independent.
+    id: 'k-dev',
+    title: 'Lab',
+    cls: 'k-dev',
+    area: 'lab', // the desk grid place (the others use their id without "k-")
+    dataFields: ['devices', 'watches', 'slots', 'quotas', 'addons', 'problems'],
+    render: function(h) {
+      const el = HELPERS.el;
+      try {
+        return window.NEON_LAB.render(h, { el, ago: HELPERS.ago, keepOpen: HELPERS.keepOpen, meter: HELPERS.meter, quotaSub: HELPERS.quotaSub, api: HELPERS.labApi, reload: HELPERS.reload });
+      } catch (e) {
+        return [el('p', { class: 'empty', text: 'Lab state unavailable.' })];
+      }
+    },
+    count: (h) => { try { const n = window.NEON_LAB.attention(h); return n ? `${n} to look at` : ''; } catch (e) { return ''; } }
   }
 ];
 
 // Default layout: all cards in this order
 var DEFAULT_LAYOUT = CARDS.map((c) => ({ id: c.id, show: true }));
+
+// A saved layout that predates a card (it has no entry for it) gets that card added at the end, shown. Entries already saved keep their order and show flag.
+function mergeLayout(layout) {
+  var known = new Set(CARDS.map((c) => c.id));
+  var kept = (layout || []).filter((l) => l && known.has(l.id));
+  var have = new Set(kept.map((l) => l.id));
+  return kept.concat(CARDS.filter((c) => !have.has(c.id)).map((c) => ({ id: c.id, show: true })));
+}
 
 // Get the card definition by id
 function getCard(id) {
@@ -172,4 +198,4 @@ function validateLayout(layout) {
   return layout.every((l) => l && typeof l.id === 'string' && known.has(l.id) && typeof l.show === 'boolean');
 }
 
-window.NEON_CARDS = { CARDS, DEFAULT_LAYOUT, setHelpers, getCard, getVisibleCards, validateLayout };
+window.NEON_CARDS = { CARDS, DEFAULT_LAYOUT, setHelpers, getCard, getVisibleCards, validateLayout, mergeLayout };

@@ -1012,3 +1012,33 @@ body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
 .layout-row{display:flex;align-items:center;gap:8px;padding:4px 0}
 .layout-name{font-size:.85rem}
 .layout-btn{padding:2px 6px;font-size:.7rem}
+
+/* ---- Lab card (lab-card.js): one line collapsed, the whole state opened. On wide screens the opened panel floats above the card (the .labpanel rules);
+   on a phone it opens in place. ---- */
+.labdetails>summary.labsum{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;user-select:none}
+.labdetails>summary.labsum::-webkit-details-marker{display:none}
+.labsum .labline{flex:1 1 auto;min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:4px 18px;font-size:.88rem}
+.lseg{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px 6px;min-width:0}
+.lseg .dot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--dot-green)}
+.lseg.warn .dot{background:var(--dot-amber)}.lseg.na .dot{background:var(--muted);opacity:.5}
+.lseg .lk{color:var(--muted)}.lseg.warn .lv{font-weight:600}.lseg.na .lv{color:var(--muted)}
+.lseg .lq{font-size:.8rem;white-space:nowrap}.lseg .lq b{font-weight:600}
+.labopen{font-size:.8rem;padding:3px 12px;border:1px solid var(--line);border-radius:7px;color:var(--muted)}
+.labdetails[open] .labopen,.labsum:hover .labopen{color:var(--fg);border-color:var(--h-lab)}
+.labgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:6px 24px;align-content:start}
+.labgrid .lpsec{min-width:0}
+.labgrid .na{color:var(--muted)}
+.labgrid .dline{display:block;color:var(--muted)}
+.labgrid .qcli{display:flex;flex-direction:column;margin-top:8px}.labgrid .qcli small{color:var(--muted)}
+.addwatch{margin-top:8px}.addwatch>summary{cursor:pointer;color:var(--accent);font-size:.85rem;padding:4px 0}
+.watchform{display:grid;gap:6px;padding:6px 0}
+.watchform .wf-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.watchform input,.watchform select{flex:1 1 140px;min-width:0;box-sizing:border-box;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
+.watchform .wf-every{display:inline-flex;align-items:center;gap:6px;font-size:.85rem;color:var(--muted)}.watchform .wf-every input{flex:none;width:5em}
+.watchform .btn{justify-self:start}
+.labgrid .rowerr:empty,.watchform .rowerr:empty{display:none}
+@media (max-width:720px){
+  .labsum .labline{flex-direction:column;align-items:flex-start;gap:3px}
+  .labgrid{grid-template-columns:1fr}
+  .watchform input,.watchform select,.watchform .btn,.labgrid .btn.quiet{min-height:40px}
+}
