@@ -75,7 +75,7 @@
         el('div', { class: 'pair-code', text: split }),
         el('div', { class: 'sub', text: `Valid until ${when(last.expiresAt)}. It works once and is never shown again.` }),
         el('pre', { class: 'pair-cmd', text: cmd }),
-        el('div', { class: 'sub', text: 'Copy the node folder (app/devices/agents/node) to the device first (it needs Node 20 or newer), and run this in that folder. It pairs the device and keeps the node running (at logon on Windows, as a user service on Linux).' }),
+        el('div', { class: 'sub', text: r.platform === 'windows' ? 'Copy the agents folder (app/devices/agents, with node and tray inside) to the PC first (it needs Node 20 or newer), and run this in its node folder. It pairs the PC and installs Neon as one tray app that runs the node and starts it again at logon (add -NodeOnly for the node without the tray).' : 'Copy the node folder (app/devices/agents/node) to the device first (it needs Node 20 or newer), and run this in that folder. It pairs the device and keeps the node running as a user service.' }),
         el('div', { class: 'roles-actions' }, el('button', { class: 'btn', type: 'button', text: 'Done', onclick: () => { pairBox = null; render(); } })));
     }
 

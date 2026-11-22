@@ -1,0 +1,10 @@
+{
+  "name": "neon-tray",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Neon for Windows: tray quick chat, quick note and the full window, and it runs the Neon node (the PC link)",
+  "main": "main.js",
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "^33.0.0" }
+}

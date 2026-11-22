@@ -16,7 +16,8 @@ One program, three modes:
 2. Copy this folder to the device (Node 20 or newer must be installed there).
 3. In that folder, run the command Settings shows:
    - Windows: `powershell -ExecutionPolicy Bypass -File install-windows.ps1 -NeonUrl https://<Neon's address> -Code <code>`
-     (a scheduled task starts the node hidden at logon and restarts it if it stops)
+     (copy the whole `agents` folder, so `../tray` is beside it: Neon installs as ONE tray app, task `NeonTray` at logon, which runs
+     the node and starts it again whenever it stops; see `../tray/README.md`. Add `-NodeOnly` for the old hidden `NeonNode` task alone)
    - Linux: `sh install-linux.sh https://<Neon's address> <code>` (a systemd user service; turn on lingering to keep it running after logout)
 4. The device shows as online in Settings > Devices. To update the node later, copy the new folder and run the installer again without
    the address and code. To remove a device, use Remove in Settings: its token stops working at once.
