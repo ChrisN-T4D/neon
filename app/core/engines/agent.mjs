@@ -18,7 +18,7 @@ const HOME = homedir();
 const MODULES = process.env.NEON_ENGINE_MODULES || '/opt/engines/lib/node_modules';
 // The only programs this agent starts. Anything else is refused.
 export const PROGRAMS = {
-  claude: { bin: `${MODULES}/@anthropic-ai/claude-code/cli.js`, pre: [], check: '/usr/local/bin/claude' },
+  claude: { bin: `${MODULES}/@anthropic-ai/claude-code/cli.js`, pre: [], check: '/opt/engines/bin/claude' },
   codex: { bin: process.execPath, pre: [`${MODULES}/@openai/codex/bin/codex.js`], check: `${MODULES}/@openai/codex/bin/codex.js` },
   opencode: { bin: `${MODULES}/opencode-ai/bin/opencode.exe`, pre: [], check: `${MODULES}/opencode-ai/bin/opencode.exe` },
 };

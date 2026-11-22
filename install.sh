@@ -27,7 +27,12 @@ else
   fi
 fi
 
-for c in git openssl curl; do command -v "$c" >/dev/null 2>&1 && ok "$c" || warn "$c not found (useful for updates and troubleshooting; not required)"; done
+for c in openssl systemctl; do command -v "$c" >/dev/null 2>&1 && ok "$c" || fail "$c is required for setup"; done
+if [ -x /usr/bin/node ]; then ok "Node.js at /usr/bin/node"; else fail "Node.js is required at /usr/bin/node for the engine helper"; fi
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user show-environment >/dev/null 2>&1 && ok "user systemd is available" || fail "user systemd is unavailable; sign in with a user session and try again"
+fi
+for c in git curl; do command -v "$c" >/dev/null 2>&1 && ok "$c" || warn "$c not found (useful for updates and troubleshooting)"; done
 
 free_gb="$(df -Pk . | awk 'NR==2 { printf "%d", $4 / 1048576 }')"
 [ "${free_gb:-0}" -ge 20 ] && ok "${free_gb} GB free here" || warn "only ${free_gb} GB free here; the images need about 20 GB"

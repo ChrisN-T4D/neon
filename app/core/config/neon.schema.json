@@ -66,6 +66,14 @@
         "apiKey": {
           "type": "string",
           "description": "API key for the local model provider."
+        },
+        "runner": {
+          "type": "string",
+          "enum": [
+            "opencode",
+            "direct"
+          ],
+          "description": "Private chat runner."
         }
       }
     },
@@ -140,7 +148,10 @@
         "labels": {
           "type": "object",
           "description": "Slot id (e.g. local:<model>, node:<node>:<engine>:<model>) or bare model id -> label.",
-          "additionalProperties": { "type": "string", "maxLength": 80 }
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 80
+          }
         }
       }
     },

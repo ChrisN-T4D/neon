@@ -4,7 +4,7 @@ import { pausedText } from '../policy/policy.mjs';
 
 const bad = (m, status = 400) => { throw Object.assign(new Error(m), { status, tool: true }); };
 const str = (v, name, min, max) => { if (typeof v !== 'string' || v.trim().length < min || v.length > max) bad(`${name} must be text of ${min}-${max} characters`); return v.trim(); };
-const RUNNER_OF = { claude: 'claude-code', codex: 'codex', opencode: 'opencode' };
+const RUNNER_OF = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', directlocal: 'direct-local' };
 
 // ---- Answering an approval card from the phone. A card nobody answers in EXPIRY_MS is denied. `quick` cards are small, plainly worded
 // changes that one tap on the notification (Approve / Deny) may decide; everything else, including any type this list does not know,

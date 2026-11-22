@@ -183,7 +183,7 @@ test('the Codex launcher in runners.mjs maps just the upload files read-only', a
   const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data');
   mkdirSync(join(home, '.config/opencode'), { recursive: true }); writeFileSync(join(home, '.config/opencode/opencode.json'), '{"provider":{}}');
   const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } }, toolNames: [] });
-  assert.deepEqual(r.info.map((i) => [i.id, i.attach]), [['claude-code', 'native'], ['codex', 'path'], ['opencode', 'text']]);
+  assert.deepEqual(r.info.map((i) => [i.id, i.attach]), [['claude-code', 'native'], ['codex', 'path'], ['opencode', 'text'], ['direct-local', 'text']]);
   const runner = r.factories.codex(); let argv; const child = fakeChild(); child.stdout.end();
   runner.start({ prompt: 'p', attachments: [{ kind: 'pdf', path: '/up/main/x.pdf' }], spawnImpl: (b, a) => { argv = a; return child; } });
   const i = argv.indexOf('/up/main/x.pdf'); assert.equal(argv[i - 1], '--ro'); assert.ok(!argv.includes('/up/main'), 'the folder is not mounted, only the file');

@@ -35,7 +35,7 @@ const name = (id) => ({ [CLAUDE]: 'Claude', [CODEX]: 'Codex', [LOCAL]: 'the loca
 // Returns { runner, role, model, reason, auto, kind? } or { error, refused?, auto }.
 export function route(input, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
-  const { text = '', want = null, current = null, last = null, heldStudent = false, available = {}, usage = {}, queue = null, brokerUp = null, roles = null, reasons = {} } = input; // brokerUp: false = the local model broker did not answer at the last check; null = unknown (not a refusal)
+  const { text = '', want = null, current = null, last = null, heldStudent = false, available = {}, usage = {}, queue = null, brokerUp = null, roles = null, reasons = {}, privateRunner = LOCAL } = input; // brokerUp: false = the local model broker did not answer at the last check; null = unknown (not a refusal)
   const cfg = roles ?? defaultConfig();
   const ok = (id) => available[id] !== false;
   const said = (role, runner, model, why) => routeLine({ role, engine: ENGINE_OF[runner] ?? runner, model, reason: why });
@@ -45,10 +45,10 @@ export function route(input, opts = {}) {
   if (current) return pick(current, 'current run', '', `${name(current)} is still answering`);
 
   const rr = resolveRole({ surface: 'chat', text, config: cfg, student: heldStudent });
-  const localDown = ok(LOCAL) && brokerUp !== false ? null : ok(LOCAL) ? 'unreachable (the job broker is not answering)' : `not available${reasons[LOCAL] ? ` (${reasons[LOCAL]})` : ''}`;
+  const localDown = ok(privateRunner) && brokerUp !== false ? null : ok(privateRunner) ? 'unreachable (the job broker is not answering)' : `not available${reasons[privateRunner] ? ` (${reasons[privateRunner]})` : ''}`;
   if (rr.source === 'student') {
     if (localDown) return { error: `${heldStudent ? 'possibly-student files need' : 'student-data work needs'} the private engine, which is ${localDown}. Nothing was started, and no cloud engine was used.`, auto: true, refused: true, kind: 'student' };
-    return pick(LOCAL, rr.role, LOCAL_MODEL, rr.reason, { kind: 'student', klass: 'local' });
+    return pick(privateRunner, rr.role, LOCAL_MODEL, rr.reason, { kind: 'student', klass: 'local' });
   }
 
   const forcedCloud = cloudFlag(text); // The user's "cloud" flag: skip any role that runs on the local model
@@ -56,7 +56,7 @@ export function route(input, opts = {}) {
   const localBusy = !!queue && (queue.paused || (lane?.waiting ?? 0) > o.maxLocalWaiting);
   let busyNote, why = rr.reason, role = rr.role;
   if (rr.source !== 'default' || rr.engine !== 'auto') {
-    const rid = RUNNER_OF[rr.engine], local = rr.klass === 'local', label = ENGINE_LABEL[rr.engine];
+    const local = rr.klass === 'local', rid = local ? privateRunner : RUNNER_OF[rr.engine], label = ENGINE_LABEL[rr.engine];
     if (local && forcedCloud) { role = 'default chat'; why = `the ${rr.role} role was skipped (it runs on the local model)`; }
     else {
       // The role's engine must be usable. If it is not, say so and stop: no quiet use of another engine, and above all no quiet cloud run.
@@ -72,7 +72,7 @@ export function route(input, opts = {}) {
   const cloud = [CLAUDE, CODEX].filter(ok);
   const live = cloud.filter((id) => (spent(usage[id]) ?? 0) < o.hot);
   if (!live.length) {
-    if (ok(LOCAL) && brokerUp !== false) return pick(LOCAL, role, '', `${why}; both cloud plans are nearly spent (Claude ${show(usage[CLAUDE])}; Codex ${show(usage[CODEX])}), so the local model`, { kind: rr.source, klass: 'local' });
+    if (ok(privateRunner) && brokerUp !== false) return pick(privateRunner, role, '', `${why}; both cloud plans are nearly spent (Claude ${show(usage[CLAUDE])}; Codex ${show(usage[CODEX])}), so the local model`, { kind: rr.source, klass: 'local' });
     return cloud.length ? pick(cloud.sort((a, b) => (spent(usage[a]) ?? 50) - (spent(usage[b]) ?? 50))[0], role, '', `${why}; every engine is nearly spent; least spent cloud plan`, { kind: rr.source }) : { error: 'no assistant is available', auto: true };
   }
 

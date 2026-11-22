@@ -3,12 +3,14 @@ import { spawnSync } from 'node:child_process';
 import { ClaudeRunner } from './runners/claude.mjs';
 import { CodexRunner } from './runners/codex.mjs';
 import { OpenCodeRunner } from './runners/opencode.mjs';
+import { DirectLocalRunner, createThreadStore } from './runners/direct-local.mjs';
 
 const SANDBOX = new URL('./runners/sandbox.sh', import.meta.url).pathname;
 const SAFE_PATH = '/usr/local/bin:/usr/bin:/bin';
 const onPath = (name) => (process.env.PATH ?? '').split(':').some((d) => d && existsSync(`${d}/${name}`));
 
 export const RUNNER_INFO = {
+  'direct-local': { label: 'Local model', klass: 'local', attach: 'text', note: 'Direct local model connection through the Neon gateway.' },
   // attach = how an attached file reaches the engine (see chat/manager.mjs #attachmentBlock): native = image and PDF content blocks,
   // path = images shown, other files at a read-only path inside its sandbox, text = text and PDF text only (cannot see images)
   'claude-code': { label: 'Claude', klass: 'cloud', attach: 'native', note: 'Fast. Same tools and access as the others; shows its thinking summary; cannot touch private data. Sees images and PDFs.' },
@@ -72,6 +74,9 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
       env: { PATH: SAFE_PATH, HOME: workdir, OPENCODE_CONFIG: ocConfig, XDG_DATA_HOME: `${ocHome}/data`, XDG_CONFIG_HOME: `${ocHome}/config`, XDG_CACHE_HOME: `${ocHome}/cache`, LANG: 'C.UTF-8' },
     });
 
+    const directThreads = localModel ? createThreadStore(`${dataDir}/direct-local-threads${suffix}`) : null;
+    const direct = () => new DirectLocalRunner({ baseUrl: localModel.baseUrl, model: localModel.model, apiKey: localModel.apiKey, gatewayUrl: shellMcp.url, gatewayToken: tokens.directlocal, threads: directThreads });
+
     if (engines) { // the same configs, shipped with each run to the engines container; attachments only for that run
       const b64 = (t) => Buffer.from(t).toString('base64');
       const remote = (make, launchFor) => () => {
@@ -80,6 +85,7 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
       };
       const codexToml = readFileSync(`${codexHome}/config.toml`, 'utf8'), ocJson = readFileSync(ocConfig, 'utf8');
       return {
+        'direct-local': direct,
         'claude-code': claude,
         codex: remote((launch) => new CodexRunner({ launch }), (_bin, args, { files = [] }) => ({ bin: 'codex', args, env: { CODEX_HOME: codexHome, LANG: 'C.UTF-8' },
           files: [{ path: `${codexHome}/config.toml`, b64: b64(codexToml), keep: true }, ...files.map((f) => ({ path: f }))] })),
@@ -88,6 +94,7 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
       };
     }
     return {
+      'direct-local': direct,
       'claude-code': claude,
       codex: () => new CodexRunner({ launch: codexLaunch }),
       opencode: () => new OpenCodeRunner({ launch: ocLaunch, model: ocDefault }),
@@ -105,13 +112,15 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
     opencode: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.opencode?.installed ? { ok: false, reason: 'opencode is not installed' } : !ocDefault ? { ok: false, reason: 'no model: turn on the local model add-on or give OpenCode a model in Engine roles' } : { ok: true },
   });
   const available = {
+    'direct-local': localModel?.baseUrl && localModel?.model ? { ok: true } : { ok: false, reason: 'configure the local model first' },
     'claude-code': !(onPath('claude') || which.claude) ? { ok: false, reason: 'claude is not installed' }
       : !(which.claude || existsSync(`${home}/.claude/.credentials.json`) || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN) ? { ok: false, reason: 'claude is not logged in (./neon login claude)' } : { ok: true },
     codex: !canNs ? { ok: false, reason: 'needs user namespaces for its sandbox' } : !existsSync(bins.codex) ? { ok: false, reason: 'codex is not installed' } : !existsSync(`${home}/.codex/auth.json`) ? { ok: false, reason: 'codex is not logged in (./neon login codex)' } : { ok: true },
     opencode: !canNs ? { ok: false, reason: 'needs user namespaces for its sandbox' } : !existsSync(bins.opencode) ? { ok: false, reason: 'opencode is not installed' } : !ocDefault ? { ok: false, reason: 'no model: turn on the local model add-on or give OpenCode a model in Engine roles' } : { ok: true },
   };
   if (engines) Object.assign(available, remoteAvail(engines.status));
-  const info = Object.entries(RUNNER_INFO).map(([id, i]) => ({ id, ...i, ...available[id] }));
+  const order = localModel?.runner === 'direct' ? ['direct-local', 'claude-code', 'codex', 'opencode'] : ['claude-code', 'codex', 'opencode', 'direct-local'];
+  const info = order.map((id) => ({ id, ...RUNNER_INFO[id], ...available[id] }));
   // Docker: the engines' sign-ins can change at any time (./neon login codex), so the shell re-reads the agent's status and updates these rows in place.
   const refresh = (st) => { const a = remoteAvail(st); for (const row of info) if (a[row.id]) { delete row.reason; Object.assign(row, a[row.id]); } };
   return { factories, forSession, info, refresh, claudeTools: ['mcp__shell'] };

@@ -111,9 +111,9 @@ const PORT = Number(process.env.NEON_PORT || 8791);
 // Tool-scoped tokens, one per engine: each reaches /mcp/shell (the gateway) and nothing else. Created once, kept in a 600 file.
 const ttFile = `${CFG}/tool-tokens.json`;
 const tt = existsSync(ttFile) ? JSON.parse(readFileSync(ttFile, 'utf8')) : {};
-for (const n of ['claude', 'codex', 'opencode']) tt[n] ??= randomBytes(24).toString('base64url');
+for (const n of ['claude', 'codex', 'opencode', 'directlocal']) tt[n] ??= randomBytes(24).toString('base64url');
 writeFileSync(ttFile, JSON.stringify(tt), { mode: 0o600 });
-tokens = { ...tokens, [tt.claude]: { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.codex]: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.opencode]: { user: 'opencode', kind: 'agent', class: lm ? 'local' : 'cloud', scope: 'mcp-shell' } };
+tokens = { ...tokens, [tt.claude]: { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.codex]: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.opencode]: { user: 'opencode', kind: 'agent', class: lm ? 'local' : 'cloud', scope: 'mcp-shell' }, [tt.directlocal]: { user: 'directlocal', kind: 'agent', class: 'local', scope: 'mcp-shell' } };
 
 // ---- the walls and who may lift them (Settings > Gateway rules, the Admin button, the admin code). All of it lives in the config folder, behind the secret wall.
 const gatewayRulesStore = createRulesStore({ file: `${CFG}/gateway-rules.json`, home: HOME, audit });
@@ -377,7 +377,7 @@ if (DOCKER && readSecret('/run/secrets/engines/token')) {
 const gatewayUrl = process.env.NEON_GATEWAY_URL || `http://127.0.0.1:${PORT}/mcp/shell`;
 const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`, cfgDir: CFG, shellMcp: { url: gatewayUrl, tokens: tt }, toolNames, localModel: lm, engines });
 if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 30000).unref();
-const engineControl = createEngineControl({ engines, home: HOME, localModel: lm, config, configFile: `${CFG_DIR}/local-model.json`, addons: config.addons, board: !!boardTok, maintenance: addon('maintenance') });
+const engineControl = createEngineControl({ engines, home: HOME, localModel: lm, config, configFile: `${CFG_DIR}/local-model.json`, seenFile: `${CFG_DIR}/engines-seen.json`, addons: config.addons, board: !!boardTok, maintenance: addon('maintenance') });
 const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
 const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
@@ -392,7 +392,7 @@ if (WB) { const u = new URL(WB.url); proxies.push(createProxy({ prefix: '/wb', h
 // One Writing document session: its own state, working folder, event log, model threads and tool tokens (see chat/document-sessions.mjs).
 const documentChat = WB ? ({ publish, history, session, user, path, dir, mintToken }) => {
   mkdirSync(`${dir}/cwd`, { recursive: true });
-  let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode' };
+  let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', 'direct-local': 'directlocal' };
   const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
   return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), workbench, binding: { path, user }, session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
 } : null;

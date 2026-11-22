@@ -4,7 +4,7 @@ Neon is a personal AI assistant that runs on your own machine. It puts one chat 
 
 ## What you need
 
-- A Linux machine with Docker and the Docker Compose plugin (`docker compose version` works).
+- A Linux machine with Docker, Docker Compose 2.20 or newer, OpenSSL, Node.js at `/usr/bin/node`, and a working systemd user session. Your user must be able to run Docker.
 - At least one engine: a Claude subscription or Anthropic API key, a ChatGPT plan with Codex, an API key for OpenCode, or a local model (the bundled Ollama container, or any OpenAI-compatible server you already run).
 - Host names that point at the machine: Neon, the sign-in page and the Job Board (plus the maintenance channel, the phone gateway and Money Matters if you use them), for example `neon.home.arpa`, `auth.home.arpa`, `board.home.arpa`, `maint.home.arpa`. Use DNS, your router, or `/etc/hosts` on each computer you browse from.
 - About 20 GB of free disk for the images and search models, more for local models.
@@ -12,14 +12,14 @@ Neon is a personal AI assistant that runs on your own machine. It puts one chat 
 ## Quick start
 
 1. `git clone` this repository (or copy the folder) to the machine and `cd` into it. `./install.sh` checks Docker and Compose and then runs setup for you.
-2. Run `./neon setup` and answer the questions: your name, a sign-in user name and password, the host names, certificates, two-factor sign-in, time zone, the folder Neon works in, and the add-ons and modules (see below). Setup generates every secret and writes `.env`, `config/`, `secrets/`, `authelia/config/` and `traefik/dynamic/`.
-3. Run `./neon up`. The first build takes a while.
-4. Sign in the engines you will use, once each:
+2. Answer the setup questions when `./install.sh` starts them: your name, a sign-in user name and password, the host names, certificates, two-factor sign-in, time zone, the folder Neon works in, and the add-ons and modules (see below). Setup generates every secret and writes `.env`, `config/`, `secrets/`, `authelia/config/` and `traefik/dynamic/`.
+3. Accept the installer’s offer to build and start Neon, or run `./neon up` later. The first build takes a while.
+4. Open Neon and use Settings → Engines to connect the engines you will use. The image includes Claude Code, Codex and OpenCode; each still needs its own account or provider sign-in. Alternatively, sign in from the host:
    - `./neon login claude`: Claude Code starts. Type `/login`, follow the link, then `/exit`.
    - `./neon login codex`: prints a device code to enter at the address it shows.
    - `./neon login opencode`: pick a provider and paste its API key.
    - The Job Board's agents have their own sign-ins: `./neon login board-claude`, `board-codex`, `board-opencode` (only the ones you want cards to use).
-5. Open `https://<Neon's address>` and sign in with the account from step 2.
+5. Open `https://<Neon's address>` and sign in with the account from step 2, if you have not already.
 
 With self-signed certificates (the default) the browser warns once per host name. Accept it for each name.
 
@@ -98,14 +98,14 @@ The engines are separate: Claude, Codex and OpenCode (and the Job Board's own ag
 
 Open Settings → Engines to see live state for Claude, Codex and OpenCode: not installed, installing, signed out, or ready. Codex uses device authentication and shows its link and code in the panel. Claude uses the installed `claude setup-token` flow (Claude 2.1.330 and later) and shows only its browser link and paste-back code; the token is never echoed. OpenCode asks for a provider and API key; the key is sent once to the engine container and is never returned or logged. Board and Maintenance show their own-container sign-in commands only when those services are installed: `./neon login board-claude`, `board-codex`, `board-opencode`, or `./neon login maint-claude`, `maint-codex`, `maint-opencode`. These commands keep each add-on's credentials in its own volume.
 
-When the Local model add-on is enabled, Settings → Engines has a separate local-model row for its base URL, model name and optional API key. Save updates `neon.json`; the current runner loads provider config at startup, so the panel says a restart is required for new chat turns. Test sends one short prompt; a successful test is shown as `ready (local model)` even though OpenCode has no provider login. A failed test returns only a generic error. If the config file is not writable, the panel says that `./neon setup` and a restart are required.
+When the Local model add-on is enabled, Settings → Engines has a separate local-model row for its base URL, model name and optional API key. Choose **Direct local** under Private chat runner to connect to the configured OpenAI-compatible server without OpenCode. Choose **OpenCode** to keep using the existing path. Save and restart Neon for the choice to apply. Direct local sends tool requests through the Neon gateway and stores its conversation threads in Neon's private data directory. Save updates `neon.json`; the current runner loads provider config at startup, so the panel says a restart is required for new chat turns. Test sends one short prompt; a successful test is shown as `ready (local model)` even though OpenCode has no provider login. A failed test returns only a generic error. If the config file is not writable, the panel says that `./neon setup` and a restart are required.
 
 Installing or restarting an engine asks for confirmation and uses the host-side `neon-compose-helper` user service. The service listens only on its private Unix socket and has a fixed action allow-list; Neon never receives the Docker socket. Run `./neon setup` once to install and enable it. If it is unavailable, Settings shows the fallback host command. The side-by-side stack is supported by `./neon login` as well: it reads `COMPOSE_FILE` (or an explicitly supplied compose-file environment) instead of assuming the default stack.
 
 ## Engines and models
 
 - Neon picks an engine for each message, or you pick one in the chat. Settings > Engine roles decides which engine and model does which kind of job, for chat and for Job Board cards.
-- OpenCode uses the local model when that add-on is on. To run it on a cloud model instead, give it a model such as `anthropic/claude-sonnet-5-5` in Engine roles. It then counts as a cloud engine.
+- OpenCode uses the local model when that add-on is on and OpenCode is selected for Private chat. To run it on a cloud model instead, give it a model such as `anthropic/claude-sonnet-5-5` in Engine roles. It then counts as a cloud engine.
 - **Private data** (folders on the private-data list in Settings > Gateway rules; `~/workspace/private` is on it by default) is only ever given to the local model. Switch the chat to Private mode for that work.
 
 ## How it is put together
