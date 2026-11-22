@@ -39,7 +39,7 @@ const flushThought = (state, emit, out) => {
 export function translate(msg, emit, state = { tools: new Map(), streamed: new Set() }) {
   const out = [];
   if (msg.type === 'system' && msg.subtype === 'init') {
-    out.push(emit('run.started', { runner: 'claude-code', ...(msg.model ? { model: msg.model } : {}), ...(msg.session_id ? { thread: msg.session_id } : {}) }));
+    out.push(emit('run.started', { runner: 'claude-code', ...(msg.model ? { model: msg.model } : {}), ...(msg.session_id ? { thread: msg.session_id } : {}), ...(Array.isArray(msg.slash_commands) ? { commands: msg.slash_commands } : {}) })); // commands: what this CLI accepts headless (chat/commands.mjs keeps the usable ones)
   } else if (msg.type === 'stream_event') {
     const e = msg.event;
     if (e?.type === 'content_block_start' && e.content_block?.type === 'thinking') {

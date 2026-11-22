@@ -6,6 +6,7 @@ import { makeBrief, fallbackBrief } from './brief.mjs';
 import { route } from '../engines/router.mjs';
 import { ENGINE_OF, routeLine } from '../engines/engine-roles.mjs';
 import { clientContextBlock } from './client-context.mjs';
+import { CommandCache, matchCommand } from './commands.mjs';
 import { documentPath, documentPrompt } from './document-bridge.mjs';
 import { publicView, extractText, IMAGE_NOTE } from './attachments.mjs';
 import { PROMPT_BUDGETS, boundedSection, boundCatchUp, promptMeasurements } from './prompt-budget.mjs';
@@ -29,7 +30,7 @@ export class ChatManager {
     this.defaultRunner = defaultRunner ?? Object.keys(runnerFactories)[0];
     this.routing = routing;
     this.labels = Object.fromEntries(runnerInfo.map((r) => [r.id, r.label]));
-    this.file = join(dir, 'chat-state.json'); this.diagnosticDir = join(dir, 'diagnostics'); this.run = null; this.runner = null;
+    this.file = join(dir, 'chat-state.json'); this.diagnosticDir = join(dir, 'diagnostics'); this.run = null; this.runner = null; this.commands = new CommandCache({ file: join(dir, 'engine-commands.json'), now: () => this.now() });
     const st = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : {};
     this.seg = st.seg ?? null; this.lastClosed = st.lastClosed ?? null; this.lastSpokeAt = st.lastSpokeAt ?? null;
     this.lastRun = st.lastRun ?? null; this.runMeta = null; // who answered: { role, engine, model, runner, klass }, for the chat header
@@ -70,6 +71,7 @@ export class ChatManager {
   #ev(type, data, actor, extra = {}) {
     return { v: 1, id: `${type.replace(/\./g, '-')}-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, at: new Date(this.now()).toISOString(), workspace: 'chat', segment: this.seg?.id, type, actor, dataClass: this.binding ? 'private' : 'normal', data, ...extra };
   }
+  listCommands() { return this.commands.list(); } // the composer's / list
   get status() { return { session: this.session, document: !!this.binding, running: !!this.run, segment: this.seg?.id ?? null, runner: this.runner?.id ?? null, turns: this.seg?.turns ?? 0, contextTokens: this.seg?.contextTokens ?? null, waiting: this.seg?.waiting ?? null, defaultRunner: this.defaultRunner, runners: this.runnerInfo, current: this.run ? this.runMeta : null, lastRun: this.lastRun }; }
 
   async #closeSegment(reason) {
@@ -188,7 +190,8 @@ export class ChatManager {
     // End an approval hold before routing the new turn.
     if (this.run && this.hold) { this.#endHold(); const run = this.run; await Promise.race([this.#idle(), new Promise((r) => setTimeout(r, 5000).unref?.())]); if (this.run === run) { this.run = null; this.runner = null; this.documentScope = null; } }
     const held = atts.filter((a) => a.student !== false);
-    const requested = want ?? this.defaultRunner;
+    let requested = want ?? this.defaultRunner;
+    if (requested === 'auto' && !atts.length && !doc) { const owners = Object.keys(this.runnerFactories).filter((id) => matchCommand(text, this.commands.get(id))); if (owners.length === 1) requested = owners[0]; } // a CLI slash command goes to the one engine that has it; the data-class checks below still apply
     let studentTurn = false;
     let rid = requested, meta = { role: 'explicit pick', model: '', klass: null }; // meta: which role (and model) this turn runs as; an explicit pick uses the engine's own default model
     if (requested === 'auto') {
@@ -251,7 +254,8 @@ export class ChatManager {
     const thread = this.seg.threads?.[rid], cu = this.#catchUp(rid, userEv?.seq ?? Infinity, klass === 'local'), catchUp = cu.text;
     const hint = voice ? '[Spoken to you through the phone assistant: reply in one or two short plain sentences that sound natural read aloud; no markdown, lists or links. If you did something, say what in a few words. If it needs their approval, say an approval card is waiting on their screen.]\n' : '';
     const said = att ? `${text}${text ? '\n\n' : ''}${att.block}` : text;
-    const prompt = clientContextBlock(clientContext) + (doc ? documentPrompt(doc) : '') + hint + (thread
+    const cmd = !atts.length && !doc && !voice ? matchCommand(text, this.commands.get(rid)) : null; // a CLI slash command goes bare, or the CLI would not see it (chat/commands.mjs)
+    const prompt = cmd ? text : clientContextBlock(clientContext) + (doc ? documentPrompt(doc) : '') + hint + (thread
       ? `[${this.timeLine(prevSpokeAt)}]\n\n${catchUp ? `[Messages you did not see, from this conversation]\n${catchUp}\n\n[The user now says]\n` : ''}${said}`
       : catchUp ? `[Earlier in this conversation, before you were asked]\n${catchUp}\n\n[The user now says]\n${said}` : said);
     this.documentScope = doc ? { path:doc.path,private:doc.private,klass } : null;
@@ -300,6 +304,7 @@ export class ChatManager {
           const saved = saveDiagnostic(this.diagnosticDir, diagnostic);
           ev = { ...ev, data: { ...ev.data, diagnostic: { ...diagnostic, saved } } };
         }
+        if (ev.type === 'run.started' && Array.isArray(ev.data?.commands)) { this.commands.update(rid, ev.data.commands); const { commands: _c, ...rest } = ev.data; ev = { ...ev, data: rest }; } // the list is kept in engine-commands.json, not in every turn of the log
         if (ev.type === 'run.started' && ev.data.thread) (seg.threads ??= {})[rid] = ev.data.thread;
         if (ev.type === 'run.started' && runMeta) { // the started event says which role answered, on which engine and model (the model the CLI reports wins over the one asked for)
           const model = ev.data.model || runMeta.model || '';

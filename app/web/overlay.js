@@ -53,6 +53,7 @@
   const chips = el('div', { class: 'neon-chips', hidden: '', 'aria-label': 'Attached files' });
   const form = el('form', { class: 'neon-form' }, chips, ta, el('div', { class: 'neon-btns' }, attach, picker, pick, mic, el('span', { class: 'neon-sp' }), stop, send));
   const panel = el('section', { class: 'neon-panel', role: 'dialog', 'aria-label': 'Neon chat', hidden: '' }, grab, mainView.log, status, form);
+  window.neonSlashMenu?.attach(ta, { api: (...a) => api(...a), el }); // the "/" list (web/slash-menu.js); api is defined further down
   document.body.append(bubble, panel);
   // Which conversation is on screen, and the one control that changes it while a document is open (the main chat is never mixed into the document's).
   const scopeText = el('span', { class: 'neon-scope-t' }), scopeBtn = el('button', { class: 'btn neon-scope-b', type: 'button' });

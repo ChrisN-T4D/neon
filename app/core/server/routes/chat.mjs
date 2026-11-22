@@ -21,6 +21,8 @@ export async function chatRoutes({ chat, asks, attachments, elevation, adminCode
         // ?document=<path> on state, upload, recover and cancel (and `document` in the send body) selects that document's own session; without it they are the main chat's.
         const docPath = url.searchParams.get('document');
         if (parts[1] === 'state' && req.method === 'GET') { try { return json(res, 200, managerFor(who, docPath).status); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        // The composer's / list: Neon's own commands, and the ones each engine CLI reported it accepts headless (names only; chat/commands.mjs).
+        if (parts[1] === 'commands' && req.method === 'GET') return json(res, 200, chatMgr.listCommands?.() ?? { neon: [], engines: {} });
         if (parts[1] === 'send' && req.method === 'POST') {
           const { text, runner, attachments: attIds, clientContext, document } = await body(req);
           // `/authorize ...` is the user giving the admin code. It is handled HERE and goes no further: never to an engine, a transcript, the archive or a log. A Writing document

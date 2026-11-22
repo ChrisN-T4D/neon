@@ -64,6 +64,12 @@ td.c{text-align:center}tr:last-child td{border-bottom:0}
 .neon-status{min-height:1.2em;padding:0 12px;font-size:.76rem;color:var(--muted)}
 .neon-form{display:grid;gap:6px;padding:8px 10px;border-top:1px solid var(--line)}
 .neon-ta{width:100%;resize:none;font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--fg)}
+.neon-slash{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:9px;background:var(--panel);padding:4px 0}
+.neon-slash-h{font-size:11px;text-transform:uppercase;letter-spacing:.04em;opacity:.65;padding:6px 10px 2px}
+.neon-slash-i{display:block;width:100%;text-align:left;background:none;border:0;color:var(--fg);font:inherit;padding:6px 10px;cursor:pointer}
+.neon-slash-i.on,.neon-slash-i:hover{background:color-mix(in srgb,var(--agent) 14%,transparent)}
+.neon-slash-a{opacity:.7}
+.neon-slash-d{display:block;font-size:12px;opacity:.7;margin-top:1px}
 .neon-btns{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 @media (prefers-reduced-motion:no-preference){.neon-panel,.neon-bubble{transition:box-shadow .15s}}
