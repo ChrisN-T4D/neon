@@ -196,6 +196,19 @@ describe('node slots', () => {
     assert.deepEqual([slots.list()[0].state, slots.list()[0].phase], ['unknown', 'report stale']);
   });
 
+  test('an empty engine report keeps known identities unavailable, never idle or busy', () => {
+    const nodes = makeNodes(), slots = createSlots({ nodes, now });
+    nodes.addReport(report({ available: false }));
+    const [s] = slots.list();
+    assert.deepEqual([s.state, s.phase, s.running, s.waiting], ['unknown', 'engine unavailable', 0, 0]);
+  });
+
+  test('an initial empty engine report creates no phantom slot', () => {
+    const nodes = makeNodes(), slots = createSlots({ nodes, now });
+    nodes.addReport(report({ models: [], available: false }));
+    assert.deepEqual(slots.list(), []);
+  });
+
   test('a hub that throws gives an empty list, not an exception', () => {
     const nodes = makeNodes(), slots = createSlots({ nodes, now });
     nodes.addReport(report());

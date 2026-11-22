@@ -80,11 +80,12 @@ export function createSlots({ broker = null, nodes = null, labels = () => ({}), 
   function nodeSlots() {
     const out = [], t = now();
     for (const r of nodes?.reports?.() ?? []) {
-      const stale = t - r.at > staleMs, known = r.online && !stale;
+      const stale = t - r.at > staleMs;
       for (const m of r.models) {
+        const unavailable = r.available === false || r.unavailableEngines?.includes?.(m.engine), known = r.online && !stale && !unavailable;
         const id = `node:${r.id}:${m.engine}:${m.id}`, running = known ? m.running : 0;
         out.push({ id, label: labelOf(id, m.id, `${m.id} @ ${r.id}`), host: r.hostname ?? r.id, node: r.id, kind: 'node', model: m.id, capacity: m.concurrency, running, waiting: 0,
-          phase: !r.online ? 'node offline' : stale ? 'report stale' : running ? 'running' : 'idle', state: !known ? 'unknown' : running ? 'running' : 'idle',
+          phase: !r.online ? 'node offline' : stale ? 'report stale' : unavailable ? 'engine unavailable' : running ? 'running' : 'idle', state: !known ? 'unknown' : running ? 'running' : 'idle',
           ...(m.vram ? { vram: m.vram } : {}), source: 'node-report', checkedAt: iso(r.at) });
       }
     }

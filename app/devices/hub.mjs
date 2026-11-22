@@ -69,7 +69,16 @@ export class NodeHub {
   subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   #emit(kind, id) { for (const fn of this.listeners) { try { fn(kind, id); } catch {} } }
   // What a node says it serves: [{ id, engine, endpoint, concurrency, running, loaded, vram? }] from the node's own offered engines. Checked and capped here, never trusted as-is.
-  setModels(id, models) { this.models.set(id, { at: this.now(), models: cleanModels(models) }); this.#emit('models', id); }
+  setModels(id, models) {
+    const cleaned = cleanModels(models), previous = this.models.get(id);
+    const reportedEngines = new Set(cleaned.map((m) => m.engine));
+    const unavailableEngines = new Set(cleaned.length ? (previous?.models ?? []).filter((m) => !reportedEngines.has(m.engine)).map((m) => m.engine) : (previous?.models ?? []).map((m) => m.engine));
+    const retained = (previous?.models ?? []).filter((m) => unavailableEngines.has(m.engine));
+    // Keep identities already discovered when a later probe finds no engine.
+    // Slots can then mark them unavailable instead of making them look gone or idle.
+    this.models.set(id, { at: this.now(), models: cleaned.length ? [...cleaned, ...retained] : (previous?.models ?? []), available: cleaned.length > 0, unavailableEngines: [...unavailableEngines] });
+    this.#emit('models', id);
+  }
   // One entry per paired device that has reported. The last report stays when the node goes offline (the slot list shows it as unknown). A removed device is not listed.
   reports() { return this.registry.list().filter((n) => this.models.has(n.id)).map((n) => ({ id: n.id, hostname: n.hostname ?? null, online: this.online(n.id), ...this.models.get(n.id) })); }
   // A removed device loses its live connection at once (its token no longer authenticates, so it cannot dial back).
