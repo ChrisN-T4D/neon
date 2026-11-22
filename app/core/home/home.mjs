@@ -15,7 +15,7 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
     if (!fn) return fallback;
     try { return await withTimeout(Promise.resolve(fn({ now })), timeoutMs, name); } catch (e) { problems.push({ source: name, error: String(e.message || e) }); return fallback; }
   };
-  const [wb, board, memory, upcoming, devices, access, chat, asks, others, watches, gpu, claude, codex, doneRaw] = await Promise.all([
+  const [wb, board, memory, upcoming, devices, access, chat, asks, others, watches, gpu, claude, codex, doneRaw, quotas] = await Promise.all([
     run('workbench', sources.workbench, { whereWasI: [], questions: [], running: [], lastSpokeAt: null }),
     run('board', sources.board, { needs: [], working: [], inProgress: [] }),
     run('memory', sources.memory, { count: 0, titles: [] }),
@@ -30,7 +30,11 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
     run('claude', sources.claude, null),
     run('codex', sources.codex, null),
     run('done', sources.done, null),
+    run('quotas', sources.quotas, null),
   ]);
+  // installed CLIs and their quota windows (core/quotas/quotas.mjs); null = the source is not wired
+  for (const p of quotas?.problems ?? []) problems.push({ source: 'quotas', error: p });
+  const slots = await run('slots', sources.slots, []); // model slots (core/engines/slots.mjs): one per discovered model, counts and phases only; [] on a clean install
   const addons = await run('addons', sources.addons, []); // [{ id, label, on, note }] from config.mjs, for the Lab bar
   for (const p of doneRaw?.problems ?? []) problems.push({ source: 'done', error: p });
   for (const p of upcoming.problems ?? []) problems.push({ source: 'upcoming', error: p });
@@ -62,7 +66,9 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
     gpu: gpu ? { queue: gpu.queue, vram: gpu.vram } : null, // job broker lanes + 3060 VRAM; counts and phases only
     claude: claude ? { plan: claude.plan, session: claude.session, weekly: claude.weekly, sonnet: claude.sonnet, stale: claude.stale, ageSeconds: claude.ageSeconds } : null, // plan usage percentages only, read-only (see claude-usage.mjs)
     codex: codex ? { plan: codex.plan, session: codex.session, weekly: codex.weekly, stale: codex.stale, ageSeconds: codex.ageSeconds } : null, // Codex plan usage percentages only, read-only (see codex-usage.mjs)
+    quotas: quotas ? { clis: quotas.clis } : null, // detected CLIs, each with its quota windows (5 h / week / month / custom), reset times and trend; percentages only
     done: doneRaw ? summarizeDone({ items: doneRaw.items, boardDone: board.done ?? [], now }) : null, // what got finished, from dated records only (see done.mjs); counts and board card titles, nothing from student work
+    slots: Array.isArray(slots) ? slots : [], // model slots, see core/engines/slots.mjs
     devices, access, addons, problems,
   };
 }

@@ -18,6 +18,7 @@ import { sandboxIso } from './ops/sandbox-iso.mjs';
 import { sandboxContainer, SANDBOX_DIR } from './ops/sandbox-container.mjs';
 import { desktop, guardStart, guardStop, guard, hasDesktop } from './ops/desktop.mjs';
 import { startPresence, getPresence } from './ops/presence.mjs';
+import { modelReport } from './ops/engines.mjs';
 import { loadSettings, permissionFor, remoteSave, PERMISSIONS } from './lib/settings.mjs';
 
 const CFG_FILE = process.env.NEON_NODE_CONFIG || join(HOME, '.neon-node', 'config.json');
@@ -50,17 +51,30 @@ const OPS = {
     settings_set: (a) => remoteSave(a.settings) },
 };
 
-async function info() {
+// Which coding CLIs this device has: `<name> --version` for each plain program name Neon lists in the call. Answers { name: first line | null }.
+// A sandbox container reports none. Names are checked, so nothing here is a shell string. Only asked for when Neon sends `clis` (other `info` calls stay quick).
+const CLI_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
+async function cliVersions(names) {
+  const out = {};
+  if (CFG.mode === 'sandbox') return out;
+  for (const n of names.filter((x) => typeof x === 'string' && CLI_NAME.test(x)).slice(0, 12)) {
+    const r = await (WIN ? exec('cmd.exe', ['/d', '/s', '/c', `${n} --version`], { timeout: 10 }) : exec(n, ['--version'], { timeout: 8 })); // .cmd shims on Windows need cmd.exe
+    out[n] = r.code === 0 ? (`${r.stdout}\n${r.stderr}`.split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 80) ?? null) : null;
+  }
+  return out;
+}
+
+async function info(a = {}) {
   const tool = async (c, args = ['--version']) => (await exec(c, args, { timeout: 8 })).stdout.split('\n')[0].trim() || null;
   const wsl = WIN && CFG.mode === 'paired' ? (await exec('wsl.exe', ['-e', 'sh', '-c', 'echo ok'], { timeout: 15 })).stdout.trim() === 'ok' : false;
   let freeDisk = null; if (!WIN) try { freeDisk = (await exec('df', ['-h', CFG.mode === 'sandbox' ? SANDBOX_DIR : HOME], { timeout: 8 })).stdout.trim().split('\n').at(-1).split(/\s+/)[3]; } catch {}
   return { hostname: hostname(), os: `${platform()} ${release()}`, arch: arch(), node: process.version, uptimeHours: Math.round(uptime() / 3600), version: VERSION, mode: CFG.mode,
     shell: WIN ? 'powershell' : 'posix', desktop: CFG.mode === 'paired' && hasDesktop(), sandbox: CFG.mode === 'sandbox' ? 'container' : CFG.mode === 'device' ? 'none' : WIN ? (wsl ? 'wsl' : 'none') : 'namespaces',
-    toolchain: { python: await tool(WIN ? 'python' : 'python3'), git: await tool('git'), node: process.version, ...(WIN ? {} : { gcc: await tool('gcc') }) }, freeDisk };
+    toolchain: { python: await tool(WIN ? 'python' : 'python3'), git: await tool('git'), node: process.version, ...(WIN ? {} : { gcc: await tool('gcc') }) }, ...(Array.isArray(a.clis) ? { clis: await cliVersions(a.clis) } : {}), freeDisk };
 }
 
 export async function handle(op, a = {}) {
-  if (op === 'info') return info();
+  if (op === 'info') return info(a);
   const ops = OPS[CFG.mode] ?? refuse(`unknown node mode '${CFG.mode}'`);
   if (CFG.mode === 'paired') { // this PC's own settings: a switch that is off refuses the operation here, whatever Neon allowed
     const need = permissionFor(op), c = loadSettings();
@@ -125,6 +139,9 @@ export async function main() {
       if (!r.ok) { clearInterval(watchdog); throw new Error(`stream refused (${r.status})`); }
       log(`connected to ${CFG.url} as ${CFG.name ?? 'a'} ${CFG.mode} node`); delay = 1000; let buf = ''; const dec = new TextDecoder();
       const presenceTimer = setInterval(() => { const p = getPresence(); if (CFG.mode === 'paired' && !loadSettings().value.permissions.presence) return; if (p && Date.now() - p.at < 60000) post('/node/event', { type: 'presence', idleSeconds: p.idleSeconds, app: p.app }).catch(() => {}); }, 20000);
+      // The models this PC serves (only engines it offers in its settings), for Neon's model slots: now, then every 15 s while connected.
+      const reportModels = () => modelReport().then((models) => post('/node/event', { type: 'models', models })).catch(() => {});
+      let modelsTimer = null; if (CFG.mode === 'paired') { reportModels(); modelsTimer = setInterval(reportModels, 15000); }
       try {
         for await (const chunk of r.body) {
           lastData = Date.now(); buf += dec.decode(chunk, { stream: true }); let n;
@@ -137,7 +154,7 @@ export async function main() {
               .catch((e) => log('result failed', e.message)).finally(() => { running--; });
           }
         }
-      } finally { clearInterval(watchdog); clearInterval(presenceTimer); }
+      } finally { clearInterval(watchdog); clearInterval(presenceTimer); clearInterval(modelsTimer); }
       log('stream ended');
     } catch (e) { log('disconnected:', String(e.message || e).slice(0, 120)); }
     await new Promise((r) => setTimeout(r, delay)); delay = Math.min(delay * 2, 30000);

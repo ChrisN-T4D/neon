@@ -2,6 +2,22 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, chmodSync, statSync } from 'node:fs';
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
+const text = (v, n) => String(v ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, n);
+const count = (v, max) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? Math.max(0, Math.min(n, max)) : 0; };
+// A node's model report, cleaned: strings trimmed and capped, counts whole numbers in range, vram kept only when it is real numbers.
+export function cleanModels(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [], seen = new Set();
+  for (const m of list.slice(0, 80)) {
+    if (!m || typeof m !== 'object') continue;
+    const id = text(m.id, 120), engine = text(m.engine, 40), key = `${engine}\n${id}`;
+    if (!id || seen.has(key)) continue; seen.add(key);
+    const v = m.vram, used = Number(v?.usedMiB), total = Number(v?.totalMiB);
+    out.push({ id, engine, endpoint: text(m.endpoint, 80), concurrency: Math.max(1, count(m.concurrency, 64)), running: count(m.running, 1000), loaded: m.loaded === true,
+      ...(v && Number.isFinite(used) && Number.isFinite(total) && total > 0 && used >= 0 ? { vram: { name: text(v.name, 60), usedMiB: Math.round(used), totalMiB: Math.round(total) } } : {}) });
+  }
+  return out;
+}
 const eq = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
 // Paired devices. Each has its own long random token; only the hash is stored, so a copy of this file cannot impersonate a node.
@@ -35,7 +51,7 @@ export class NodeRegistry {
 // POST /node/result. The shell therefore holds no credentials for the device, and the device decides what it will do.
 export class NodeHub {
   constructor({ registry, now = () => Date.now(), heartbeatMs = 15000, defaultTimeoutMs = 60000 }) {
-    Object.assign(this, { registry, now, heartbeatMs, defaultTimeoutMs }); this.conns = new Map(); this.pending = new Map(); this.seq = 0; this.presence = new Map();
+    Object.assign(this, { registry, now, heartbeatMs, defaultTimeoutMs }); this.conns = new Map(); this.pending = new Map(); this.seq = 0; this.presence = new Map(); this.models = new Map(); this.listeners = new Set();
   }
   attach(id, res) {
     this.conns.get(id)?.close?.(); // a node has one connection; a new one replaces the old
@@ -44,12 +60,24 @@ export class NodeHub {
     conn.timer = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, this.heartbeatMs); conn.timer.unref?.();
     this.conns.set(id, conn); res.write(`event: ready\ndata: ${JSON.stringify({ id, at: new Date(this.now()).toISOString() })}\n\n`);
     this.registry.update(id, { lastSeen: new Date(this.now()).toISOString() });
-    res.on('close', () => { clearInterval(conn.timer); if (this.conns.get(id) === conn) { this.conns.delete(id); this.#failAll(id, 'node disconnected'); } });
+    this.#emit('connect', id);
+    res.on('close', () => { clearInterval(conn.timer); if (this.conns.get(id) === conn) { this.conns.delete(id); this.#failAll(id, 'node disconnected'); this.#emit('disconnect', id); } });
   }
   #failAll(id, why) { for (const [cid, p] of this.pending) if (p.nodeId === id) { clearTimeout(p.timer); this.pending.delete(cid); p.reject(Object.assign(new Error(why), { nodeOffline: true })); } }
   online(id) { return this.conns.has(id); }
+  // Change feed for the model slots: fn(kind, nodeId) runs after a node connects, disconnects, is removed, or reports its models. A listener that throws is ignored.
+  subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  #emit(kind, id) { for (const fn of this.listeners) { try { fn(kind, id); } catch {} } }
+  // What a node says it serves: [{ id, engine, endpoint, concurrency, running, loaded, vram? }] from the node's own offered engines. Checked and capped here, never trusted as-is.
+  setModels(id, models) { this.models.set(id, { at: this.now(), models: cleanModels(models) }); this.#emit('models', id); }
+  // One entry per paired device that has reported. The last report stays when the node goes offline (the slot list shows it as unknown). A removed device is not listed.
+  reports() { return this.registry.list().filter((n) => this.models.has(n.id)).map((n) => ({ id: n.id, hostname: n.hostname ?? null, online: this.online(n.id), ...this.models.get(n.id) })); }
   // A removed device loses its live connection at once (its token no longer authenticates, so it cannot dial back).
-  disconnect(id) { const c = this.conns.get(id); if (!c) return false; this.conns.delete(id); clearInterval(c.timer); c.close(); this.#failAll(id, 'node removed'); this.presence.delete(id); return true; }
+  disconnect(id) {
+    const c = this.conns.get(id); this.models.delete(id); this.presence.delete(id);
+    if (c) { this.conns.delete(id); clearInterval(c.timer); c.close(); this.#failAll(id, 'node removed'); }
+    this.#emit('disconnect', id); return !!c;
+  }
   call(id, op, args = {}, { timeoutMs = this.defaultTimeoutMs } = {}) {
     const conn = this.conns.get(id); if (!conn) return Promise.reject(Object.assign(new Error(`node '${id}' is offline`), { nodeOffline: true }));
     const cid = `c${++this.seq}-${randomBytes(4).toString('hex')}`;

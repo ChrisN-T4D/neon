@@ -122,6 +122,30 @@ function planMeters(c, brand) {
   const out = c ? [['5 h', c.session], ['week', c.weekly]].filter(([, x]) => x).map(([n, x]) => meter(`${brand} ${n}`, x.pct, `${x.pct}%`, [x.resetsAt ? `resets in ${resetIn(x.resetsAt)}` : '', stale].filter(Boolean).join(', '))) : [];
   return out.length ? out : [meter(`${brand} usage`, null, 'n/a', 'not available right now')];
 }
+// Quota windows (h.quotas, from core/quotas): one meter per window of every CLI found on the server or a paired PC. A CLI whose quota cannot be read gets
+// one empty "not reported" meter, never 0%. A window that has reset since its last reading shows an empty bar until a new reading arrives.
+function quotaSub(w) {
+  const t = w.trend ?? {}, parts = [];
+  if (w.status === 'reset') parts.push('reset, waiting for a new reading');
+  else if (w.resetsAt) parts.push(`resets in ${resetIn(w.resetsAt)}`);
+  if (w.status === 'stale') parts.push(w.checkedAt ? `as of ${Math.max(1, Math.round((Date.now() - Date.parse(w.checkedAt)) / 60000))} min ago` : 'old reading');
+  if (w.used != null && w.limit != null) parts.push(`${w.used} of ${w.limit}`);
+  if (t.direction === 'up' && t.perHour != null) parts.push(`+${t.perHour}%/h`);
+  if (t.projectedFullAt && (!w.resetsAt || Date.parse(t.projectedFullAt) < Date.parse(w.resetsAt))) parts.push(`full in ~${resetIn(t.projectedFullAt)} at this pace`);
+  return parts.join(', ');
+}
+function quotaMeters(q) {
+  return q.clis.flatMap((c) => (c.windows.length
+    ? c.windows.map((w) => meter(`${c.label} ${w.label}`, w.percent, typeof w.percent === 'number' ? `${w.percent}%` : 'n/a', quotaSub(w)))
+    : [meter(`${c.label} quota`, null, 'not reported', c.note || '')]));
+}
+function quotaDetails(q) {
+  if (!q?.clis.length) return null;
+  const where = (i) => `${i.where}${i.version ? ` ${i.version}` : ''}${i.reachable === false ? ' (not answering)' : ''}`;
+  return el('div', { class: 'lpsec' }, el('h3', { class: 'subh', text: 'Coding CLIs' }),
+    ...q.clis.map((c) => el('div', { class: 'item plain' }, el('i', { class: 'dot', 'aria-hidden': 'true' }), el('div', { class: 'l' }, el('b', { text: `${c.label}${c.plan ? ` · ${c.plan}` : ''}` }),
+      el('small', { text: [c.installs.map(where).join(', '), ...c.windows.filter((w) => w.lastReset).map((w) => `${w.label} last reset ${ago(Math.max(0, (Date.now() - Date.parse(w.lastReset)) / 1000))}`)].join(' · ') })))));
+}
 function render(h, me) {
   const main = document.getElementById('view-home'); main.replaceChildren(); main.className = 'view home'; document.documentElement.dataset.mood = main.dataset.mood = h.needsYou.length ? 'attention' : (h.running.length || (h.otherSessions?.items ?? []).some((x) => x.activity === 'working') ? 'busy' : 'calm'); // the page glow follows the situation
   const name = (me?.name || 'there').split(' ')[0];
@@ -229,10 +253,11 @@ function render(h, me) {
   const more = keepOpen(el('details', { class: 'labmore' }, el('summary', { text: 'Details' }), el('div', { class: 'labpanel' },
     (h.watches ?? []).length ? el('div', { class: 'lpsec' }, el('h3', { class: 'subh', text: `Watching ${h.watches.length} thing${h.watches.length === 1 ? '' : 's'}` }),
       ...h.watches.map((w) => item({ ok: 'green', failing: 'coral', warn: 'amber' }[w.status] || '', [el('b', { text: w.name }), el('small', { text: [w.status, w.detail, w.lastRun ? `checked ${ago(Math.max(0, (Date.parse(h.generatedAt) - Date.parse(w.lastRun)) / 1000))}` : 'not run yet'].filter(Boolean).join(', ') })]))) : null,
+    quotaDetails(h.quotas),
     el('div', { class: 'lpsec' }, el('h3', { class: 'subh', text: 'Add-ons' }),
       el('div', { class: 'chips' }, (h.addons ?? []).map((a) => el('span', { class: `chip ${a.on ? 'ok' : ''}`, title: a.note, text: `${a.label} ${a.on ? 'on' : 'off'}` }))),
       el('p', { class: 'sub', text: 'Change add-ons with ./neon setup on the server, then restart.' })))), 'lab-more');
-  const lab = sec('Lab', 'k-dev', '', el('div', { class: 'meters' }, ...planMeters(h.claude, 'Claude'), ...planMeters(h.codex, 'Codex')));
+  const lab = sec('Lab', 'k-dev', '', el('div', { class: 'meters' }, ...(h.quotas ? quotaMeters(h.quotas) : [...planMeters(h.claude, 'Claude'), ...planMeters(h.codex, 'Codex')]))); // h.quotas null = an older server: the fixed Claude + Codex meters
   lab.querySelector('.zh').append(el('div', { class: 'labtop' }, // status pills and the Details button sit in the title bar, so the meters get the whole body
     pill(false, `${(h.addons ?? []).filter((a) => a.on).length} add-ons on`),
     (h.watches ?? []).length ? pill(failing.length, `Watching ${h.watches.length}${failing.length ? `, ${failing.length} failing` : ', all fine'}`) : null, more));

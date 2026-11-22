@@ -132,6 +132,18 @@
         "description": "ssh target; never starts with '-', so it cannot pass an option to ssh."
       }
     },
+    "slots": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Model slots (Home page, gateway). Slots are discovered from the local model broker and from paired PCs; this only adds optional display labels.",
+      "properties": {
+        "labels": {
+          "type": "object",
+          "description": "Slot id (e.g. local:<model>, node:<node>:<engine>:<model>) or bare model id -> label.",
+          "additionalProperties": { "type": "string", "maxLength": 80 }
+        }
+      }
+    },
     "modules": {
       "type": "object",
       "additionalProperties": {

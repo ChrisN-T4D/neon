@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { kindFromSeconds } from '../quotas/windows.mjs';
 
 // Codex (ChatGPT plan) usage for Home, READ-ONLY, same rules as claude-usage.mjs: it reads the access token the Codex CLI keeps in
 // ~/.codex/auth.json and makes one GET to the usage endpoint. It NEVER refreshes the token and NEVER writes auth.json (a refresh can
@@ -30,6 +31,18 @@ export function parseUsage(body) {
   return out;
 }
 
+// Every window with a usable percent, kind taken from its length (kindFromSeconds); with no length the position decides (first = '5h', second = 'weekly').
+export function parseWindows(body) {
+  const rl = body && typeof body === 'object' && body.rate_limit && typeof body.rate_limit === 'object' ? body.rate_limit : {};
+  const out = [];
+  [rl.primary_window, rl.secondary_window].forEach((w, i) => {
+    if (!w || typeof w !== 'object' || pct(w.used_percent) === null) return;
+    const kind = kindFromSeconds(w.limit_window_seconds) ?? (i === 0 ? '5h' : 'weekly');
+    if (!out.some((x) => x.kind === kind)) out.push({ kind, percent: pct(w.used_percent), resetsAt: iso(w.reset_at) });
+  });
+  return out;
+}
+
 export function jwtClaims(jwt) { // payload only, never verified: used for the expiry hint and plan hint, nothing is trusted for security
   try { return JSON.parse(Buffer.from(String(jwt).split('.')[1], 'base64url').toString('utf8')); } catch { return null; }
 }
@@ -42,8 +55,8 @@ export function codexUsageSource({
   return async ({ now = new Date() } = {}) => {
     const t = now.getTime();
     const out = (problem, fresh = false) => (good
-      ? { plan: good.plan, session: good.session, weekly: good.weekly, stale: !fresh, ageSeconds: Math.max(0, Math.round((t - good.at) / 1000)), problems: problem ? [problem] : [] }
-      : { plan: null, session: null, weekly: null, stale: true, ageSeconds: null, problems: problem ? [problem] : [] });
+      ? { plan: good.plan, session: good.session, weekly: good.weekly, windows: good.windows, stale: !fresh, ageSeconds: Math.max(0, Math.round((t - good.at) / 1000)), problems: problem ? [problem] : [] }
+      : { plan: null, session: null, weekly: null, windows: [], stale: true, ageSeconds: null, problems: problem ? [problem] : [] });
     if (good && t - good.at < ttlMs) return out(null, true);
     if (t < backoffUntil) return out(`Codex usage: rate limited, next try in ${Math.ceil((backoffUntil - t) / 60_000)}m`);
 
@@ -68,9 +81,10 @@ export function codexUsageSource({
       if (!r.ok) return out(`Codex usage: endpoint answered ${r.status}`);
       const body = await r.json();
       const parsed = parseUsage(body);
-      if (!parsed.session && !parsed.weekly) return out('Codex usage: response had no usage windows');
+      const windows = parseWindows(body);
+      if (!windows.length) return out('Codex usage: response had no usage windows');
       const plan = cap(String(body?.plan_type || claims?.['https://api.openai.com/auth']?.chatgpt_plan_type || '').trim()) || null;
-      good = { at: t, plan, ...parsed };
+      good = { at: t, plan, ...parsed, windows };
       return out(null, true);
     } catch (e) { return out(`Codex usage: ${scrub(e?.message || e)}`); }
   };

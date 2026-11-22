@@ -34,4 +34,9 @@ system security, and acts only while the guard (border and stop key) is up.
 - `sandbox-iso.sh` (must stay identical to `app/core/engines/runners/sandbox-iso.sh`; a test checks it), `neon-guard.ps1`, the installers.
 
 Protocol: `POST /node/pair` (once, with the code), then `POST /node/hello`, `GET /node/stream` (server-sent events: `call {id, op, args}`),
-`POST /node/result {id, ok, data|error}`, `POST /node/event` (presence).
+`POST /node/result {id, ok, data|error}`, `POST /node/event` (presence, and `{type: 'models', models: [...]}`).
+
+Model slots: a paired node reports the models it serves every 15 s and at each connect: one entry per model on each local engine
+(Ollama, LM Studio, llama.cpp) that is running AND offered in the PC's settings and inside its open hours
+(`{id, engine, endpoint, concurrency, running, loaded, vram?}`; `vram` comes from `nvidia-smi` when there is one). Neon turns each
+into a slot (`app/core/engines/slots.mjs`); when the node disconnects its slots stay listed as `unknown`. An engine that is not offered is not reported.

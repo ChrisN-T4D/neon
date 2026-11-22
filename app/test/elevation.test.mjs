@@ -228,7 +228,7 @@ test('the page: elevation.js is served to the signed-in person and the index loa
 
 test('the shell wires it: serve.mjs builds the store in the config folder (never under data/), hands the policy its check, and passes it to the gateway and the server', () => {
   const src = readFileSync(new URL('../bin/serve.mjs', import.meta.url), 'utf8');
-  assert.match(src, /createElevation\(\{ file: `\$\{CFG\}\/elevation\.json`/); assert.match(src, /setElevationCheck\(\(scope\) => elevation\.active\(scope\)\)/); assert.match(src, /nextcloud, browser, elevation, adminCode(, [\w, ]+)? \}\)/); assert.match(src, /createSessionServer\(\{[^\n]*elevation, adminCode,\s*gatewayRules/);
+  assert.match(src, /createElevation\(\{ file: `\$\{CFG\}\/elevation\.json`/); assert.match(src, /setElevationCheck\(\(scope\) => elevation\.active\(scope\)\)/); assert.match(src, /nextcloud, browser, elevation, adminCode(, [\w, ]+)?(, slots: \(\) => slots\.list\(\))? \}\)/); assert.match(src, /createSessionServer\(\{[^\n]*elevation, adminCode,\s*gatewayRules/);
 });
 
 // 2026-11-17: a Codex chat told the user "the workspace is read-only" and never raised the card, because the soul said nothing about elevation. The built-in soul must keep

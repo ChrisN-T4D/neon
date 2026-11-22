@@ -51,6 +51,7 @@ const DEFAULTS = {
   homeAssistant: { url: '', todoLists: [], calendars: [] },
   nextcloud: { url: '', user: '' },
   remotes: {},
+  slots: { labels: {} },
   modules: {},
 };
 
@@ -69,7 +70,7 @@ export function loadConfig(file = `${CFG_DIR}/neon.json`) {
     saved = { ...saved, modules: { ...(saved.modules ?? {}), ...extra } };
   }
   const merged = { ...DEFAULTS, ...saved };
-  for (const k of ['owner', 'addons', 'localModel', 'websearch', 'homeAssistant', 'nextcloud', 'remotes', 'modules']) merged[k] = { ...DEFAULTS[k], ...(saved[k] ?? {}) };
+  for (const k of ['owner', 'addons', 'localModel', 'websearch', 'homeAssistant', 'nextcloud', 'remotes', 'slots', 'modules']) merged[k] = { ...DEFAULTS[k], ...(saved[k] ?? {}) };
   if (process.env.NEON_OWNER) merged.owner.name = process.env.NEON_OWNER;
   if (process.env.NEON_OWNER_USER) merged.owner.user = process.env.NEON_OWNER_USER;
   if (process.env.NEON_TZ) merged.timezone = process.env.NEON_TZ;

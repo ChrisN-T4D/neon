@@ -16,6 +16,7 @@ import { buildChatRunners } from '../core/engines/runners.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
+import { createSlots } from '../core/engines/slots.mjs';
 import { createRolesStore } from '../core/engines/engine-roles.mjs';
 import { createPersonaStore } from '../core/chat/persona-store.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
@@ -28,6 +29,10 @@ import { buildHome } from '../core/home/home.mjs';
 import { doneSource } from '../core/home/done.mjs';
 import { claudeUsageSource } from '../core/home/claude-usage.mjs';
 import { codexUsageSource } from '../core/home/codex-usage.mjs';
+import { createQuotas } from '../core/quotas/quotas.mjs';
+import { createHistory } from '../core/quotas/history.mjs';
+import { CLI_DEFS, createDetector, serverPlace, statusPlace, nodePlace } from '../core/quotas/detect.mjs';
+import { claudeReader, codexReader } from '../core/quotas/readers.mjs';
 import { createDismissals } from '../core/home/dismissed.mjs';
 import { upcomingSource, chatSource, boardSource } from '../core/home/sources.mjs';
 import { HomeAssistant, loadHaConfig } from '../core/home/ha.mjs';
@@ -162,6 +167,10 @@ const lmRoot = lm ? lm.baseUrl.replace(/\/$/, '').replace(/\/v1$/, '') : null; /
 const probeLocal = async () => { if (!lm) return false; try { return (await fetch(`${lm.baseUrl.replace(/\/$/, '')}/models`, { headers: lmAuth, signal: AbortSignal.timeout(4000) })).ok; } catch { return false; } };
 let localSeen = { at: 0, up: null };
 const brokerUp = async () => { if (!lm) return false; if (Date.now() - localSeen.at > 10000) localSeen = { at: Date.now(), up: await probeLocal() }; return localSeen.up; };
+// Model slots: what models exist and how busy each is. Discovered (the broker's queue and model list, models paired PCs report), re-checked every 20 s and
+// whenever a node connects, disconnects or reports; nothing is configured by name (config slots.labels only adds labels).
+const slots = createSlots({ broker: lm ? { baseUrl: lm.baseUrl, apiKey: lm.apiKey } : null, nodes: hub, labels: () => config.slots?.labels, log: (m) => console.log(m) });
+slots.start();
 const vision = lm?.visionModel ? async (b64, question) => {
   const r = await fetch(`${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, { method: 'POST', signal: AbortSignal.timeout(180000), headers: { 'content-type': 'application/json', ...lmAuth },
     body: JSON.stringify({ model: lm.visionModel, temperature: 0, max_tokens: 900, messages: [{ role: 'user', content: [{ type: 'text', text: question || 'Describe this screenshot: which apps and windows are visible, the main text, and the state of the UI (dialogs, buttons, errors). Be specific and brief.' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${b64}` } }] }] }) });
@@ -286,7 +295,7 @@ const autoReview = addon('autoReview') && lm ? createAutoReview({ file: `${DATA}
 if (autoReview) asks.watch({ answered: (h) => { try { autoReview.decided(h.askId, asks.answerOf(h.askId)); } catch { /* never breaks an answer */ } } });
 const nextcloud = addon('nextcloud') && config.nextcloud.url ? createNextcloud({ creds: () => ({ base: config.nextcloud.url.replace(/\/$/, ''), user: config.nextcloud.user, pass: tokenStore.get('nextcloud') ?? '' }) }) : null;
 // Shell gate for Board cards: each card's engine and model come from the role table, and the decision ("role → engine/model (reason)") is a card event.
-const cardGate = upstreams.board?.tools.length ? createCardGate({ board: (name, args) => boardMcp(name, args, 30000), probeBroker: brokerUp, roles: () => rolesStore.config(), engines: () => rr.info,
+const cardGate = upstreams.board?.tools.length ? createCardGate({ board: (name, args) => boardMcp(name, args, 30000), probeBroker: brokerUp, slots: () => slots.list(), roles: () => rolesStore.config(), engines: () => rr.info,
   log: createRoutingLog(`${DATA}/card-routing.jsonl`), audit }) : null;
 // ---- the Money Matters module: its MCP server (OAuth 2.1, ~200 tools) offered through three gateway tools, mm_find / mm_describe / mm_call, so its
 // schemas are in no prompt. Neon signs in once: ./neon login moneymatters (the grant is kept in the config folder, behind the secret wall).
@@ -306,16 +315,34 @@ if (addon('moneyMatters') && process.env.NEON_MONEYMATTERS_URL) {
 const WB = addon('writing') && readSecret('/run/secrets/writing/token') ? { url: process.env.NEON_WRITING_URL || 'http://writing:8790', token: readSecret('/run/secrets/writing/token') } : null;
 const workbench = WB ? createDocumentBridge({ base: WB.url, token: WB.token, scope: (caller) => srv?.documents?.scopeOf(caller) ?? null }) : null;
 gateway = createGateway({ roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
-  nextcloud, browser, elevation, adminCode, autoReview, skills });
+  nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);
 setInterval(() => devices.sandboxSweep(24).then((r) => r.length && console.log(`sandbox sweep removed: ${r.join(', ')}`)).catch(() => {}), 3600e3).unref();
 
+// ---- CLI quotas: which coding CLIs exist (here, in the engines container, on paired PCs) and their quota windows. See core/quotas/.
+// To add a CLI: a definition in core/quotas/detect.mjs, and a reader here if it exposes a quota. One without a reader shows "not reported".
+const claudeUsage = claudeUsageSource(), codexUsage = codexUsageSource(); // shared with the router's snapshot: one cache, one call per 5 min
+const ENGINE_MODULES = process.env.NEON_ENGINE_MODULES || `${HOME}/.local/lib/node_modules`;
+const quotas = createQuotas({
+  defs: CLI_DEFS, history: createHistory({ file: `${DATA}/quota-history.json` }),
+  readers: { claude: [claudeReader(claudeUsage)], codex: [codexReader(codexUsage)] },
+  detector: createDetector({
+    defs: CLI_DEFS,
+    places: () => [
+      serverPlace({ extra: DOCKER ? {} : { codex: [[process.execPath, `${ENGINE_MODULES}/@openai/codex/bin/codex.js`]], opencode: [[`${ENGINE_MODULES}/opencode-ai/bin/opencode.exe`]] } }),
+      ...(engines ? [statusPlace({ status: () => engines.poll() })] : []),
+      ...devices.known().filter((d) => devices.via(d) === 'node').map((d) => nodePlace({ id: d, nodeOp: (id, op, args, ms) => devices.nodeOp(id, op, args, ms) })),
+    ] }),
+});
+
 // ---- Home
 const sources = {
+  quotas: (ctx) => quotas.snapshot(ctx),
   ...(memory ? { memory: async () => { const items = await memory.curator.list(); return { count: items.length, titles: items.map((x) => x.title), items }; } } : {}),
   done: doneSource({ auditFile: `${DATA}/audit.jsonl`, chatFile: `${DATA}/main.jsonl` }),
-  upcoming: upcomingSource(ha), claude: claudeUsageSource(), codex: codexUsageSource(),
+  slots: () => slots.read(), // model slots: the local broker's models and what paired PCs serve (core/engines/slots.mjs); [] when there are none
+  upcoming: upcomingSource(ha), claude: claudeUsage, codex: codexUsage,
   ...(upstreams.board?.tools.length ? { board: boardSource({ call: (name, args) => boardMcp(name, args, 20000) }) } : {}),
   chat: chatSource(() => ({ ...(srv?.chat?.status ?? {}), label: (srv?.chat?.status?.runners ?? []).find((r) => r.id === srv?.chat?.status?.runner)?.label })),
   asks: async () => asks.open(), watches: async () => scheduler.list(),
@@ -338,7 +365,7 @@ const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`
 if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 30000).unref();
 const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
-const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
+const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
 routing.refresh(); setInterval(() => routing.refresh(), 60e3).unref();
 const brief = (events) => makeBrief(events, lm ? { url: `${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, model: lm.model, apiKey: lm.apiKey } : { url: null });
 const chat = ({ publish, history }) => new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), publish, history, attachments, asks, persona, brief,

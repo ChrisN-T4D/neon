@@ -80,7 +80,9 @@ export function createRoutingLog(file, { now = () => new Date() } = {}) {
 // board(name, args) -> text of the Board's MCP tool (throws on error); probeBroker() -> true when the local model job broker answers;
 // log: { add, list } as from createRoutingLog; audit(entry) optional; roles() -> the role table (read fresh each start, so a saved change applies to the
 // next card); engines() -> the chat's runner info [{ id, label, ok, reason }] for "installed and logged in" (optional).
-export function createCardGate({ board, probeBroker, log, audit = () => {}, roles = () => readBoardRoles(), engines = () => [] }) {
+// slots() -> the model slot list (core/engines/slots.mjs), the same truth Home shows: local slots that all say the broker is not answering refuse a local card too.
+export function createCardGate({ board, probeBroker, log, audit = () => {}, roles = () => readBoardRoles(), engines = () => [], slots = () => [] }) {
+  const brokerDownBySlots = () => { try { const l = slots().filter((s) => s.kind === 'local'); return l.length > 0 && l.every((s) => s.phase === 'broker not answering'); } catch { return false; } };
   async function find(ref) {
     const projects = JSON.parse(await board('board_projects', {}));
     for (const p of projects) {
@@ -111,7 +113,7 @@ export function createCardGate({ board, probeBroker, log, audit = () => {}, role
       if (d.refuse) return stop(d.message);
       const st = engineStatus(d.runner, d.model, { engines: engines() });
       if (!st.available) return stop(`refused: ${d.message}. ${ENGINE_LABEL[d.runner]} is not available (${st.reason}), so the card was not started and no other engine was used. Fix that, pick another engine for the card, or change the ${d.role} role in Settings.`);
-      if (d.klass === 'local' && !(await probeBroker().catch(() => false))) {
+      if (d.klass === 'local' && (brokerDownBySlots() || !(await probeBroker().catch(() => false)))) {
         return stop(`refused: the local model broker is unreachable, so this card (${d.role}: ${d.reason}) was not started and was not sent to a cloud agent. Start it again when the local model is back, or change its assigned role in Settings if this is not student-data work.`);
       }
       if (card.agentType !== d.runner || (card.model ?? '') !== d.model) {

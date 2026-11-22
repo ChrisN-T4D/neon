@@ -24,6 +24,20 @@ export function parseUsage(body) { // usage endpoint JSON -> the windows we show
   return { session: win(b.five_hour), weekly: win(b.seven_day), sonnet: win(b.seven_day_sonnet) };
 }
 
+// Every window the endpoint reports, as quotas/readers.mjs wants them: five_hour -> '5h', seven_day -> 'weekly', and any other { utilization, resets_at }
+// entry (seven_day_sonnet, seven_day_opus, whatever the endpoint adds) as a custom kind named after its key. No utilization number, no window.
+const WINDOW_KEYS = { five_hour: ['5h', null], seven_day: ['weekly', null], seven_day_sonnet: ['weekly-sonnet', 'Sonnet week'], seven_day_opus: ['weekly-opus', 'Opus week'] };
+export function parseWindows(body) {
+  const out = [];
+  for (const [key, w] of Object.entries(body && typeof body === 'object' ? body : {})) {
+    const p = win(w);
+    if (!p) continue;
+    const [kind, label] = WINDOW_KEYS[key] ?? [key.replace(/_/g, '-'), key.replace(/_/g, ' ')];
+    out.push({ kind, ...(label ? { label } : {}), percent: p.pct, resetsAt: p.resetsAt });
+  }
+  return out;
+}
+
 export function planLabel(oauth) { // credentials still carry the old tier ids: max + 20x is Ultra
   const sub = String(oauth?.subscriptionType ?? '').trim();
   if (sub.toLowerCase() === 'max' && String(oauth?.rateLimitTier ?? '').includes('20x')) return 'Ultra';
@@ -38,8 +52,8 @@ export function claudeUsageSource({
   return async ({ now = new Date() } = {}) => {
     const t = now.getTime();
     const out = (problem, fresh = false) => (good
-      ? { plan: good.plan, session: good.session, weekly: good.weekly, sonnet: good.sonnet, stale: !fresh, ageSeconds: Math.max(0, Math.round((t - good.at) / 1000)), problems: problem ? [problem] : [] }
-      : { plan: null, session: null, weekly: null, sonnet: null, stale: true, ageSeconds: null, problems: problem ? [problem] : [] });
+      ? { plan: good.plan, session: good.session, weekly: good.weekly, sonnet: good.sonnet, windows: good.windows, stale: !fresh, ageSeconds: Math.max(0, Math.round((t - good.at) / 1000)), problems: problem ? [problem] : [] }
+      : { plan: null, session: null, weekly: null, sonnet: null, windows: [], stale: true, ageSeconds: null, problems: problem ? [problem] : [] });
     if (good && t - good.at < ttlMs) return out(null, true);
     if (t < backoffUntil) return out(`Claude usage: rate limited, next try in ${Math.ceil((backoffUntil - t) / 60_000)}m`);
 
@@ -60,9 +74,9 @@ export function claudeUsageSource({
       if (r.status === 429) { backoffUntil = t + backoffMs; return out('Claude usage: rate limited, backing off 5m'); }
       if (r.status === 401 || r.status === 403) return out('Claude usage: token rejected; it renews the next time Claude Code runs');
       if (!r.ok) return out(`Claude usage: endpoint answered ${r.status}`);
-      const parsed = parseUsage(await r.json());
-      if (!parsed.session && !parsed.weekly && !parsed.sonnet) return out('Claude usage: response had no usage windows');
-      good = { at: t, plan: planLabel(oauth), ...parsed };
+      const body = await r.json(), parsed = parseUsage(body), windows = parseWindows(body);
+      if (!windows.length) return out('Claude usage: response had no usage windows');
+      good = { at: t, plan: planLabel(oauth), ...parsed, windows };
       return out(null, true);
     } catch (e) { return out(`Claude usage: ${scrub(e?.message || e)}`); }
   };

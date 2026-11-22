@@ -29,7 +29,7 @@ import { register as railwayTools } from './tools/railway.mjs';
 import { register as sitemapTools } from './tools/sitemap.mjs';
 import { register as roomorgTools } from './tools/roomorg.mjs';
 
-export function createGateway({ roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null }) {
+export function createGateway({ roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [] }) {
   const tools = new Map();
   // Tools that take a device default to the one the user is using right now (presence), when there is one.
   const add = (name, description, properties, required, handler) => {
@@ -92,12 +92,13 @@ export function createGateway({ roomorg = null, siteMapFile = null, railway = fa
   const upToken = async (c, tool) => { if (typeof c.token !== 'function') return c.token; const v = await c.token(); if (!v) bad(`${tool}: Neon is not signed in to this service yet (${c.loginHint ?? 'The user has to sign in once'}).`); return v; };
 
   // Every tool group registers its tools on the one registry, in this order (the order is the tool list engines see).
-  const ctx = { roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
+  const ctx = { roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
   for (const register of [documentsTools, elevationTools, devicesTools, sandboxTools, credentialsTools, desktopTools, cadTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools]) register(ctx);
 
   return {
     list: () => [...tools.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     has: (n) => tools.has(n),
+    slots: () => { try { return slots(); } catch { return []; } }, // the model slot list (core/engines/slots.mjs): the one truth Home, routing and the card gate read
     // While a card is waiting for the user, this engine gets nothing else (see Asks.checkPaused); the shell's /mcp/shell endpoint checks the same thing first.
     async call(name, args, caller) { const t = tools.get(name); if (!t) bad(`unknown tool '${name}'`); const p = asks?.checkPaused?.(caller); if (p) bad(pausedText(p.kind));
       // A tool the user marked "always ask" (Settings > Gateway rules) shows a card before it runs, whatever its own rules say. The shell's own clock is exempt.

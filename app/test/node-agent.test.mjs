@@ -123,3 +123,11 @@ test('desktop: the node runs agent-desktop itself (no bridge), logs each call, r
 test('desktop: a device without agent-desktop says so and does not advertise it', async () => {
   const t = await boot(); try { assert.ok(!t.hub.status()[0].caps.includes('desktop')); await assert.rejects(() => t.hub.call('lab-node', 'desktop', { argv: ['list-apps'] }), /agent-desktop is not installed/); } finally { t.stop(); }
 });
+
+test('info reports which of the named CLIs the device has (version, or null), only when asked, and ignores names that are not plain program names', async () => {
+  const t = await boot(); try {
+    assert.equal((await t.hub.call('lab-node', 'info', {})).clis, undefined, 'a plain info call stays quick: no CLI probing');
+    const { clis } = await t.hub.call('lab-node', 'info', { clis: ['node', 'no-such-cli-xyz', 'bad name; echo hi', 42] });
+    assert.match(clis.node, /\d+\.\d+/); assert.equal(clis['no-such-cli-xyz'], null); assert.deepEqual(Object.keys(clis).sort(), ['no-such-cli-xyz', 'node']);
+  } finally { t.stop(); }
+});
