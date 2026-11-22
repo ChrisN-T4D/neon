@@ -1004,3 +1004,11 @@ body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
 .job-form label { display: inline-block; min-width: 9rem; font-weight: 600; }
 .job-form textarea, .job-form input[type=text] { width: min(32rem, 100%); box-sizing: border-box; }
 .stage-devapps{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;padding:.3rem .5rem}.stage-devapps small{opacity:.75}
+
+/* Layout editor */
+.layout-editor{margin:0 0 16px;padding:0}
+.layout-editor summary{cursor:pointer;font-weight:600;font-size:.9rem;color:var(--muted);padding:6px 0}
+.layout-list{display:grid;gap:4px;margin-top:6px}
+.layout-row{display:flex;align-items:center;gap:8px;padding:4px 0}
+.layout-name{font-size:.85rem}
+.layout-btn{padding:2px 6px;font-size:.7rem}
