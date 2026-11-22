@@ -18,14 +18,14 @@ const human = (s) => (s < 90 ? 'moments ago' : s < 5400 ? `${Math.round(s / 60)}
 // when it has had many turns; the next one starts with a brief of the last, not its transcript. The user never manages this.
 export class ChatManager {
   // runnerFactories: { id: () => runner }; runnerInfo: [{ id, label, klass, ok, reason?, note }] for the UI. allowedTools applies to Claude (other CLIs carry their own config).
-  constructor({ publish, history, runnerFactories, runnerInfo = [], defaultRunner, routing = () => ({}), persona, dir, brief = makeBrief, now = Date.now, session = 'main', cwd, allowedTools = [], idleCloseMs = 2 * 3600e3, maxTurns = 40, maxContext = 120000, maxContextLocal = 48000, stallLocalMs = 5 * 60e3, stallMs = 15 * 60e3, switchStopMs = 8000, presence = () => null, sessions = () => null, briefKeepMs = 30 * 86400e3, attachments = null, asks = null, workbench = null, holdGraceMs = 30000, refuseGraceMs = 1500, onRoute = () => {}, roles = () => null, binding = null }) {
+  constructor({ publish, history, runnerFactories, runnerInfo = [], defaultRunner, routing = () => ({}), persona, dir, brief = makeBrief, now = Date.now, session = 'main', cwd, allowedTools = [], idleCloseMs = 2 * 3600e3, maxTurns = 40, maxContext = 120000, maxContextLocal = 48000, stallLocalMs = 5 * 60e3, stallMs = 15 * 60e3, switchStopMs = 8000, presence = () => null, sessions = () => null, briefKeepMs = 30 * 86400e3, briefWaitMs = 1500, attachments = null, asks = null, workbench = null, holdGraceMs = 30000, refuseGraceMs = 1500, onRoute = () => {}, roles = () => null, binding = null }) {
     // binding: { path, user } makes this a Writing document session (chat/document-sessions.mjs makes one per user and exact document path). It only ever
     // talks about that one document (a message naming another is refused) and every event it publishes is tagged private, so no cloud agent reading the
     // event stream sees document chat. Without a binding this is the main chat, which refuses any document context. Nothing else is shared between managers.
     this.binding = binding ? Object.freeze({ path: documentPath(binding.path), user: String(binding.user ?? '') }) : null;
     this.onRoute = onRoute; // every routing decision (and refusal) as "role → engine/model (reason)"; serve.mjs writes it to the audit log
     this.roles = roles; // () => the role table (chat/engine-roles.mjs), read on every turn so a change saved in Settings applies to the next message
-    Object.assign(this, { publish, history, runnerFactories, runnerInfo, persona, brief, now, session, cwd, allowedTools, idleCloseMs, maxTurns, maxContext, maxContextLocal, stallLocalMs, stallMs, switchStopMs, presence, sessions, briefKeepMs, attachments, asks, workbench, holdGraceMs, refuseGraceMs });
+    Object.assign(this, { publish, history, runnerFactories, runnerInfo, persona, brief, now, session, cwd, allowedTools, idleCloseMs, maxTurns, maxContext, maxContextLocal, stallLocalMs, stallMs, switchStopMs, presence, sessions, briefKeepMs, briefWaitMs, attachments, asks, workbench, holdGraceMs, refuseGraceMs });
     this.defaultRunner = defaultRunner ?? Object.keys(runnerFactories)[0];
     this.routing = routing;
     this.labels = Object.fromEntries(runnerInfo.map((r) => [r.id, r.label]));
@@ -76,14 +76,32 @@ export class ChatManager {
     if (!this.seg) return;
     const seg = this.seg, inSeg = this.history(this.session).filter((e) => e.segment === seg.id);
     const events = inSeg.filter((e) => (this.binding ? e.type === 'message' : e.dataClass === 'normal')); // a document session summarises its own messages (tagged private) and no other session's
-    let b; try { b = await this.brief(events); } catch { b = fallbackBrief(events); }
-    if (this.binding && (seg.protectedDoc || events.some((e) => e.dataClass === 'student'))) b = { ...b, protected: true }; // written from protected data: only the private engine is given it again
+    const first = await this.#briefSoon(events); let b = first.brief;
+    const prot = !!(this.binding && (seg.protectedDoc || events.some((e) => e.dataClass === 'student'))); if (prot) b = { ...b, protected: true }; // written from protected data: only the private engine is given it again
     // Main chat: turns the private engine answered (tagged private or student) are NOT in the brief above, which is published on the stream and can be handed to a cloud engine.
     // When there were any, a second, fuller brief is written for the private engine only; it is kept in chat-state.json and never published (audit F06).
-    let full = null;
-    if (!this.binding && inSeg.some((e) => e.type === 'message' && e.dataClass !== 'normal')) { const all = inSeg.filter((e) => e.type === 'message'); try { full = await this.brief(all); } catch { full = fallbackBrief(all); } }
+    let full = null, fullLater = null;
+    if (!this.binding && inSeg.some((e) => e.type === 'message' && e.dataClass !== 'normal')) { const all = inSeg.filter((e) => e.type === 'message'); const f = await this.#briefSoon(all); full = f.brief; fullLater = f.later; }
     this.publish(this.session, this.#ev('session.segment', { action: 'end', segmentId: seg.id, reason, brief: b }, { kind: 'system', id: 'shell' }));
     this.lastClosed = { id: seg.id, brief: b, ...(full ? { privateBrief: full } : {}), at: seg.lastAt }; this.seg = null; this.#save();
+    if (first.later) first.later.then((mb) => this.#upgradeBrief(seg.id, 'brief', prot ? { ...mb, protected: true } : mb));
+    if (fullLater) fullLater.then((mb) => this.#upgradeBrief(seg.id, 'privateBrief', mb));
+  }
+  // The model's summary if it is ready within briefWaitMs; otherwise the quick one now and the model's (a promise) for later. The local model is
+  // single-slot, so waiting on it here held the owner's first message of a new session behind whatever job the 27B was running (2026-11-21).
+  async #briefSoon(events) {
+    const model = Promise.resolve().then(() => this.brief(events)).catch(() => null).then((b) => b || fallbackBrief(events));
+    let timer; const wait = new Promise((r) => { timer = setTimeout(() => r(null), this.briefWaitMs); timer.unref?.(); });
+    const got = await Promise.race([model, wait]); clearTimeout(timer);
+    return got ? { brief: got, later: null } : { brief: fallbackBrief(events), later: model };
+  }
+  // A late model summary replaces the quick one: in lastClosed, and in the open segment if it carried that brief forward. Only the prompt uses it;
+  // the session.segment events already published keep the quick text.
+  #upgradeBrief(segId, key, b) {
+    if (!b) return;
+    if (this.lastClosed?.id === segId) this.lastClosed[key] = b;
+    if (this.seg?.previous === segId) this.seg[key] = b;
+    this.#save();
   }
   #startSegment(reason) {
     const stale = this.lastClosed && this.now() - (this.lastClosed.at ?? this.lastSpokeAt ?? this.now()) > this.briefKeepMs; // a brief older than 30 days is not carried forward (it would be a stale memory)

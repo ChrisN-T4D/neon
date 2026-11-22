@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon settings for this PC</title>
+<style>
+:root { --bg: #14161a; --fg: #e6e6e6; --accent: #5ec8f0; --dim: #8a8f98; --border: #2a2d33; --card: #1a1d22; --bad: #f2766b; --good: #6fcf7f; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.45; }
+.wrap { max-width: 640px; margin: 0 auto; padding: 14px; }
+h1 { font-size: 18px; margin: 0 0 12px; }
+h2 { font-size: 15px; margin: 0 0 8px; color: var(--accent); }
+section { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+.row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+input[type="checkbox"], input[type="radio"] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+input[type="number"], input[type="time"], textarea, select {
+  background: #0f1114; color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; font-size: 13px; }
+input[type="number"] { width: 72px; }
+input[type="time"] { width: 96px; }
+textarea { width: 100%; min-height: 56px; resize: vertical; margin: 4px 0 8px; }
+.note { font-size: 12px; color: var(--dim); margin: 4px 0 0; }
+.engine-card { border: 1px solid var(--border); border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+.engine-status { font-size: 12px; color: var(--dim); margin-left: auto; }
+.engine-status.up { color: var(--good); }
+.engine-status.down { color: var(--bad); }
+.hidden { display: none !important; }
+#banner { padding: 10px; border-radius: 6px; margin-bottom: 10px; font-size: 13px; }
+#banner.error { background: #3a1a1a; color: var(--bad); border: 1px solid #5a2a2a; }
+#banner.success { background: #1a3a1a; color: var(--good); border: 1px solid #2a5a2a; }
+#banner ul { margin: 6px 0 0; padding-left: 18px; }
+.btn-row { display: flex; gap: 8px; margin-top: 12px; }
+button { padding: 8px 16px; border: none; border-radius: 6px; font: inherit; cursor: pointer; font-weight: 500; }
+button.primary { background: var(--accent); color: #000; }
+button.secondary { background: var(--border); color: var(--fg); }
+button:disabled { opacity: 0.5; cursor: default; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Neon settings for this PC</h1>
+  <div id="banner" class="hidden"></div>
+
+  <section>
+    <h2>What Neon may do</h2>
+    <div id="permissions"></div>
+  </section>
+
+  <section>
+    <h2>Apps</h2>
+    <div class="row"><input type="radio" name="apps-mode" id="apps-all" value="all" checked><label for="apps-all">All apps except the blocked ones</label></div>
+    <div class="row"><input type="radio" name="apps-mode" id="apps-only" value="only"><label for="apps-only">Only these apps</label></div>
+    <div id="only-section" class="hidden">
+      <label for="apps-only-list">Allowed apps (one per line)</label>
+      <textarea id="apps-only-list" spellcheck="false"></textarea>
+    </div>
+    <label for="apps-blocked-list">Blocked apps (one per line)</label>
+    <textarea id="apps-blocked-list" spellcheck="false"></textarea>
+    <p class="note">Password managers and security apps are always blocked.</p>
+  </section>
+
+  <section>
+    <h2>Local engines</h2>
+    <div id="engines"></div>
+  </section>
+
+  <section>
+    <h2>Neon may change these settings</h2>
+    <div class="row"><input type="checkbox" id="remote-edit"><label for="remote-edit">Let Neon change these settings for me</label></div>
+    <p class="note">Only this window can change this one.</p>
+  </section>
+
+  <div class="btn-row">
+    <button id="save-btn" class="primary">Save</button>
+    <button id="cancel-btn" class="secondary">Cancel</button>
+  </div>
+</div>
+<script src="settings.js"></script>
+</body>
+</html>

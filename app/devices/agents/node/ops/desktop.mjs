@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WIN, HOME, CFG, cap, exec, log, refuse } from '../lib/base.mjs';
+import { loadSettings, appCheck, PERMISSIONS } from '../lib/settings.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -35,6 +36,11 @@ async function desktop(argv) {
   const verb = argv[0]; if (!DESKTOP_LOOK.has(verb) && !DESKTOP_ACT.has(verb)) refuse(`desktop command '${verb}' is not allowed`);
   if (DESKTOP_DENY.test(argv.join(' '))) refuse('refused: that names an app this device never lets the assistant touch (password managers, authenticators, system security)');
   const acting = DESKTOP_ACT.has(verb);
+  { // this PC's own settings: looking and acting can each be off, and the app rules (only these apps, these never) apply to both
+    const c = loadSettings(), need = acting ? 'desktopAct' : 'desktopLook';
+    if (!c.value.permissions[need]) refuse(c.error ? `this PC's settings file is broken (${c.error}), so it allows nothing until that is fixed` : `this PC's settings turn off "${PERMISSIONS[need]}"`);
+    const why = appCheck(argv, c.value); if (why) refuse(`refused: ${why}`);
+  }
   if (acting && guard.halted) refuse('stopped by you with the stop key; nothing more is operated until you approve a new batch');
   if (acting && !guard.proc) refuse('operating the desktop needs the safety guard (red border and stop key) to be up; start it first');
   if (verb === 'wait') { // a pause the node does itself (apps need a moment to load); it ends early if the stop key is pressed

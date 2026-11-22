@@ -18,6 +18,7 @@ import { sandboxIso } from './ops/sandbox-iso.mjs';
 import { sandboxContainer, SANDBOX_DIR } from './ops/sandbox-container.mjs';
 import { desktop, guardStart, guardStop, guard, hasDesktop } from './ops/desktop.mjs';
 import { startPresence, getPresence } from './ops/presence.mjs';
+import { loadSettings, permissionFor, remoteSave, PERMISSIONS } from './lib/settings.mjs';
 
 const CFG_FILE = process.env.NEON_NODE_CONFIG || join(HOME, '.neon-node', 'config.json');
 
@@ -43,7 +44,10 @@ const OPS = {
   sandbox: { sandbox: (op, a) => sandboxContainer(op, a) },
   device: { run, run_argv: runArgv, ...files },
   paired: { run, run_argv: runArgv, ...files, sandbox: (op, a) => sandboxIso(op, a),
-    desktop: (a) => desktop(a.argv), guard_start: (a) => guardStart(a.seconds, a.label), guard_stop: () => guardStop(), guard_status: () => ({ guard: guard.proc ? 'up' : 'down', halted: guard.halted }) },
+    desktop: (a) => desktop(a.argv), guard_start: (a) => guardStart(a.seconds, a.label), guard_stop: () => guardStop(), guard_status: () => ({ guard: guard.proc ? 'up' : 'down', halted: guard.halted }),
+    // this PC's own settings, for Neon's Settings page (the tray app's Settings window edits the same file on the PC itself)
+    settings_get: () => { const c = loadSettings(); return { settings: c.value, error: c.error, labels: PERMISSIONS }; },
+    settings_set: (a) => remoteSave(a.settings) },
 };
 
 async function info() {
@@ -58,6 +62,10 @@ async function info() {
 export async function handle(op, a = {}) {
   if (op === 'info') return info();
   const ops = OPS[CFG.mode] ?? refuse(`unknown node mode '${CFG.mode}'`);
+  if (CFG.mode === 'paired') { // this PC's own settings: a switch that is off refuses the operation here, whatever Neon allowed
+    const need = permissionFor(op), c = loadSettings();
+    if (need && !c.value.permissions[need]) refuse(c.error ? `this PC's settings file is broken (${c.error}), so it allows nothing until that is fixed` : `this PC's settings turn off "${PERMISSIONS[need]}"`);
+  }
   if (op.startsWith('sandbox_')) { if (!ops.sandbox) refuse(`this node has no sandbox; '${op}' is not offered here`); return ops.sandbox(op, a); }
   if (!ops[op]) refuse(CFG.mode === 'sandbox' ? `this node is a sandbox; '${op}' is not offered here` : `unknown operation '${op}'`);
   return ops[op](a);
@@ -97,19 +105,26 @@ export async function main() {
   const maxRunning = CFG.mode === 'paired' ? 4 : 6;
   let delay = 1000, running = 0;
   if (CFG.mode === 'paired') startPresence();
-  const caps = CFG.mode === 'sandbox' ? ['sandbox'] : CFG.mode === 'device' ? ['control']
-    : ['control', 'sandbox', ...(hasDesktop() ? ['desktop'] : []), ...(WIN && CFG.presence !== false ? ['presence'] : []), ...(CFG.caps ?? [])];
+  // what this device offers, from what it can do and (paired) what its settings allow; worked out again at every hello
+  const capsNow = () => {
+    if (CFG.mode !== 'paired') return CFG.mode === 'sandbox' ? ['sandbox'] : ['control'];
+    const p = loadSettings().value.permissions;
+    return [...(p.commands || p.readFiles || p.writeFiles ? ['control'] : []), ...(p.sandbox ? ['sandbox'] : []), ...(hasDesktop() && (p.desktopLook || p.desktopAct) ? ['desktop'] : []),
+      ...(WIN && CFG.presence !== false && p.presence ? ['presence'] : []), ...(CFG.caps ?? [])];
+  };
   for (;;) {
     try {
       const i = await info();
+      const caps = capsNow(), seenSettings = loadSettings().mtime;
       const hr = await post('/node/hello', { hostname: i.hostname, os: i.os, version: VERSION, home: HOME, shell: i.shell, mode: CFG.mode, caps: i.sandbox === 'none' ? caps.filter((c) => c !== 'sandbox') : caps });
       if (!hr.ok) throw new Error(`hello refused (${hr.status})`);
       const ac = new AbortController(); let lastData = Date.now();
-      const watchdog = setInterval(() => { if (Date.now() - lastData > 60000) ac.abort(); }, 10000);
+      // a dead stream ends after a minute of silence; a change to this PC's settings reconnects at once, so the next hello carries the new caps
+      const watchdog = setInterval(() => { if (Date.now() - lastData > 60000) ac.abort(); else if (CFG.mode === 'paired' && loadSettings().mtime !== seenSettings) { log('settings changed: reconnecting'); ac.abort(); } }, 3000);
       const r = await fetch(`${CFG.url}/node/stream`, { headers: { authorization: H.authorization }, signal: ac.signal });
       if (!r.ok) { clearInterval(watchdog); throw new Error(`stream refused (${r.status})`); }
       log(`connected to ${CFG.url} as ${CFG.name ?? 'a'} ${CFG.mode} node`); delay = 1000; let buf = ''; const dec = new TextDecoder();
-      const presenceTimer = setInterval(() => { const p = getPresence(); if (p && Date.now() - p.at < 60000) post('/node/event', { type: 'presence', idleSeconds: p.idleSeconds, app: p.app }).catch(() => {}); }, 20000);
+      const presenceTimer = setInterval(() => { const p = getPresence(); if (CFG.mode === 'paired' && !loadSettings().value.permissions.presence) return; if (p && Date.now() - p.at < 60000) post('/node/event', { type: 'presence', idleSeconds: p.idleSeconds, app: p.app }).catch(() => {}); }, 20000);
       try {
         for await (const chunk of r.body) {
           lastData = Date.now(); buf += dec.decode(chunk, { stream: true }); let n;
