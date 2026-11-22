@@ -1,0 +1,28 @@
+# Side-by-side OIDC validation instance. Published on mainhost's LAN address only, for gpuhost's Traefik.
+# Requires a protected client-secret file and an explicit existing Authelia username.
+# This is a limited sign-in test, not the finished multi-service Neon installation.
+name: neon-side-login
+services:
+  neon:
+    image: neon:local
+    restart: unless-stopped
+    ports:
+      - "192.168.1.20:8898:8791"
+    environment:
+      TZ: America/Chicago
+      NEON_TZ: America/Chicago
+      NEON_OWNER: the owner
+      NEON_OWNER_USER: "${NEON_ALLOWED_USERS:?Set NEON_ALLOWED_USERS to the existing Authelia username}"
+      NEON_ALLOWED_USERS: "${NEON_ALLOWED_USERS:?Set NEON_ALLOWED_USERS to the existing Authelia username}"
+      NEON_PUBLIC_URL: https://neon.lab.example.com
+      NEON_OIDC_ISSUER: https://auth.lab.example.com
+      NEON_OIDC_CLIENT_ID: neon-side-by-side
+      NEON_OIDC_CLIENT_SECRET_FILE: /run/neon-identity/client-secret
+    volumes:
+      - neon-side-home:/home/neon
+      - type: bind
+        source: "${NEON_CLIENT_SECRET_FILE:?Set NEON_CLIENT_SECRET_FILE to the protected secret file}"
+        target: /run/neon-identity/client-secret
+        read_only: true
+volumes:
+  neon-side-home:

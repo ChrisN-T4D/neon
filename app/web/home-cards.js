@@ -1,4 +1,5 @@
 'use strict';
+(function () {
 // Home card registry. Each card declares its id, title, render function, and which
 // data fields it needs from the home payload. Cards are independently editable and
 // interchangeable. The default layout is the four cards in their current order.
@@ -199,3 +200,4 @@ function validateLayout(layout) {
 }
 
 window.NEON_CARDS = { CARDS, DEFAULT_LAYOUT, setHelpers, getCard, getVisibleCards, validateLayout, mergeLayout };
+})();
