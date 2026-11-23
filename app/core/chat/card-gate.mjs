@@ -86,7 +86,7 @@ export function createCardGate({ board, probeBroker, log, audit = () => {}, role
   async function find(ref) {
     const projects = JSON.parse(await board('board_projects', {}));
     for (const p of projects) {
-      const cards = JSON.parse(await board('board_list_cards', { project: p.name }));
+      const cards = JSON.parse(await board('board_list_cards', { project: p.id ?? p.name })); // by id: two projects whose names overlap ("Neon" and "Neon workbench") make a NAME ambiguous to the Board
       const card = cards.find((c) => c.id === ref || (ref.length >= 6 && c.id.startsWith(ref)));
       if (card) return { card, project: p };
     }

@@ -10,6 +10,7 @@ import { kindFromSeconds } from '../quotas/windows.mjs';
 // is only a hint (it is usually much shorter than the access token's life), so an "expired" hint never stops the call; the server decides.
 // A 401 then says "expired" if the hint agreed, else "rejected", and the next Codex run renews the file.
 // Only percentages, reset times and the plan name leave this module: not the token, not the account id, not file text or response bodies.
+// remote: where the login lives in another container (Docker), a function that returns this source's own answer from there (see engines/agent.mjs /usage/codex).
 export const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 export const USER_AGENT = 'codex-cli';
 export const defaultAuthPath = () => join(homedir(), '.codex', 'auth.json');
@@ -48,7 +49,7 @@ export function jwtClaims(jwt) { // payload only, never verified: used for the e
 }
 
 export function codexUsageSource({
-  authPath = defaultAuthPath(), fetchImpl = fetch, readAuth = null,
+  authPath = defaultAuthPath(), fetchImpl = fetch, readAuth = null, remote = null,
   ttlMs = 5 * 60_000, backoffMs = 5 * 60_000, timeoutMs = 10_000, userAgent = USER_AGENT,
 } = {}) {
   let good = null, backoffUntil = 0;
@@ -61,7 +62,12 @@ export function codexUsageSource({
     if (t < backoffUntil) return out(`Codex usage: rate limited, next try in ${Math.ceil((backoffUntil - t) / 60_000)}m`);
 
     let tokens;
-    if (!readAuth && !existsSync(authPath)) return null; // not signed in yet: no meter, and no warning
+    if (!readAuth && !existsSync(authPath)) {
+      // In Docker, Codex is signed in inside the engines container (its own home volume, so its token never reaches this one): that container runs this same
+      // source over its own login and answers with percentages only. `remote` asks it.
+      if (!remote) return null; // not signed in here: no meter, and no warning
+      try { return await remote(); } catch { return out('Codex usage: the engines container did not answer'); }
+    }
     try { tokens = JSON.parse(await (readAuth ?? ((f) => readFile(f, 'utf8')))(authPath))?.tokens; } catch { return out('Codex usage: auth file unreadable'); } // no e.message: a JSON error can quote file text
     const token = typeof tokens?.access_token === 'string' ? tokens.access_token.trim() : '';
     if (!token) return out('Codex usage: no access token (run codex login)');

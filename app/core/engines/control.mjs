@@ -83,5 +83,7 @@ export function createEngineControl({ engines = null, home, localModel = null, c
   return { status, testLocal, saveLocalModel,
     startLogin: async (value) => value?.engine === 'claude' ? localLogin.start(value) : (await agent('/login/start', 'POST', value))?.json() ?? null,
     cancelLogin: async (id) => localLogin.get(id) ? { cancelled: localLogin.cancel(id) } : (await agent(`/login/cancel/${encodeURIComponent(id)}`, 'POST', {}))?.json() ?? null,
-    events: (id) => localLogin.get(id) ? localEvents(id) : agent(`/login/events/${encodeURIComponent(id)}`), helper };
+    events: (id) => localLogin.get(id) ? localEvents(id) : agent(`/login/events/${encodeURIComponent(id)}`), helper,
+    // Codex plan usage as the engines container (which holds the sign-in) reports it; throws when that container does not answer.
+    codexUsage: async () => { const r = await agent('/usage/codex'); if (!r) throw new Error('the engines container did not answer'); return (await r.json()).usage ?? null; } };
 }

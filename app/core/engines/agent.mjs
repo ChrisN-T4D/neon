@@ -13,6 +13,7 @@ import { dirname, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { codexUsageSource } from '../home/codex-usage.mjs';
 
 const HOME = homedir();
 const MODULES = process.env.NEON_ENGINE_MODULES || '/opt/engines/lib/node_modules';
@@ -75,7 +76,7 @@ export function createLoginController({ spawnImpl = spawn, log = () => {}, timeo
   return { start, get, cancel, events };
 }
 
-export function createEngineAgent({ token, log = console.log, loginOptions = {} }) {
+export function createEngineAgent({ token, log = console.log, loginOptions = {}, codexUsage = codexUsageSource() }) {
   const want = sha(token); const procs = new Map(); const logins = createLoginController({ log, ...loginOptions });
   const authed = (req) => { const got = sha(String(req.headers.authorization ?? '').replace(/^Bearer /, '')); return timingSafeEqual(got, want); };
   const body = (req, max = 64e6) => new Promise((resolve, reject) => { const c = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else c.push(d); }); req.on('end', () => resolve(Buffer.concat(c))); req.on('error', reject); });
@@ -86,6 +87,8 @@ export function createEngineAgent({ token, log = console.log, loginOptions = {} 
       if (!authed(req)) return json(res, 401, { error: 'unauthorized' });
       const url = new URL(req.url, 'http://x'), parts = url.pathname.split('/').filter(Boolean);
       if (req.method === 'GET' && url.pathname === '/status') return json(res, 200, status());
+      // Codex plan usage for Home, read here because the sign-in lives here only. Percentages, reset times and the plan name: never the token.
+      if (req.method === 'GET' && url.pathname === '/usage/codex') return json(res, 200, { usage: (await codexUsage()) ?? null });
       if (req.method === 'POST' && url.pathname === '/login/start') {
         const b = JSON.parse((await body(req, 10000)).toString('utf8')); return json(res, 202, logins.start(b));
       }

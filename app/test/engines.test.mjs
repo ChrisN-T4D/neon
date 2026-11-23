@@ -52,3 +52,31 @@ test('kill stops the remote process; a missing engines container is an error the
   const dead = makeRemoteSpawn({ url: 'http://127.0.0.1:9', token: TOKEN })('codex', [], {});
   const err = await new Promise((resolve) => dead.on('error', resolve)); assert.match(err.message, /engines container is not answering/);
 });
+
+// ---- Codex plan usage, read in the container that holds the Codex sign-in and shared as numbers only
+test('GET /usage/codex: needs the token, answers with what the usage source says, and the answer holds no secret', async () => {
+  const usage = { plan: 'Plus', session: { pct: 13, resetsAt: '2026-11-08T22:00:00.000Z' }, weekly: { pct: 40 }, windows: [], stale: false, ageSeconds: 4, problems: [] };
+  const srv = createEngineAgent({ token: TOKEN, log: () => {}, codexUsage: async () => usage });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    assert.equal((await fetch(`${url}/usage/codex`)).status, 401);
+    assert.equal((await fetch(`${url}/usage/codex`, { headers: { authorization: 'Bearer nope-nope-nope-nope' } })).status, 401);
+    const r = await fetch(`${url}/usage/codex`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.equal(r.status, 200); const j = await r.json(); assert.deepEqual(j, { usage });
+    assert.doesNotMatch(JSON.stringify(j), /token|secret|bearer|account/i);
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test('GET /usage/codex: not signed in there is {usage: null}, and the engine control turns the agent being down into an error the source reports', async () => {
+  const srv = createEngineAgent({ token: TOKEN, log: () => {}, codexUsage: async () => null });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const { createEngineControl } = await import('../core/engines/control.mjs');
+    const up = createEngineControl({ engines: { url, token: TOKEN }, home: '/tmp' });
+    assert.equal(await up.codexUsage(), null);
+    const down = createEngineControl({ engines: { url: 'http://127.0.0.1:1', token: TOKEN }, home: '/tmp', agentTimeoutMs: 300 });
+    await assert.rejects(() => down.codexUsage(), /did not answer/);
+    const none = createEngineControl({ engines: null, home: '/tmp' });
+    await assert.rejects(() => none.codexUsage(), /did not answer/);
+  } finally { srv.closeAllConnections(); srv.close(); }
+});

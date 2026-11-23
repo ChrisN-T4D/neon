@@ -12,7 +12,7 @@ export function boardSource({ call }) {
   return async () => {
     const projects = JSON.parse(await call('board_projects', {}));
     const all = (await Promise.all(projects.filter((p) => p.cards?.total).map(async (p) => {
-      const cards = JSON.parse(await call('board_list_cards', { project: p.name }));
+      const cards = JSON.parse(await call('board_list_cards', { project: p.id ?? p.name })); // by id: a project name that is part of another's ("Neon" / "Neon workbench") is ambiguous to the Board
       return (Array.isArray(cards) ? cards : cards.cards ?? []).map((c) => ({ ...c, project: p.name, projectId: p.id }));
     }))).flat();
     const TEST = /\b(test|try|verify|check|confirm)\b/i;

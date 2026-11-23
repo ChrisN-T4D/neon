@@ -71,3 +71,24 @@ test('401, 500, network error, bad file, empty token and empty response each bec
   assert.match((await codexUsageSource({ readAuth: async () => auth({ access_token: '' }), fetchImpl: ok() })({ now: NOW })).problems[0], /no access token/);
   assert.match((await src({ fetchImpl: ok({}) })({ now: NOW })).problems[0], /no usage windows/);
 });
+
+// ---- Docker: Codex is signed in inside the engines container, so the Neon container asks THERE (and never holds the token)
+test('remote: with no sign-in here, the answer comes from the container that has one, and is passed through untouched', async () => {
+  const theirs = { plan: 'Plus', session: { pct: 13 }, weekly: { pct: 40 }, windows: [], stale: false, ageSeconds: 3, problems: [] };
+  let asked = 0;
+  const get = codexUsageSource({ authPath: '/no/such/auth.json', remote: async () => { asked++; return theirs; } });
+  assert.deepEqual(await get({ now: NOW }), theirs); assert.equal(asked, 1);
+});
+
+test('remote: not signed in there either (null) means no meter and no warning; a container that does not answer is a plain problem, never a crash', async () => {
+  assert.equal(await codexUsageSource({ authPath: '/no/such/auth.json', remote: async () => null })({ now: NOW }), null);
+  const down = await codexUsageSource({ authPath: '/no/such/auth.json', remote: async () => { throw new Error('connect ECONNREFUSED 10.0.0.5:8792 token=SECRET-AT'); } })({ now: NOW });
+  assert.deepEqual(down.problems, ['Codex usage: the engines container did not answer']);
+  assert.ok(!JSON.stringify(down).includes('SECRET') && !JSON.stringify(down).includes('ECONNREFUSED'), 'the error text is not passed on');
+});
+
+test('remote is a fallback only: a login in this container is used as before and the other container is never asked', async () => {
+  let asked = 0, calls = 0;
+  const get = codexUsageSource({ readAuth: async () => auth(), fetchImpl: async () => { calls++; return ok()(); }, remote: async () => { asked++; return null; } });
+  const r = await get({ now: NOW }); assert.equal(r.plan, 'Plus'); assert.equal(calls, 1); assert.equal(asked, 0);
+});

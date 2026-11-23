@@ -368,7 +368,7 @@ setInterval(() => devices.sandboxSweep(24).then((r) => r.length && console.log(`
 
 // ---- CLI quotas: which coding CLIs exist (here, in the engines container, on paired PCs) and their quota windows. See core/quotas/.
 // To add a CLI: a definition in core/quotas/detect.mjs, and a reader here if it exposes a quota. One without a reader shows "not reported".
-const claudeUsage = claudeUsageSource(), codexUsage = codexUsageSource(); // shared with the router's snapshot: one cache, one call per 5 min
+const claudeUsage = claudeUsageSource(), codexUsage = codexUsageSource({ remote: DOCKER ? () => engineControl.codexUsage() : null }); // in Docker Codex is signed in inside the engines container // shared with the router's snapshot: one cache, one call per 5 min
 const ENGINE_MODULES = process.env.NEON_ENGINE_MODULES || `${HOME}/.local/lib/node_modules`;
 const quotas = createQuotas({
   defs: CLI_DEFS, history: createHistory({ file: `${DATA}/quota-history.json` }),
