@@ -464,3 +464,61 @@ test('tunnel: registry rules (same service as a railway: source, ids and port va
   assert.match(item.description, /opened only while a command runs/); const dump = JSON.stringify(ok.creds.list('cloud'));
   for (const leak of [ENVID, PG, 'tunnels.json', 'tcpProxy']) assert.ok(!dump.includes(leak), `list leaked ${leak}`);
 });
+
+// ---- a credential whose command runs on another machine (a paired host node): placed by THAT machine's home folder
+const REMOTE_PIN_SCRIPT = 'console.log("remote v1");\n';
+const REMOTE = (home) => ({
+  'host-shop': { description: 'Shop on the host', device: 'host', deviceHome: '/home/ana', cwd: '~/shop', env: { RAILWAY_TOKEN: 'file:~/shop/.railway-deploy/project-token' },
+    commands: [{ run: ['railway', 'status'], tier: 'read', flags: ['--json'] }] },
+  'host-git': { description: 'git push from the host', device: 'host', deviceHome: '/home/ana', env: { GH_TOKEN: 'file:~/shop/.railway-deploy/project-token' },
+    commands: [{ run: ['git', 'push'], tier: 'act', flags: ['--dry-run'], positional: 2, positionalRe: '^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$' }] },
+  'host-pinned': { description: 'a pinned script that this machine can see at the device path', device: 'host', deviceHome: home, cwd: '~/shop', env: { RAILWAY_TOKEN: 'file:~/shop/.railway-deploy/project-token' },
+    commands: [{ run: ['node', 'tools/sync-products.js'], tier: 'act', pin: [{ file: 'tools/sync-products.js', sha256: sha(SCRIPT) }] }] },
+});
+const onHost = (s, name, command, extra = {}) => prep(s, name, command, { device: 'host', ...extra });
+
+test('remote device: the registry must say what that machine\'s home folder is, and only a plain absolute path will do', () => {
+  const s = setup((home) => ({ ...REMOTE(home), 'no-home': { ...REMOTE(home)['host-shop'], deviceHome: undefined }, relative: { ...REMOTE(home)['host-shop'], deviceHome: 'home/ana' },
+    dotdot: { ...REMOTE(home)['host-shop'], deviceHome: '/home/ana/../root' }, 'a-neon-one': REGISTRY['railway-shop'] }));
+  const problems = s.creds.problems().join(' | ');
+  assert.match(problems, /no-home: it runs on "host", so say that machine's home folder/); assert.match(problems, /relative:/); assert.match(problems, /dotdot:/);
+  assert.doesNotMatch(problems, /host-shop|host-git|a-neon-one/, 'the good ones, and ones that run here, are untouched');
+});
+
+test('remote device: "~" is the device\'s home, the folder is not looked for here, and a caller\'s cwd must still be an ordinary folder inside it', () => {
+  const s = setup((home) => ({ ...REMOTE(home), 'railway-shop': REGISTRY['railway-shop'] }));
+  const p = onHost(s, 'host-shop', 'railway status');
+  assert.equal(p.dir, '/home/ana/shop', 'the folder comes from the device home; /home/ana/shop does not exist on this machine and that is not checked here');
+  refused(s, 'host-shop', 'railway status', /always runs in ~\/shop/, { device: 'host', cwd: '~/other' });
+  assert.equal(onHost(s, 'host-git', 'git push --dry-run origin main', { cwd: '~/repo' }).dir, '/home/ana/repo');
+  assert.equal(onHost(s, 'host-git', 'git push --dry-run origin main', { cwd: '/home/ana/repo' }).dir, '/home/ana/repo', 'an absolute path inside the device home is fine');
+  for (const bad of ['~/.ssh', '~/repo/.git', '/etc', '/home/anabel/repo', '~/../root', '/home/ana']) refused(s, 'host-git', 'git push --dry-run origin main', /ordinary|normal|inside the home/, { device: 'host', cwd: bad });
+  refused(s, 'host-git', 'git push --dry-run origin main', /say which folder/, { device: 'host' });
+  // the same credential refuses to run on any other device, and a local credential never runs on the host
+  refused(s, 'host-shop', 'railway status', /only runs on host/, { device: 'neon' });
+  refused(s, 'railway-shop', 'railway status', /only runs on neon/, { device: 'host' });
+});
+
+test('remote device: the command is sent to that device with the device folder, and the secret is injected as before', async () => {
+  const s = setup(REMOTE);
+  const p = onHost(s, 'host-shop', 'railway status --json');
+  const r = await s.creds.exec(p);
+  assert.equal(r.ok, true);
+  assert.equal(s.ran.length, 1); assert.equal(s.ran[0].d, 'host'); assert.deepEqual(s.ran[0].argv, ['railway', 'status', '--json']); assert.equal(s.ran[0].cwd, '/home/ana/shop');
+  assert.equal(s.ran[0].env.RAILWAY_TOKEN, TOKEN, 'resolved here from the registry, sent for this one run');
+});
+
+test('remote device: a pinned script is still checked HERE against the file at the device path, and a file this machine cannot see never runs', async () => {
+  const s = setup(REMOTE);   // deviceHome of host-pinned is this test's home, where tools/sync-products.js exists (the read-only mount in a real install)
+  const p = onHost(s, 'host-pinned', 'node tools/sync-products.js'); assert.equal(p.dir, `${s.home}/shop`);
+  assert.equal((await s.creds.exec(p)).ok, true); assert.equal(s.ran.at(-1).d, 'host'); assert.equal(s.ran.at(-1).cwd, `${s.home}/shop`);
+  writeFileSync(`${s.home}/shop/tools/sync-products.js`, `${SCRIPT}process.exit(1);\n`);   // edited after it was pinned: refused at validation...
+  assert.throws(() => onHost(s, 'host-pinned', 'node tools/sync-products.js'), /has changed since the user pinned it/);
+  writeFileSync(`${s.home}/shop/tools/sync-products.js`, SCRIPT);
+  const ok = onHost(s, 'host-pinned', 'node tools/sync-products.js');
+  writeFileSync(`${s.home}/shop/tools/sync-products.js`, `${SCRIPT}// tampered while waiting for approval\n`);   // ...and at the last moment
+  await assert.rejects(() => s.creds.exec(ok), /has changed since the user pinned it/);
+  // a pinned script whose folder is not visible here at all: refused, never run unchecked
+  const blind = setup((home) => ({ blind: { ...REMOTE(home)['host-pinned'], deviceHome: '/home/ana' } }));
+  assert.throws(() => onHost(blind, 'blind', 'node tools/sync-products.js'), /does not exist in/);
+});

@@ -13,6 +13,11 @@
 //     "classes": ["cloud", "local"],
 //     "commands": [ { "run": ["railway", "status"], "tier": "read", "flags": ["--json"], "valueFlags": ["-e"], "positional": 0 } ] }
 //   "railway-api":   { "env": { "TOKEN": "store:railway" }, "api": { "kind": "graphql", "url": "https://...", "tokenEnv": "TOKEN" } }
+//   A command that runs on another machine (a paired host node) names it and that machine's home folder, so "~" and the folder mean THAT machine's:
+//   "host-shop": { "device": "myhost", "deviceHome": "/home/you", "cwd": "~/shop", "env": { ... }, "commands": [ ... ] }
+//   The secret is still resolved here and sent for that one run. A folder on that machine is not looked for here (the node refuses to start a program
+//   in a folder it does not have), but a `pin` or `reviewDir` script is still read and hashed HERE, so its folder must be visible to Neon at the same
+//   path, read-only (compose.side-bridge.yaml mounts the lab's); a script this process cannot see never runs.
 // `railway:PROJECT/ENV/SERVICE#VAR` (or a #template such as postgresql://{PGUSER|url}:{PGPASSWORD|url}@{HOST}:{PORT}/{DB}) is fetched from Railway by the shell with the
 // railway-api credential, so a value the assistant may not read through railway_api can still be USED. A rule may also set `cwd` (its own folder), `note` (shown on
 // the approval card), `valueRe` (a pattern per value flag) and `pin` ([{file, sha256}]): the file must hash to exactly that, checked when the command is
@@ -128,6 +133,12 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
     if (e.api) {
       if (e.api.kind !== 'graphql' || !/^https:\/\//.test(e.api.url ?? '') || !own(env, e.api.tokenEnv)) throw new Error('api needs kind "graphql", an https url and a tokenEnv that names an env entry');
       return { ...out, api: { kind: 'graphql', url: e.api.url, tokenEnv: e.api.tokenEnv } };
+    }
+    // A command that runs on another machine (a paired host node) is placed by THAT machine's folders, not this one's: "~" means its home.
+    if (out.device !== 'neon') {
+      const h = e.deviceHome;
+      if (typeof h !== 'string' || !/^\/[A-Za-z0-9._\/-]{0,200}$/.test(h) || h.split('/').includes('..')) throw new Error(`it runs on "${out.device}", so say that machine's home folder, like "deviceHome": "/home/you"`);
+      out.deviceHome = h.replace(/\/+$/, '') || '/';
     }
     if (!lines(e.commands).length) throw new Error('needs "commands" or "api"');
     out.tunnel = null;
@@ -249,16 +260,19 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
   const describeRule = (r) => `${r.run.join(' ')}${[...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].length ? ' [' + [...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].join(' ') + ']' : ''}${r.positional ? ` (+${r.positional} arg)` : ''} (${r.tier === 'read' ? 'runs directly' : 'needs approval'})${r.pin.length ? ` [file pinned: ${r.pin.map((x) => x.file).join(', ')}]` : ''}${r.reviewDir ? ` [any ${r.reviewDir}/NAME.js you write there: the user reads its full text on the card and only those exact bytes run, once per approval. It must be self-contained (require only pg, fs, crypto, path, util, assert, buffer, zlib; no relative files, network, child processes, eval or file writes), at most ${REVIEW_MAX_LINES} lines; make it preview by default and write only with --apply]` : ''}${r.note ? ` - ${r.note}` : ''}`;
 
   const folder = (c, cwd, klass) => {
+    const h = c.deviceHome ?? home, tilde = (p) => (p === '~' ? h : String(p).startsWith('~/') ? `${h}/${String(p).slice(2)}` : String(p));
     let dir;
-    if (c.cwd) { dir = untilde(c.cwd); if (cwd && posix.normalize(untilde(cwd)) !== posix.normalize(dir)) throw bad(`"${c.name}" always runs in ${c.cwd}; leave cwd out`); }
+    if (c.cwd) { dir = tilde(c.cwd); if (cwd && posix.normalize(tilde(cwd)) !== posix.normalize(dir)) throw bad(`"${c.name}" always runs in ${c.cwd}; leave cwd out`); }
     else {
       if (!cwd) throw bad('say which folder to run in (cwd: a project folder inside the home folder)');
-      dir = posix.normalize(untilde(cwd));
-      const rel = dir.startsWith(`${home}/`) ? dir.slice(home.length + 1).split('/') : null;
+      dir = posix.normalize(tilde(cwd));
+      const rel = dir.startsWith(`${h}/`) ? dir.slice(h.length + 1).split('/') : null;
       if (!rel || rel.some((s) => !s || s.startsWith('.'))) throw bad('cwd must be a normal (not hidden) folder inside the home folder');
     }
     if (policyHits([['ls', dir]], klass)) throw bad('cwd is a protected folder');
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) throw bad(`there is no folder ${dir}`);
+    // On another machine this process cannot see the folder; the node will not start a program in one that is not there. (Pinned and reviewed
+    // scripts are still read HERE, so those folders must be visible at the same path, read-only: see compose.side-bridge.yaml.)
+    if (!c.deviceHome && (!existsSync(dir) || !statSync(dir).isDirectory())) throw bad(`there is no folder ${dir}`);
     return dir;
   };
 
