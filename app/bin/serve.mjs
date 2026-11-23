@@ -274,10 +274,12 @@ function roomOrganizer() {
 }
 
 // ---- the Connections module: other MCP servers you attach (gateway/connections.mjs), each with its own allow-list of tools
+const connectionState = { names: [], problems: [] }; // what Settings > Add-ons needs to say whether Connections is working
 if (addon('connections')) {
   const { servers, problems } = connectionList(config.modules?.connections, { tokenOf: (n) => tokenStore.get(n), reserved: ['board', 'homeassistant', 'phone', 'vault', 'memory'] });
   for (const p of problems) console.log(`connections: ${p}`);
   for (const c of servers) { upstreams[c.name] = await upstream(c.name, c.cfg, c.allow); console.log(`connections: ${c.name}: ${upstreams[c.name].tools.length} tools`); }
+  connectionState.names = servers.map((c) => c.name); connectionState.problems = problems;
 }
 
 // ---- the one set of instructions every CLI reads (Settings > Instructions). In Docker every container links its CLIs to the composed
@@ -459,12 +461,26 @@ const ownDevices = () => hub.registry.list().filter((n) => !['workspace', 'sandb
 // Neon's sign-in to Money Matters by click: the address is the one saved in Settings (a service you run) or the bundled one's.
 const mmAddress = () => { const m = effective().modules?.moneyMatters ?? {}; return (m.mode === 'external' && m.url) || process.env.NEON_MONEYMATTERS_URL || ''; };
 const moneyMattersSignin = createMoneyMattersSignin({ cfgDir: CFG, address: mmAddress });
-const addonControl = createAddonControl({ signin: moneyMattersSignin, catalog: ADDONS, modules: MODULES, config, file: addonsFile, helper: engineControl.helper, setupOf: (id) => moduleSetup[id]?.missing ?? [],
+// What "Connected" has to mean for the add-ons with nothing to log in to: it is on, and what it needs is there. Functions, because some of this
+// (the dev servers, the Connections list) is read later in this file.
+const extraSetup = {
+  localModel: () => (lm ? [] : ['a model server address and model name (Settings > Engines)']),
+  autoReview: () => (lm ? [] : ['the local model it reads with (Settings > Engines)']),
+  connections: () => (connectionState.names.length || connectionState.problems.length ? [] : ['at least one MCP service listed in modules.json']),
+  devPreviews: () => (dev.apps.length || dev.problems.length ? [] : ['at least one development server listed in modules.json']),
+  sitemap: () => { const f = siteMapFile(); return f && existsSync(f) ? [] : ['the site map file in the configuration folder']; },
+};
+const extraProblems = {
+  connections: () => [...connectionState.problems, ...connectionState.names.filter((n) => !(upstreams[n]?.tools?.length)).map((n) => `${n} offers no tools: it did not answer when Neon started.`)],
+  devPreviews: () => dev.problems,
+};
+const addonControl = createAddonControl({ signin: moneyMattersSignin, catalog: ADDONS, modules: MODULES, config, file: addonsFile, helper: engineControl.helper, setupOf: (id) => moduleSetup[id]?.missing ?? extraSetup[id]?.() ?? [], problemsOf: (id) => extraProblems[id]?.() ?? [],
   tokenHas: (name) => !!tokenStore.get(name), devices: ownDevices, apk: () => apkStore.info(), hooks: { railway: railwayCredential },
-  probes: createProbes({ effective, tokenGet: (n) => tokenStore.get(n) ?? '', devices: { known: () => devices.known(), online: (id) => !!hub.online(id), nodeOp: (...a) => devices.nodeOp(...a) }, railwayCredential,
+  probes: { ...createProbes({ effective, tokenGet: (n) => tokenStore.get(n) ?? '', devices: { known: () => devices.known(), online: (id) => !!hub.online(id), nodeOp: (...a) => devices.nodeOp(...a) }, railwayCredential,
     phone: { tools: () => upstreams.phone?.tools?.length ?? 0, defaultUrl: () => (phoneOwn ? phoneMod.url : (process.env.NEON_PHONE_MCP_URL || 'http://phone-gateway:11410/mcp')) },
     memory: { configured: () => !!memory, status: () => memory.curator.status(), tools: () => upstreams.vault?.tools?.length ?? 0 },
-    moneyMatters: { signedIn: () => existsSync(`${CFG}/oauth/moneymatter.json`), tools: () => catalogs.moneymatter?.tools?.length ?? 0, defaultUrl: () => MM_URL } }) });
+    moneyMatters: { signedIn: () => existsSync(`${CFG}/oauth/moneymatter.json`), tools: () => catalogs.moneymatter?.tools?.length ?? 0, defaultUrl: () => MM_URL } }),
+    maintenance: async () => (maintenance ? maintenance.probe() : { ok: false, detail: 'No address saved yet.' }) } }); // the channel's own /health, the same check Settings > Maintenance shows
 const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
 const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });

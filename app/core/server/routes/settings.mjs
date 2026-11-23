@@ -39,6 +39,11 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
           } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 400) }); }
           return json(res, 404, { error: 'not found' });
         }
+        // POST /settings/addons/health  { force? }  run the live connection tests the list is waiting on (cached for a minute; force tests again), return the list.
+        if (addonControl && parts[2] === 'health' && !parts[3] && req.method === 'POST') {
+          try { const b = await body(req, 200).catch(() => ({})); return json(res, 200, await addonControl.health({ force: !!b?.force })); }
+          catch (e) { return json(res, 500, { error: String(e.message || e).slice(0, 300) }); }
+        }
         // POST /settings/addons/<id>/install   { values? }  run it with Neon (its containers), switch on, save the values;
         //      /connect  { values }  point it at a service you already run;   /disable;   all three save, then restart Neon so the switch applies.
         //      /test  check the saved connection (nothing is changed, nothing restarts).

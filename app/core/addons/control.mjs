@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from '
 import { dirname } from 'node:path';
 import { checkConfig as defaultCheck } from '../config/index.mjs';
 import { GUIDES, SIDELOAD } from './guides.mjs';
+import { statusOf } from './status.mjs';
 
 // The values an add-on cannot work without, and where they are saved (the overlay is addons.json, shaped like neon.json).
 // Secrets are not here: tokens go through Settings > Tokens, never through this form.
@@ -39,7 +40,7 @@ const put = (obj, path, value) => { let o = obj; for (const k of path.slice(0, -
 
 // probes: { <id>: async () => ({ ok, detail }) } (see probes.mjs); hooks: { <id>: { ensure() } } run before an install is saved; tokenHas(name): is a token saved (never its value);
 // devices(): the paired devices ([{ id, online }]); apk(): what the phone app download is ({ available, ... }) or null.
-export function createAddonControl({ catalog, modules = [], config, file, helper = null, checkConfig = defaultCheck, setupOf = () => [], probes = {}, hooks = {}, tokenHas = () => false, devices = () => [], apk = () => null, signin = null } = {}) {
+export function createAddonControl({ catalog, modules = [], config, file, helper = null, checkConfig = defaultCheck, setupOf = () => [], problemsOf = () => [], probes = {}, hooks = {}, tokenHas = () => false, devices = () => [], apk = () => null, signin = null, probeTtlMs = 60_000, probeLimitMs = 15_000, now = () => Date.now() } = {}) {
   if (!catalog || !config || !file) throw new Error('catalog, config and file are required');
   const moduleOf = (id) => modules.find((m) => m.id === id) ?? null;
   const label = (id) => catalog[id]?.label ?? id;
@@ -57,6 +58,27 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
     writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, file);
   };
   const ask = async (action) => (helper ? await helper({ action }) : null);
+
+  // What each add-on's live test last said. A test reaches out to the service (Home Assistant, Railway, the vault...), so it runs when asked
+  // (opening the page, Check again, Test connection), never on every list request, and a result is trusted for a minute.
+  const seen = new Map();
+  const fresh = (id) => { const r = seen.get(id); return r && now() - r.at < probeTtlMs ? { ok: r.ok, detail: r.detail } : null; };
+  const flying = new Map(); // a test already on its way is shared, so two open pages do not both call the service
+  function runProbe(id) {
+    if (flying.has(id)) return flying.get(id);
+    const job = (async () => {
+      let timer, r;
+      try {
+        const x = await Promise.race([probes[id](), new Promise((_, no) => { timer = setTimeout(() => no(new Error('it did not answer in time')), probeLimitMs); })]);
+        r = { ok: !!x.ok, detail: String(x.detail ?? '').slice(0, 400) };
+      } catch (e) { r = { ok: false, detail: `The test could not run: ${String(e.message || e).slice(0, 200)}` }; }
+      finally { clearTimeout(timer); }
+      seen.set(id, { ...r, at: now() });
+      return r;
+    })().finally(() => flying.delete(id));
+    flying.set(id, job);
+    return job;
+  }
 
   // Which of the compose files' services exist and which are running. null = the helper did not answer (not started, or no socket here).
   async function stack() {
@@ -78,9 +100,13 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
           known: !!st.defined,
         } : null;
         const guide = GUIDES[id] ?? null;
+        const enabled = !!config.addons?.[id], pendingRestart = typeof saved === 'boolean' && saved !== enabled;
+        const missing = enabled ? setupOf(id) : [];
+        const status = statusOf({ enabled, pendingRestart, missing, containers, problems: enabled ? problemsOf(id) : [],
+          requiresOff: enabled ? (a.requires ?? []).filter((r) => !config.addons?.[r]).map(label) : [], hasProbe: !!probes[id], probe: fresh(id) });
         return {
           id, label: a.label, description: a.note, requires: a.requires ?? [],
-          enabled: !!config.addons?.[id],
+          enabled, status,
           guide: guide ? { ...guide, tokens: undefined, sideload: guide.apk ? SIDELOAD : undefined } : null,
           tokens: (guide?.tokens ?? []).map((t) => ({ name: t.name, label: t.label, existingOnly: !!t.existingOnly, saved: !!tokenHas(t.name) })),
           mode: EXTERNAL[id] ? modeOf(id, over) : null,
@@ -89,9 +115,9 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
           devices: id === 'cad' ? devices() : undefined,
           apk: guide?.apk ? apk() : undefined,
           signin: id === 'moneyMatters' && signin ? signin.status() : undefined, // Neon's own sign-in to Money Matters (not a token: an OAuth grant)
-          pendingRestart: typeof saved === 'boolean' && saved !== !!config.addons?.[id],
+          pendingRestart,
           containers,
-          setup: { missing: config.addons?.[id] ? setupOf(id) : [] }, // switched on but nothing behind it yet (an address, a token file)
+          setup: { missing }, // switched on but nothing behind it yet (an address, a token file)
           fields: (FIELDS[id] ?? []).map(({ key, label: l, kind, placeholder, path }) => ({ key, label: l, kind, placeholder, value: String(get(over, path) ?? get(config, path) ?? '') })),
         };
       }),
@@ -123,6 +149,7 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
   }
 
   async function install(id, values = {}) {
+    seen.delete(id);
     if (!Object.hasOwn(catalog, id)) throw fail(404, 'no such add-on');
     const off = (catalog[id].requires ?? []).filter((r) => !config.addons?.[r]);
     if (off.length) throw fail(409, `${label(id)} needs ${off.map(label).join(' and ')} first. Install that, then come back.`, { needs: off });
@@ -154,6 +181,7 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
 
   // Point a module at a service you already run (no containers of ours): switched on, mode external, with the address.
   async function connect(id, values = {}) {
+    seen.delete(id);
     const fields = EXTERNAL[id];
     if (!fields) throw fail(404, 'that add-on cannot be pointed at an existing service from here');
     const clean = checkValues(fields, values), over = readOverlay();
@@ -165,6 +193,7 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
   }
 
   async function disable(id) {
+    seen.delete(id);
     if (!Object.hasOwn(catalog, id)) throw fail(404, 'no such add-on');
     // Anything that needs this one goes off with it, or it would be switched on and unable to work.
     const off = new Set([id]);
@@ -179,8 +208,16 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
   async function test(id) {
     if (!Object.hasOwn(catalog, id)) throw fail(404, 'no such add-on');
     if (!probes[id]) throw fail(404, `there is no connection test for ${label(id)}`);
-    try { const r = await probes[id](); return { ok: !!r.ok, detail: String(r.detail ?? '').slice(0, 400) }; }
-    catch (e) { return { ok: false, detail: `The test could not run: ${String(e.message || e).slice(0, 200)}` }; }
+    return runProbe(id);
+  }
+
+  // Run the live tests that the list is waiting on (the ones whose add-on is on and not blocked by something simpler) and return the list again.
+  // force: test again even where a result is still fresh (the "Check again" button).
+  async function health({ force = false } = {}) {
+    const first = await list();
+    const targets = first.addons.filter((a) => a.enabled && probes[a.id] && (a.status.state === 'checking' || (force && (a.status.state === 'connected' || a.status.fix === 'test'))));
+    await Promise.all(targets.map((a) => runProbe(a.id)));
+    return targets.length ? list() : first;
   }
 
   // Neon reads its configuration once, at start, so a switch takes effect after a restart. The helper answers first and restarts after.
@@ -190,5 +227,5 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
     return r?.ok ? { started: true } : { started: false, reason: String(r?.error ?? 'the host helper is not answering').slice(0, 200) };
   }
 
-  return { list, install, connect, test, disable, restart };
+  return { list, health, install, connect, test, disable, restart };
 }

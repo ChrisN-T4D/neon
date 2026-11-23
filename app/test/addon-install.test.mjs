@@ -272,7 +272,7 @@ test('page: Install shows the plan, installs, waits for Neon to come back, then 
   const fetchImpl = async (url, opts = {}) => {
     if (opts.method === 'POST') { posts.push({ url, body: JSON.parse(opts.body) }); phase = 'restarting'; return { ok: true, json: async () => ({ ok: true, steps: ['Started writing.', 'Switched Writing (module) on.'], restart: { started: true } }) }; }
     if (phase === 'restarting') { phase = 'down'; throw new Error('connection refused'); }
-    const l = listOf(); if (phase === 'down') { phase = 'up'; l.addons.find((a) => a.id === 'writing').enabled = true; l.addons.find((a) => a.id === 'writing').containers.stopped = []; }
+    const l = listOf(); if (phase === 'down') { phase = 'up'; l.addons.find((a) => a.id === 'writing').enabled = true; l.addons.find((a) => a.id === 'writing').containers.stopped = []; l.addons.find((a) => a.id === 'writing').status = { state: 'connected', detail: '', fix: null }; }
     return { ok: true, json: async () => l };
   };
   const p = page(fetchImpl); await p.settle();
@@ -287,7 +287,8 @@ test('page: Install shows the plan, installs, waits for Neon to come back, then 
   await p.settle(); await p.settle(); await p.settle();
   assert.deepEqual(posts, [{ url: '/settings/addons/writing/install', body: { values: {} } }]);
   const after = p.text(p.card('Writing (module)'));
-  assert.match(after, /installed and on/); assert.match(after, /Started writing\./); assert.match(after, /Next steps for Writing/);
+  assert.match(after, /installed and on/); assert.match(after, /Started writing\./); assert.match(after, /connected/);
+  assert.doesNotMatch(after, /Next steps|Finish setting up/, 'nothing is left to do, so no steps are shown');
   assert.ok(p.text(p.host).indexOf('On') >= 0 && p.button(p.card('Writing (module)'), 'Turn off'));
 });
 
@@ -442,16 +443,17 @@ test('page: Memory on but not connected names what is missing and points at the 
 
 test('page: an add-on that is on but not connected says so and has Finish setup, which opens its own tab', async () => {
   const l = listOf({ extra: [
-    { id: 'maintenance', label: 'Maintenance (module)', description: 'Repairs.', enabled: true, requires: [], containers: null, setup: { missing: ['the address of a maintenance channel'] }, fields: [] },
-    { id: 'localModel', label: 'Local model2', description: 'A model.', enabled: true, requires: [], containers: null, setup: { missing: ['a model name'] }, fields: [] }] });
+    { id: 'maintenance', label: 'Maintenance (module)', description: 'Repairs.', enabled: true, requires: [], containers: null, setup: { missing: ['the address of a maintenance channel'] }, status: { state: 'setup', detail: 'Needs the address of a maintenance channel.', fix: null }, fields: [] },
+    { id: 'localModel', label: 'Local model2', description: 'A model.', enabled: true, requires: [], containers: null, setup: { missing: ['a model name'] }, status: { state: 'setup', detail: 'Needs a model name.', fix: null }, fields: [] }] });
   const p = page(async () => ({ ok: true, json: async () => l })); await p.settle();
   const m = p.card('Maintenance (module)'), t = p.text(m);
-  assert.match(t, /not connected yet/); assert.match(t, /Missing: the address of a maintenance channel/);
+  assert.match(t, /needs setup/); assert.match(t, /Needs the address of a maintenance channel\./); assert.doesNotMatch(t, /connected/);
   assert.equal(p.button(m, 'Next steps'), undefined, 'not "Next steps" while the thing is not connected');
   p.button(m, 'Finish setup').onclick(); assert.deepEqual(p.opened, ['maintenance']);
   assert.ok(p.button(m, 'Turn off'));
   p.button(p.card('Local model2'), 'Finish setup').onclick(); assert.deepEqual(p.opened, ['maintenance', 'engines']);
-  assert.ok(p.button(p.card('Terminal'), 'Next steps'), 'a connected add-on still has Next steps');
+  const term = p.text(p.card('Terminal'));
+  assert.match(term, /connected/); assert.equal(p.button(p.card('Terminal'), 'Next steps'), undefined, 'a connected add-on has no Next steps'); assert.equal(p.button(p.card('Terminal'), 'Finish setup'), undefined); assert.equal(p.button(p.card('Terminal'), 'Fix'), undefined); assert.ok(p.button(p.card('Terminal'), 'Turn off'));
 });
 
 // ================= connector guides: what to get, how to connect, and a test that tells the truth =================
@@ -858,7 +860,7 @@ test('the Money Matters list entry carries the sign-in status, and only that car
   assert.equal(GUIDES.moneyMatters.connect.signin, true); assert.ok(GUIDES.moneyMatters.connect.steps.join(' ').includes('Sign Neon in to Money Matters'));
 });
 
-const mmEntry = (signin = { signedIn: false, pending: false, address: true }) => ({ id: 'moneyMatters', label: 'Money Matters (module)', description: 'Finance.', enabled: true, requires: [], mode: 'external', canTest: true, setup: { missing: [] }, fields: [], tokens: [], containers: null, guide: GUIDES.moneyMatters, existing: [{ key: 'url', label: 'Money Matters address', kind: 'url', placeholder: 'https://money.example.com', value: 'https://money.lab' }], signin });
+const mmEntry = (signin = { signedIn: false, pending: false, address: true }) => ({ id: 'moneyMatters', label: 'Money Matters (module)', description: 'Finance.', enabled: true, requires: [], mode: 'external', canTest: true, setup: { missing: [] }, status: { state: 'fix', fix: 'test', detail: 'Neon is not signed in to Money Matters yet.' }, fields: [], tokens: [], containers: null, guide: GUIDES.moneyMatters, existing: [{ key: 'url', label: 'Money Matters address', kind: 'url', placeholder: 'https://money.example.com', value: 'https://money.lab' }], signin });
 
 test('card: Sign Neon in to Money Matters gives a link to open, notices when it is finished, and then offers the test', async () => {
   const calls = []; let phase = 'idle', polls = 0;
@@ -868,7 +870,7 @@ test('card: Sign Neon in to Money Matters gives a link to open, notices when it 
     const l = { helper: true, stack: { defined: ['neon'] }, addons: [mmEntry({ signedIn: phase === 'done', pending: false, address: true })] }; return { ok: true, json: async () => l };
   };
   const p = wizard(fetchImpl); await p.settle();
-  p.button(p.card('Money Matters (module)'), 'Connection and test').onclick(); await p.settle();
+  p.button(p.card('Money Matters (module)'), 'Fix').onclick(); await p.settle();
   let t = p.text(p.card('Money Matters (module)'));
   assert.match(t, /Neon's sign-in to Money Matters/); assert.match(t, /Not signed in yet/); assert.match(t, /press "Sign Neon in to Money Matters" below/); assert.ok(t.includes('./neon login moneymatters'), 'the terminal way is still offered');
   p.button(p.card('Money Matters (module)'), 'Sign Neon in to Money Matters').onclick();
@@ -886,7 +888,7 @@ test('card: while a sign-in waits the link is a real new-tab link, and a sign-in
     return { ok: true, json: async () => ({ helper: true, addons: [mmEntry()] }) };
   };
   const p = wizard(fetchImpl); await p.settle();
-  p.button(p.card('Money Matters (module)'), 'Connection and test').onclick(); await p.settle();
+  p.button(p.card('Money Matters (module)'), 'Fix').onclick(); await p.settle();
   fail = true; p.button(p.card('Money Matters (module)'), 'Sign Neon in to Money Matters').onclick(); await p.settle();
   assert.match(p.text(p.card('Money Matters (module)')), /did not start the sign-in: no authorization server metadata/);
   fail = false; p.button(p.card('Money Matters (module)'), 'Sign Neon in to Money Matters').onclick(); await p.settle();
@@ -899,13 +901,13 @@ test('card: signing out asks first, then signs out; with no address the button i
   const calls = [];
   const fetchImpl = async (url, opts = {}) => { if (opts.method === 'DELETE') { calls.push('delete'); return { ok: true, json: async () => ({ ok: true, restart: { started: true } }) }; } return { ok: true, json: async () => ({ helper: true, addons: [mmEntry({ signedIn: true, pending: false, address: true })] }) }; };
   const p = wizard(fetchImpl); await p.settle();
-  p.button(p.card('Money Matters (module)'), 'Connection and test').onclick(); await p.settle();
+  p.button(p.card('Money Matters (module)'), 'Fix').onclick(); await p.settle();
   p.button(p.card('Money Matters (module)'), 'Sign Neon out').onclick(); await p.settle();
   assert.deepEqual(calls, [], 'asks first'); assert.match(p.text(p.card('Money Matters (module)')), /loses its Money Matters tools/);
   p.button(p.card('Money Matters (module)'), 'Sign Neon out').onclick(); for (let i = 0; i < 3; i++) await p.settle();
   assert.deepEqual(calls, ['delete']); assert.match(p.text(p.card('Money Matters (module)')), /Neon is signed out of Money Matters/);
   const none = wizard(async () => ({ ok: true, json: async () => ({ helper: true, addons: [mmEntry({ signedIn: false, pending: false, address: false })] }) })); await none.settle();
-  none.button(none.card('Money Matters (module)'), 'Connection and test').onclick(); await none.settle();
+  none.button(none.card('Money Matters (module)'), 'Fix').onclick(); await none.settle();
   assert.ok('disabled' in none.button(none.card('Money Matters (module)'), 'Sign Neon in to Money Matters').attrs); assert.match(none.text(none.card('Money Matters (module)')), /has no address yet/);
 });
 
@@ -999,12 +1001,12 @@ test('card: Memory offers to build the vault, explains when it cannot here, and 
   for (const s of ['Build a new vault with Neon', 'I already have a vault', 'memq, which keeps the notes in a git repository', 'Run Memory (module) with Neon', 'leaves out memq, qmd']) assert.ok(t.includes(s), s);
   assert.ok('disabled' in p.button(p.card('Memory (module)'), 'Run Memory (module) with Neon').attrs);
   assert.ok(!p.button(p.card('Memory (module)'), 'Open Settings > Memory'), 'switched off: no link into the tab');
-  const built = wizard(async () => ({ ok: true, json: async () => ({ helper: true, stack: { defined: ['neon', 'memq', 'qmd', 'ocr'] }, addons: [entry({ enabled: true, containers: { services: ['memq', 'qmd'], missing: [], stopped: [], known: true } })] }) })); await built.settle();
-  built.button(built.card('Memory (module)'), 'Connection and test').onclick(); await built.settle();
+  const built = wizard(async () => ({ ok: true, json: async () => ({ helper: true, stack: { defined: ['neon', 'memq', 'qmd', 'ocr'] }, addons: [entry({ enabled: true, status: { state: 'connected', detail: 'The vault answers: 3 notes.', fix: null }, containers: { services: ['memq', 'qmd'], missing: [], stopped: [], known: true } })] }) })); await built.settle();
+  built.button(built.card('Memory (module)'), 'Manage').onclick(); await built.settle();
   assert.ok(!('disabled' in built.button(built.card('Memory (module)'), 'Run Memory (module) with Neon').attrs), 'defined here: the button works');
   built.button(built.card('Memory (module)'), 'Open Settings > Memory').onclick(); assert.deepEqual(built.opened, ['memory'], 'connected: it opens the tab');
-  const broken = wizard(async () => ({ ok: true, json: async () => ({ helper: true, addons: [entry({ enabled: true, setup: { missing: ['the curator token'] }, containers: null })] }) })); await broken.settle();
-  broken.button(broken.card('Memory (module)'), 'Connection and test').onclick(); await broken.settle();
+  const broken = wizard(async () => ({ ok: true, json: async () => ({ helper: true, addons: [entry({ enabled: true, setup: { missing: ['the curator token'] }, status: { state: 'setup', detail: 'Needs the curator token.', fix: null }, containers: null })] }) })); await broken.settle();
+  broken.button(broken.card('Memory (module)'), 'Finish setup').onclick(); await broken.settle();
   assert.ok(!broken.button(broken.card('Memory (module)'), 'Open Settings > Memory'), 'on but not connected: no link into a tab that would send you back here');
 });
 

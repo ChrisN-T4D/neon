@@ -36,7 +36,7 @@
     const box = el('div', { class: 'roles addons-list' });
     host.replaceChildren(box);
     let items = [], helperOk = true, stackDefined = null;
-    let panel = null /* { id, kind: 'install'|'off'|'next'|'guide' } */, values = {}, existing = {}, tokenText = {}, choice = {}, tests = {}, signins = {}, busy = null, notice = null /* { id, tone, text, steps } */, loadError = null;
+    let panel = null /* { id, kind: 'install'|'off'|'next'|'guide' } */, values = {}, existing = {}, tokenText = {}, choice = {}, tests = {}, signins = {}, busy = null, notice = null /* { id, tone, text, steps } */, loadError = null, healthBusy = false, healthFailed = false;
     const byId = (id) => items.find((x) => x.id === id);
     const nameOf = (id) => byId(id)?.label ?? id;
     const send = async (path, body, method = 'POST') => {
@@ -45,21 +45,34 @@
       if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { data });
       return data;
     };
+    const shape = (data) => ({ items: Array.isArray(data?.addons) ? data.addons : [], helper: data?.helper !== false, stack: data?.stack?.defined ?? null }); // the list, and the health answer, come in the same shape
     const fetchList = async () => {
       const r = await fetch('/settings/addons', { credentials: 'same-origin' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json();
-      return { items: Array.isArray(data.addons) ? data.addons : [], helper: data.helper !== false, stack: data.stack?.defined ?? null };
+      return shape(await r.json());
     };
     const adopt = (got) => { items = got.items; helperOk = got.helper; stackDefined = got.stack; };
+    // The server works out one state per add-on (core/addons/status.mjs); the page only shows it.
+    const statusOf = (a) => a.status ?? { state: a.enabled ? 'connected' : 'off', detail: '', fix: null };
     const stateOf = (a) => {
-      const c = a.containers, chips = [];
-      if (a.pendingRestart) chips.push(['warn', a.enabled ? 'turning off, restarting' : 'saved, restarting']);
-      else chips.push([a.enabled ? 'ok' : '', a.enabled ? 'on' : 'off']);
-      if (a.enabled && a.setup?.missing?.length) chips.push(['warn', 'not connected yet']);
-      if (c?.missing?.length) chips.push(['warn', 'containers not defined here']);
-      else if (a.enabled && c?.known && c.stopped.length) chips.push(['warn', 'containers stopped']);
-      return chips;
+      switch (statusOf(a).state) {
+        case 'off': return [['', 'off'], ...(a.containers?.missing?.length ? [['warn', 'containers not defined here']] : [])];
+        case 'restarting': return [['warn', a.enabled ? 'turning off, restarting' : 'saved, restarting']];
+        case 'setup': return [['warn', 'needs setup']];
+        case 'fix': return [['bad', 'needs fixing']];
+        case 'checking': return [healthFailed ? ['warn', 'could not check'] : ['', 'checking…']];
+        default: return [['ok', 'connected']];
+      }
+    };
+    const rank = { fix: 0, setup: 1, restarting: 2, checking: 3, connected: 4 }; // what needs you comes first
+    // The live tests (Home Assistant, Railway, the vault...) reach out to the service, so they run here, once the list is up, and the chips fill in.
+    const checkHealth = async (force = false) => {
+      if (healthBusy) return;
+      healthBusy = true; healthFailed = false; render();
+      try { adopt(shape(await send('/settings/addons/health', { force }))); } catch { healthFailed = true; }
+      healthBusy = false;
+      if (items.some((a) => statusOf(a).state === 'checking')) healthFailed = true; // never ask twice in a row for the same thing
+      render();
     };
     // Why a container cannot be started here, in words: Neon only starts what this installation's Compose files define.
     const whyNot = (a) => {
@@ -96,7 +109,7 @@
         }
         busy = { id, text: 'Restarting Neon…' }; render();
         const ok = await waitForRestart(id, wantOn);
-        busy = null; panel = inGuide ? panel : (ok && wantOn ? { id, kind: 'next' } : null);
+        busy = null; panel = inGuide ? panel : (ok && wantOn && statusOf(byId(id) ?? {}).state === 'setup' ? { id, kind: 'next' } : null);
         notice = ok ? { id, tone: 'ok', text: wantOn ? (inGuide ? `${nameOf(id)} is switched on and Neon has restarted. Test it below.` : `${nameOf(id)} is installed and on.`) : `${nameOf(id)} is off.`, steps }
           : { id, tone: 'warn', text: 'Saved, but Neon has not come back yet. Reload this page in a minute; if it stays down, check ./neon logs neon.', steps };
       } catch (error) {
@@ -107,6 +120,14 @@
     const testIt = async (a) => {
       tests[a.id] = { pending: true }; render();
       try { tests[a.id] = await send(`/settings/addons/${encodeURIComponent(a.id)}/test`); } catch (error) { tests[a.id] = { ok: false, detail: error.message }; }
+      try { adopt(await fetchList()); } catch { /* the result above is still shown */ } // the test updated the row's state on the server
+      render();
+    };
+    // Fix > Test again: ask the server to test once more (ignoring a recent result), then say what came out.
+    const recheck = async (a) => {
+      tests[a.id] = { pending: true }; render();
+      try { adopt(shape(await send('/settings/addons/health', { force: true }))); delete tests[a.id]; } catch (error) { tests[a.id] = { ok: false, detail: error.message }; }
+      if (statusOf(byId(a.id) ?? {}).state === 'connected') { panel = null; notice = { id: a.id, tone: 'ok', text: `${a.label} is connected.` }; }
       render();
     };
     const saveToken = async (a, t) => {
@@ -284,52 +305,87 @@
           el('button', { class: 'btn pri', type: 'button', text: `Turn off ${a.label}`, onclick: () => run(a.id, 'off') }),
           el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => { panel = null; render(); } })));
     };
+    // Fix: what is wrong, in words, and the ways out. Which of these appear depends on what is wrong and what the add-on can do.
+    const fixIt = (a) => {
+      const st = statusOf(a); notice = null;
+      if (st.fix === 'start') panel = { id: a.id, kind: 'install' };
+      else if (st.fix === 'test' && a.guide) { tests[a.id] = { ok: false, detail: st.detail }; panel = { id: a.id, kind: 'guide' }; }
+      else if (st.fix === 'test' && next[a.id]?.tab) return S.open(next[a.id].tab);
+      else panel = { id: a.id, kind: 'fix' };
+      render();
+    };
+    const fixPanel = (a) => {
+      const st = statusOf(a), info = next[a.id], why = st.fix === 'containers-missing' ? whyNot(a) : null, r = tests[a.id];
+      const needed = st.fix === 'requires' ? (a.requires ?? []).filter((id) => byId(id) && !byId(id).enabled) : [];
+      const steps = st.fix === 'problems' ? info?.steps : null; // the how-to is only a fix when the add-on's own list is what is wrong
+      return el('div', { class: 'addons-guide' },
+        el('h3', { text: `Fix ${a.label}` }),
+        el('div', { class: 'warnbar', role: 'alert', text: st.detail || 'Something is wrong, but Neon could not say what.' }),
+        why ? el('p', { class: 'sub', text: why }) : null,
+        steps?.length ? el('ol', {}, steps.map((step) => el('li', { text: step }))) : null,
+        resultLine(r),
+        el('div', { class: 'addons-actions' },
+          ...needed.map((id) => el('button', { class: 'btn pri', type: 'button', text: `${byId(id).guide ? 'Set up' : 'Install'} ${nameOf(id)}`, onclick: () => { panel = { id, kind: byId(id).guide ? 'guide' : 'install' }; notice = null; render(); box.querySelector?.(`[data-addon="${id}"]`)?.scrollIntoView?.({ block: 'start' }); } })),
+          a.canTest ? el('button', { class: 'btn pri', type: 'button', text: 'Test again', disabled: r?.pending ? true : null, onclick: () => recheck(a) }) : null,
+          info?.tab ? el('button', { class: 'btn', type: 'button', text: 'Open settings', onclick: () => S.open(info.tab) }) : null,
+          a.guide && a.existing ? el('button', { class: 'btn', type: 'button', text: 'I already run it', onclick: () => { choice[a.id] = 'have'; panel = { id: a.id, kind: 'guide' }; render(); } }) : null,
+          el('button', { class: 'btn', type: 'button', text: 'Turn off', onclick: () => { panel = { id: a.id, kind: 'off' }; render(); } }),
+          el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => { panel = null; render(); } })));
+    };
     const nextPanel = (a) => {
       const info = next[a.id] ?? { steps: ['Nothing else to set up.'] };
       const action = info.tab ? el('button', { class: 'btn pri', type: 'button', text: info.tab === 'devices' ? 'Open device pairing' : 'Open settings', onclick: () => S.open(info.tab) }) : null;
       return el('div', { class: 'addons-guide' },
-        el('h3', { text: `Next steps for ${a.label}` }),
+        el('h3', { text: `Finish setting up ${a.label}` }),
+        statusOf(a).detail ? el('p', { class: 'sub', text: statusOf(a).detail }) : null,
         el('ol', {}, (info.steps ?? ['Nothing else to set up.']).map((step) => el('li', { text: step }))),
         el('div', { class: 'addons-actions' }, action, el('button', { class: 'btn', type: 'button', text: 'Close', onclick: () => { panel = null; render(); } })));
     };
     const card = (a) => {
       const working = busy?.id === a.id, open = panel?.id === a.id ? panel.kind : null, note = notice?.id === a.id ? notice : null;
       const act = (text, kind, cls = 'btn') => el('button', { class: cls, type: 'button', text, disabled: busy ? true : null, onclick: () => { panel = { id: a.id, kind }; notice = null; render(); } });
-      const stopped = a.enabled && a.containers?.known && a.containers.stopped.length && !a.containers.missing.length;
-      const unfinished = a.enabled && a.setup?.missing?.length && next[a.id]?.tab && !a.guide; // on, but nothing behind it: its own tab says what is missing
-      const guided = !!a.guide;
-      return el('article', { class: 'addons-card' },
+      const st = statusOf(a), guided = !!a.guide;
+      // One main action, by state: nothing on a connected add-on (it just works), Finish setup when something is missing, Fix when something is wrong.
+      const finish = guided ? act('Finish setup', 'guide', 'btn pri')
+        : next[a.id]?.tab ? el('button', { class: 'btn pri', type: 'button', text: 'Finish setup', disabled: busy ? true : null, onclick: () => S.open(next[a.id].tab) }) : act('Finish setup', 'next', 'btn pri');
+      const actions = st.state === 'off' ? [guided ? act('Set up', 'guide', 'btn pri') : act('Install', 'install', 'btn pri')]
+        : st.state === 'restarting' ? []
+        : [st.state === 'setup' ? finish : st.state === 'fix' ? el('button', { class: 'btn pri', type: 'button', text: 'Fix', disabled: busy ? true : null, onclick: () => fixIt(a) }) : null,
+          guided && (st.state === 'connected' || st.state === 'checking') ? act('Manage', 'guide') : null,
+          act('Turn off', 'off')];
+      return el('article', { class: 'addons-card', 'data-addon': a.id },
         el('div', { class: 'addons-card-head' }, el('strong', { text: a.label }), stateOf(a).map(([tone, text]) => el('span', { class: `chip ${tone}`.trim(), text }))),
         el('p', { class: 'sub', text: a.description || '' }),
-        a.requires?.length ? el('p', { class: 'sub', text: `Requires: ${a.requires.map(nameOf).join(', ')}.` }) : null,
-        a.enabled && a.setup?.missing?.length ? el('p', { class: 'sub', text: `Not connected yet. Missing: ${a.setup.missing.join('; ')}.` }) : null,
+        a.requires?.length && st.state === 'off' ? el('p', { class: 'sub', text: `Requires: ${a.requires.map(nameOf).join(', ')}.` }) : null,
+        st.state === 'setup' || st.state === 'connected' ? (st.detail ? el('p', { class: 'sub', role: 'status', text: st.detail }) : null) : null,
+        st.state === 'fix' ? el('div', { class: 'warnbar', role: 'alert', text: st.detail }) : null,
         working ? el('p', { class: 'sub', role: 'status', text: busy.text }) : null,
         note ? el('div', { class: note.tone === 'ok' ? 'sub' : 'warnbar', role: note.tone === 'ok' ? 'status' : 'alert' }, note.text, note.steps?.length ? el('ul', {}, note.steps.map((s) => el('li', { text: s }))) : null) : null,
-        working ? null : el('div', { class: 'addons-actions' },
-          guided ? [act(a.enabled ? 'Connection and test' : 'Set up', 'guide', 'btn pri'), a.enabled ? act('Turn off', 'off') : null]
-            : a.enabled ? [stopped ? act('Start containers', 'install', 'btn pri') : null,
-              unfinished ? el('button', { class: 'btn pri', type: 'button', text: 'Finish setup', disabled: busy ? true : null, onclick: () => S.open(next[a.id].tab) }) : act('Next steps', 'next'),
-              act('Turn off', 'off')] : act('Install', 'install', 'btn pri')),
+        working ? null : el('div', { class: 'addons-actions' }, ...actions),
         !working && open === 'guide' && guided ? guidePanel(a) : null,
         !working && open === 'install' ? installPanel(a) : null,
         !working && open === 'off' ? offPanel(a) : null,
-        !working && open === 'next' ? nextPanel(a) : null);
+        !working && open === 'next' ? nextPanel(a) : null,
+        !working && open === 'fix' ? fixPanel(a) : null);
     };
     function render() {
-      if (loadError) { box.replaceChildren(el('div', { class: 'warnbar', role: 'alert', text: `Could not load add-ons: ${loadError}` }), el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: load })); return; }
+      if (loadError) { box.replaceChildren(el('div', { class: 'warnbar', role: 'alert', text: `Could not load add-ons: ${loadError}` }), el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: () => load() })); return; }
       const section = (title, list, empty) => el('section', { class: 'addons-section' }, el('h3', { text: title }), ...(list.length ? list.map(card) : [el('p', { class: 'sub', text: empty })]));
       box.replaceChildren(...[
         el('p', { class: 'sub', text: 'Install switches an add-on on, starts the containers it runs in, and restarts Neon. Add-ons that connect to something outside Neon (Home Assistant, Nextcloud, Railway, CAD, Money Matters, the phone) walk you through getting it and connecting it.' }),
         helperOk ? null : el('div', { class: 'warnbar', role: 'alert', text: 'The host helper is not answering, so add-ons that run in containers cannot be started from here. Run ./neon setup on the host to install it.' }),
-        section('On', items.filter((a) => a.enabled), 'No add-ons are on.'),
+        section('On', items.filter((a) => a.enabled).map((a, i) => [a, i]).sort((x, y) => (rank[statusOf(x[0]).state] ?? 9) - (rank[statusOf(y[0]).state] ?? 9) || x[1] - y[1]).map(([a]) => a), 'No add-ons are on.'),
         section('Available to install', items.filter((a) => !a.enabled), 'Everything is installed.'),
-        el('button', { class: 'btn', type: 'button', text: 'Check again', disabled: busy ? true : null, onclick: load })].filter(Boolean)); // replaceChildren would print a null as the word "null"
+        el('button', { class: 'btn', type: 'button', text: 'Check again', disabled: busy || healthBusy ? true : null, onclick: () => load(true) })].filter(Boolean)); // replaceChildren would print a null as the word "null"
+      if (!healthBusy && !healthFailed && items.some((a) => statusOf(a).state === 'checking')) checkHealth();
     }
-    async function load() {
+    async function load(force = false) {
       box.replaceChildren(el('p', { class: 'sub', text: 'Loading add-ons…' }));
+      healthFailed = false;
       try { adopt(await fetchList()); loadError = null; }
       catch (error) { loadError = error.message; }
       render();
+      if (force && !loadError) await checkHealth(true); // "Check again" also tests every connection again, ignoring a recent result
     }
     load();
     return { dirty: () => false };

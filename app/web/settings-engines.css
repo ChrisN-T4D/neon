@@ -28,3 +28,5 @@
 .addons-links{margin:0;display:flex;gap:14px;flex-wrap:wrap;font-size:.86rem}.addons-ok{margin:0;padding:8px 12px;border:1px solid var(--ok);border-radius:9px;background:var(--ok-soft);color:var(--ok);font-size:.86rem}.addons-hash{font:.72rem var(--mono);overflow-wrap:anywhere}.addons-token{display:grid;gap:6px}.addons-field select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;font:inherit}
 .addons-signin{display:grid;gap:8px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px}.addons-signin .addons-actions{align-items:center}
 .addons-field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;font:inherit;resize:vertical}.addons-guide progress{width:100%}.addons-guide h4{margin:8px 0 0;font-size:.9rem}
+/* the app puts a warning bar at the top of a phone screen (app.css); inside an add-on card the problem belongs under its name */
+.addons-card .warnbar,.addons-guide .warnbar{order:0}
