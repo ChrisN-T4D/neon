@@ -6,6 +6,7 @@
 /authelia/config/
 /traefik/dynamic/
 /workspace/
+/downloads/
 node_modules/
 *.log
 __pycache__/

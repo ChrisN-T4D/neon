@@ -11,9 +11,12 @@
 import { homedir } from 'node:os';
 import { readFileSync, writeFileSync, renameSync, chmodSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
+import { config } from '../core/config/index.mjs';
 
 // The Money Matters module's MCP endpoint (NEON_MONEYMATTERS_URL, https://money.<your domain>, set by ./neon setup).
-export const SERVICES = { moneymatter: { resource: `${(process.env.NEON_MONEYMATTERS_URL || 'https://money.localhost').replace(/\/$/, '')}/mcp`, clientName: 'Neon', withhold: ['finance:delete'] } };
+// An address saved in Settings > Add-ons (Money Matters you run yourself) wins over the bundled one's.
+const savedMm = (() => { try { const m = config.modules?.moneyMatters; return m?.mode === 'external' && m.url ? m.url : ''; } catch { return ''; } })();
+export const SERVICES = { moneymatter: { resource: `${(savedMm || process.env.NEON_MONEYMATTERS_URL || 'https://money.localhost').replace(/\/$/, '')}/mcp`, clientName: 'Neon', withhold: ['finance:delete'] } };
 const b64u = (b) => Buffer.from(b).toString('base64url');
 const sameOrigin = (a, b) => new URL(a).origin === new URL(b).origin;
 const jsonOrThrow = async (r, what) => { const t = await r.text(); let j; try { j = JSON.parse(t); } catch { j = null; } if (!r.ok || !j) throw new Error(`${what}: HTTP ${r.status}${j?.error ? ` ${String(j.error).slice(0, 80)}` : ''}`); return j; };

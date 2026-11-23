@@ -2,13 +2,71 @@
 import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineStatus } from '../../engines/engine-roles.mjs';
 import { explainPath } from '../../policy/policy.mjs';
 import { NEXT } from './next.mjs';
+import { ADDONS, config } from '../../config/index.mjs';
 
-export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, json, body }, { req, res, url, parts, who }) {
+export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, addonControl, apkStore, moneyMattersSignin, audit, nodes, json, body }, { req, res, url, parts, who }) {
+      if (parts[0] === 'downloads' && parts.length === 2 && req.method === 'GET') { // the phone app's installer, for the signed-in person only (it is not a secret, but it is not a public file server either)
+        if (parts[1] !== 'neon-phone.apk' || !apkStore) return json(res, 404, { error: 'not found' });
+        if (who.kind !== 'ui') return json(res, 403, { error: 'downloads are for the signed-in user only' });
+        const f = apkStore.open(); if (!f) return json(res, 404, { error: 'the phone app file has not been added to this install yet' });
+        res.writeHead(200, { 'content-type': 'application/vnd.android.package-archive', 'content-length': f.size, 'content-disposition': 'attachment; filename="neon-phone.apk"', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        await new Promise((resolve) => { f.stream.on('error', () => { res.destroy(); resolve(); }); f.stream.on('end', resolve); res.on('close', () => { f.stream.destroy(); resolve(); }); f.stream.pipe(res); });
+        return undefined;
+      }
+      if (parts[0] === 'settings' && parts[1] === 'addons') {
+        if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });
+        if (!parts[2] && req.method === 'GET') {
+          if (addonControl) { try { return json(res, 200, await addonControl.list()); } catch (e) { return json(res, 500, { error: String(e.message || e).slice(0, 300) }); } }
+          return json(res, 200, { addons: Object.entries(ADDONS).map(([id, a]) => ({ id, label: a.label, description: a.note, enabled: !!config.addons?.[id], requires: a.requires ?? [] })) });
+        }
+        // Neon's sign-in to Money Matters, by click: GET status; POST starts it (returns the link to open); DELETE signs Neon out. The browser comes back through
+        // /oauth/callback/moneymatter (pages.mjs), which finishes it. Signing in or out restarts Neon, which loads or drops the Money Matters tools only at start.
+        if (parts[2] === 'moneyMatters' && parts[3] === 'signin' && !parts[4]) {
+          if (!moneyMattersSignin) return json(res, 404, { error: 'the Money Matters sign-in is not available here' });
+          try {
+            if (req.method === 'GET') return json(res, 200, moneyMattersSignin.status());
+            if (req.method === 'POST') {
+              const origin = config.publicUrl ? new URL(config.publicUrl).origin : `${String(req.headers['x-forwarded-proto'] ?? 'http').split(',')[0].trim()}://${String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim()}`;
+              const r = await moneyMattersSignin.begin({ origin });
+              audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: 'moneymatters-signin-start', summary: 'moneyMatters' });
+              return json(res, 200, { url: r.url });
+            }
+            if (req.method === 'DELETE') {
+              const had = moneyMattersSignin.signOut();
+              audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: 'moneymatters-signout', summary: 'moneyMatters' });
+              return json(res, 200, { ok: true, wasSignedIn: had, restart: had && addonControl ? await addonControl.restart() : { started: false, reason: 'nothing to drop' } });
+            }
+          } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 400) }); }
+          return json(res, 404, { error: 'not found' });
+        }
+        // POST /settings/addons/<id>/install   { values? }  run it with Neon (its containers), switch on, save the values;
+        //      /connect  { values }  point it at a service you already run;   /disable;   all three save, then restart Neon so the switch applies.
+        //      /test  check the saved connection (nothing is changed, nothing restarts).
+        if (addonControl && parts[2] && ['install', 'connect', 'disable', 'test'].includes(parts[3]) && !parts[4] && req.method === 'POST') {
+          try {
+            if (parts[3] === 'test') return json(res, 200, await addonControl.test(parts[2]));
+            const values = parts[3] === 'disable' ? {} : ((await body(req, 4000))?.values ?? {});
+            const done = parts[3] === 'install' ? await addonControl.install(parts[2], values) : parts[3] === 'connect' ? await addonControl.connect(parts[2], values) : await addonControl.disable(parts[2]);
+            audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: parts[3], summary: parts[2] });
+            const restart = await addonControl.restart();
+            return json(res, 200, { ...done, restart });
+          } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 400), ...(e.code ? { code: e.code } : {}), ...(e.field ? { field: e.field } : {}), ...(e.needs ? { needs: e.needs } : {}) }); }
+        }
+        return json(res, 404, { error: 'not found' });
+      }
       if (parts[0] === 'settings' && parts[1] === 'engines') {
         if (!engineControl) return json(res, 404, { error: 'engine controls are not configured' });
         if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });
         try {
-          if (!parts[2] && req.method === 'GET') return json(res, 200, await engineControl.status());
+          if (!parts[2] && req.method === 'GET') {
+            const status = await engineControl.status(), reports = new Map((nodes?.reports?.() ?? []).map((r) => [r.id, r]));
+            const devices = (nodes?.registry?.list?.() ?? []).filter((n) => !['workspace', 'sandbox', 'sandbox-net', 'browser', 'engines'].includes(n.id));
+            status.nodes = devices.map((n) => {
+              const online = !!nodes.online(n.id), r = reports.get(n.id), fresh = !!r && Date.now() - r.at <= 60000;
+              return { id: n.id, online, report: online && fresh ? { available: r.available, unavailableEngines: r.unavailableEngines, models: r.models.map(({ id, engine, running, concurrency }) => ({ id, engine, running, concurrency })) } : null };
+            });
+            return json(res, 200, status);
+          }
           if (parts[2] === 'login' && parts[3] === 'start' && req.method === 'POST') return json(res, 202, await engineControl.startLogin(await body(req, 10000)) ?? { error: 'engine is not answering' });
           if (parts[2] === 'login' && parts[3] === 'cancel' && req.method === 'POST') return json(res, 200, await engineControl.cancelLogin(parts[4]) ?? { cancelled: false });
           if (parts[2] === 'login' && parts[3] === 'events' && req.method === 'GET') {

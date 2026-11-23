@@ -1,0 +1,30 @@
+/* Settings > Engines */
+.engines-settings{padding:12px 16px 20px;display:grid;gap:10px;max-height:78vh;overflow:auto}
+.engines-settings > .sub{margin:0 0 2px;color:var(--muted);font-size:.82rem}
+.engine-card{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);min-width:0}
+.engine-card h3{margin:0;font:700 .95rem var(--sans)}
+.engine-card .chip{justify-self:start}
+.engine-card .engine-why,.engine-card p.sub{grid-column:1/-1;margin:0;color:var(--muted);font-size:.82rem;overflow-wrap:anywhere}
+.engine-card > .btn{justify-self:start}
+.engine-card > label{grid-column:1/-1;display:grid;gap:5px;color:var(--muted);font:600 .8rem var(--sans)}
+.engine-card input,.engine-card select{box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);font:400 .86rem var(--sans)}
+.engine-card input:focus-visible,.engine-card select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.engine-card > .btn + .btn{grid-column:2;justify-self:end}
+.engines-settings .roles-status{color:var(--fg);overflow-wrap:anywhere}
+@media (max-width:720px){.engines-settings{padding:10px 12px 16px}.engine-card{padding:10px}.engine-card input,.engine-card select{min-height:40px;font-size:.9rem}}
+
+.engines-heading{margin:10px 0 0;font:700 .9rem var(--sans);color:var(--muted)}
+
+.setup-form{display:grid;gap:8px;max-width:640px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}
+.setup-form .sub{margin:0;line-height:1.45}.setup-form .roles-in{margin:0}.setup-form .btn{justify-self:start}.setup-form [hidden]{display:none}
+
+.addons-section{display:grid;gap:8px}.addons-section h3{margin:8px 0 0;font-size:.95rem}.addons-card{display:grid;gap:6px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}.addons-card-head{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}.addons-card .sub{margin:0;line-height:1.4}
+
+.addons-card>.btn{justify-self:start}.addons-guide{display:grid;gap:12px;max-width:720px;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--panel2)}.addons-guide h3,.addons-guide p,.addons-guide ol{margin:0}.addons-guide ol{padding-left:22px;line-height:1.6}.addons-guide>.btn{justify-self:start}
+.addons-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.addons-guide ul{margin:0;padding-left:20px;line-height:1.6}.addons-card .warnbar ul{margin:4px 0 0;padding-left:20px}.addons-field{display:grid;gap:4px;font-size:.84rem}.addons-field span{color:var(--muted)}.addons-field input{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;font:inherit}
+.addons-wizard{max-width:760px}.addons-step{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}.addons-step h4{margin:0;font-size:.92rem}
+.addons-choices{display:flex;gap:8px;flex-wrap:wrap}.addons-choice{display:flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--line);border-radius:99px;cursor:pointer;font-size:.84rem}.addons-choice.on{border-color:var(--accent,#7c5cff);background:var(--panel2)}
+.addons-steps{margin:0;padding-left:22px;line-height:1.6;display:grid;gap:6px}.addons-code{display:flex;gap:8px;align-items:center;margin-top:4px;flex-wrap:wrap}.addons-code code{padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);font:.8rem var(--mono);overflow-wrap:anywhere}
+.addons-links{margin:0;display:flex;gap:14px;flex-wrap:wrap;font-size:.86rem}.addons-ok{margin:0;padding:8px 12px;border:1px solid var(--ok);border-radius:9px;background:var(--ok-soft);color:var(--ok);font-size:.86rem}.addons-hash{font:.72rem var(--mono);overflow-wrap:anywhere}.addons-token{display:grid;gap:6px}.addons-field select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;font:inherit}
+.addons-signin{display:grid;gap:8px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px}.addons-signin .addons-actions{align-items:center}
+.addons-field textarea{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;font:inherit;resize:vertical}.addons-guide progress{width:100%}.addons-guide h4{margin:8px 0 0;font-size:.9rem}

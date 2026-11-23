@@ -14,7 +14,38 @@
     const localRow = (s) => { const base = el('input', { type: 'url', value: s?.baseUrl || '', placeholder: 'http://ollama:11434/v1', autocomplete: 'off', 'aria-label': 'Local model base URL' }); const model = el('input', { type: 'text', value: s?.model || '', placeholder: 'model name', autocomplete: 'off', 'aria-label': 'Local model name' }); const runner = el('select', { 'aria-label': 'Private chat runner' }, el('option', { value: 'opencode', text: 'OpenCode' }), el('option', { value: 'direct', text: 'Direct local' })); runner.value = s?.runner || 'opencode'; const key = el('input', { type: 'password', value: '', placeholder: s?.hasKey ? 'Key saved; leave blank to keep it' : 'optional API key', autocomplete: 'new-password', 'aria-label': 'Local model API key' }); const save = el('button', { class: 'btn pri', type: 'button', text: 'Save', onclick: async () => { try { const r = await api('/settings/engines/local', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ baseUrl: base.value, model: model.value, runner: runner.value, ...(key.value ? { apiKey: key.value } : {}) }) }); note.textContent = `${r.applies}; test the local model.`; await refresh(); } catch (e) { note.textContent = e.message; } } }); const test = el('button', { class: 'btn', type: 'button', text: 'Test', onclick: async () => { note.textContent = 'Testing local model…'; try { const r = await api('/settings/engines/local-test', { method: 'POST' }); note.textContent = r.ok ? `Local model replied: ${r.reply || '(empty reply)'}` : r.error; await refresh(); } catch (e) { note.textContent = e.message; } } }); return el('section', { class: 'engine-card' }, el('h3', { text: 'Local model' }), chipFor(s), el('label', {}, 'Base URL', base), el('label', {}, 'Model', model), el('label', {}, 'API key (optional)', key), el('label', {}, 'Private chat runner', runner), save, test); };
     const row = (id, s) => { const av = s.availability ?? { state: 'setup', action: s.installed ? 'signin' : 'install' }; const text = av.state === 'setup' ? 'Set up' : av.action === 'signin' ? 'Sign in again' : av.action === 'restart' ? 'Restart engines' : 'Reinstall'; const helperAct = av.action === 'restart' ? 'restart-engines' : 'install-engines'; const a = av.state === 'available' || av.action === 'none' ? null : av.action === 'signin' ? el('button', { class: 'btn pri', type: 'button', text, onclick: () => signIn(id) }) : el('button', { class: av.state === 'setup' ? 'btn pri' : 'btn', type: 'button', text, onclick: () => action(helperAct, `${text} for ${names[id]}? This ${av.action === 'restart' ? 'restarts' : 'starts'} the engines container.`) }); return el('section', { class: 'engine-card' }, el('h3', { text: names[id] }), chipFor(s), a); };
     const addonRow = (id, s) => el('section', { class: 'engine-card' }, el('h3', { text: id === 'board' ? 'Job Board agents' : 'Maintenance agents' }), el('span', { class: 'chip', text: 'installed' }), el('p', { class: 'sub', text: 'Each agent keeps its own sign-in in its own container.' }), el('p', { class: 'sub', text: s.signInCommand }));
-    const render = () => { const es = current?.engines ?? {}; box.replaceChildren(...[el('p', { class: 'sub', text: 'Sign-ins stay in each engine container. Status is live and checked after every action.' }), ...['claude', 'codex', 'opencode'].filter((id) => es[id]).map((id) => row(id, es[id])), localRow(es.localModel ?? {}), ...['board', 'maintenance'].filter((id) => es[id]).map((id) => addonRow(id, es[id])), current?.helper?.available ? null : el('div', { class: 'warnbar', text: `Host helper unavailable. Run ${current?.helper?.command || './neon setup'} on the host, then refresh.` }), note].filter(Boolean)); };
+    const nodeRow = (n) => {
+      const card = [el('h3', { text: n.id }), el('span', { class: 'chip' + (n.online ? ' ok' : ''), text: n.online ? 'connected' : 'disconnected' })];
+      if (n.online && !n.report) card.push(el('p', { class: 'sub', text: 'No current engine report.' }));
+      if (n.online && n.report) {
+        const models = n.report.models || [];
+        if (!models.length) card.push(el('p', { class: 'sub', text: 'No engines reported.' }));
+        for (const m of models) {
+          const down = n.report.available === false || (n.report.unavailableEngines || []).includes(m.engine);
+          card.push(el('p', { class: 'sub', text: (m.engine || 'Unknown engine') + ' · ' + m.id + ' · ' + (down ? 'unavailable' : m.running > 0 ? 'running' : 'available') }));
+        }
+      }
+      return el('section', { class: 'engine-card' }, card);
+    };
+    const render = () => {
+      const es = current?.engines ?? {}, nodes = current?.nodes ?? [];
+      const strata = nodes.flatMap((n) => n.online && n.report ? n.report.models.filter((m) => String(m.engine).toLowerCase() === 'strata').map((m) => ({ node: n, model: m })) : []);
+      const strataCard = el('section', { class: 'engine-card' }, el('h3', { text: 'Strata' }),
+        el('span', { class: 'chip' + (strata.some(({ node }) => node.report.available !== false && !(node.report.unavailableEngines || []).includes('strata')) ? ' ok' : ''), text: strata.length ? 'reported' : 'not reported' }),
+        ...strata.map(({ node, model }) => el('p', { class: 'sub', text: node.id + ' · ' + model.id + ' · ' + (node.report.available === false || (node.report.unavailableEngines || []).includes(model.engine) ? 'unavailable' : model.running > 0 ? 'running' : 'available') })),
+        strata.length ? null : el('p', { class: 'sub', text: 'No connected node currently reports Strata.' }));
+      box.replaceChildren(...[
+        el('p', { class: 'sub', text: 'Sign-ins stay in each engine container. Status is checked when this page opens and after each action.' }),
+        el('h2', { class: 'engines-heading', text: 'Local engines' }), strataCard, localRow(es.localModel ?? {}),
+        es.opencode ? row('opencode', es.opencode) : null,
+        el('h2', { class: 'engines-heading', text: 'Cloud engines' }),
+        ...['claude', 'codex'].filter((id) => es[id]).map((id) => row(id, es[id])),
+        el('h2', { class: 'engines-heading', text: 'Nodes' }),
+        ...(nodes.length ? nodes.map(nodeRow) : [el('p', { class: 'sub', text: 'No paired nodes.' })]),
+        ...['board', 'maintenance'].filter((id) => es[id]).map((id) => addonRow(id, es[id])),
+        current?.helper?.available ? null : el('div', { class: 'warnbar', text: `Host helper unavailable. Run ${current?.helper?.command || './neon setup'} on the host, then refresh.` }), note
+      ].filter(Boolean));
+    };
     host.replaceChildren(box); refresh(); return { dirty: () => false };
   }
   window.neonSettings?.register({ id: 'engines', label: 'Engines', mount });

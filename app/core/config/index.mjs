@@ -76,6 +76,15 @@ export function loadConfig(file = `${CFG_DIR}/neon.json`) {
     checkConfig(local, localFile);
     if (local.localModel) saved.localModel = { ...(saved.localModel ?? {}), ...local.localModel };
   }
+  // What you switch on by clicking in Settings > Add-ons is written to addons.json (never by ./neon setup, never copied in from the host), so it survives
+  // a host config refresh the same way. It wins for the switches and values it names. ./neon addons clears it: the host's pick is then the whole story.
+  const clickFile = join(dirname(file), 'addons.json');
+  if (existsSync(clickFile)) {
+    let over; try { over = JSON.parse(readFileSync(clickFile, 'utf8')); } catch (e) { throw new Error(`${clickFile} is not valid JSON (${e.message}). Delete it to go back to the host's add-on choices.`); }
+    checkConfig(over, clickFile);
+    for (const k of ['addons', 'homeAssistant', 'nextcloud']) if (over[k]) saved[k] = { ...(saved[k] ?? {}), ...over[k] };
+    if (over.modules) saved.modules = { ...(saved.modules ?? {}), ...Object.fromEntries(Object.entries(over.modules).map(([m, v]) => [m, { ...(saved.modules?.[m] ?? {}), ...v }])) };
+  }
   const merged = { ...DEFAULTS, ...saved };
   for (const k of ['owner', 'addons', 'localModel', 'websearch', 'homeAssistant', 'nextcloud', 'remotes', 'slots', 'modules']) merged[k] = { ...DEFAULTS[k], ...(saved[k] ?? {}) };
   if (process.env.NEON_OWNER) merged.owner.name = process.env.NEON_OWNER;

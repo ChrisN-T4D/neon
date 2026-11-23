@@ -9,8 +9,10 @@ services:
       NEON_GATEWAY_URL: http://neon:8791/mcp/shell
       NEON_TERM_SOCKET: /run/neon-term/term.sock
       NEON_SEARXNG_URL: http://192.168.1.20:8888
+      NEON_APK_DIR: /run/neon-apk
     volumes:
       - ./workspace:/home/neon/workspace:ro
+      - ./downloads:/run/neon-apk:ro # the phone app's installer (neon-phone.apk), offered on the Phone add-on's card
       - instructions:/run/neon-instructions
       - ./secrets/nodes:/run/secrets/nodes:ro
       - ./secrets/engines:/run/secrets/engines:ro

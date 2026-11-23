@@ -3,7 +3,23 @@
   "label": "Phone",
   "default": false,
   "summary": "Your Android phone as a device: Neon can notify, speak, ring, launch apps, read notifications (private model only) and send SMS after your tap; approval cards arrive as notifications; the phone app asks Neon questions.",
-  "compose": { "profile": "phone", "services": ["phone-gateway"] },
-  "gateway": { "upstream": "phone", "tools": "phone_*" },
+  "compose": {
+    "profile": "phone",
+    "services": [
+      "phone-gateway"
+    ],
+    "secrets": {
+      "dir": "phone",
+      "files": [
+        "neon_token",
+        "ask_token",
+        "admin_token"
+      ]
+    }
+  },
+  "gateway": {
+    "upstream": "phone",
+    "tools": "phone_*"
+  },
   "install": "README.md"
 }

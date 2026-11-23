@@ -41,8 +41,8 @@ export function createEngineControl({ engines = null, home, localModel = null, c
     const lmConfigured = !!(localModel?.baseUrl && localModel?.model);
     const [r, helperStatus, probe] = await Promise.all([agent('/status'), helper({ action: 'status' }), lmConfigured ? probeLocal() : null]);
     const e = r ? await r.json().catch(() => null) : null;
-    const claudeInstalled = existsSync('/opt/engines/bin/claude') || existsSync('/usr/local/bin/claude') || existsSync('/usr/bin/claude') || existsSync(`${home}/.claude`);
-    const claudeSignedIn = existsSync(`${home}/.claude/.credentials.json`) || existsSync(`${home}/.claude.json`);
+    const claudeInstalled = existsSync('/opt/engines/bin/claude') || existsSync('/usr/local/bin/claude') || existsSync('/usr/bin/claude');
+    const claudeSignedIn = existsSync(`${home}/.claude/.credentials.json`) || !!process.env.ANTHROPIC_API_KEY || !!process.env.CLAUDE_CODE_OAUTH_TOKEN;
     const enginesView = { codex: { installed: false, loggedIn: false, ...(e?.codex ?? {}) }, opencode: { installed: false, signedIn: false, ...(e?.opencode ?? {}) } };
     // Claude is the shell's local runner; its credentials must never be read from the engines container.
     enginesView.claude = { installed: claudeInstalled, loggedIn: claudeSignedIn, signedIn: claudeSignedIn };
