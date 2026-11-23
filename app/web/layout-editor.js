@@ -61,7 +61,7 @@ async function mountLayoutEditor(host) {
     }
     preview.append(el('div', { class: 'layout-slot layout-center', 'aria-hidden': 'true', text: 'Neon' }));
     const spare = CARDS.filter((c) => !placeOf(c.id));
-    panel.replaceChildren(
+    panel.replaceChildren(...[
       el('h3', { text: 'Home layout' }),
       el('p', { class: 'layout-hint', text: 'These places mirror your Home screen (on a phone they stack in this order). Tap one to choose its card; any card can go anywhere.' }),
       preview,
@@ -73,7 +73,7 @@ async function mountLayoutEditor(host) {
         try { homeLayout = await resetLayout(); await load(true); busy = false; draw(); }
         catch { busy = false; draw('Could not reset the layout.'); }
       }}),
-      message ? el('p', { class: 'rowerr', role: 'alert', text: message }) : null);
+      message ? el('p', { class: 'rowerr', role: 'alert', text: message }) : null].filter(Boolean));
   }
   draw();
 }

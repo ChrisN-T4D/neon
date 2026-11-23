@@ -61,12 +61,53 @@
     }
 
     function addForm() {
-      const name = el('input', { class: 'roles-in', type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Token name', placeholder: 'name, e.g. railway', maxlength: '40' });
-      const desc = el('input', { class: 'roles-in', type: 'text', autocomplete: 'off', 'aria-label': 'What it is for', placeholder: 'what it is for (optional)', maxlength: String(view.limits.descriptionMax) });
+      const common = [
+        { name: 'homeassistant', usedBy: ['Home Assistant'] },
+        { name: 'nextcloud', usedBy: ['Nextcloud'] },
+        { name: 'railway', usedBy: ['Railway'] }
+      ];
+      const needed = view.tokens.filter((t) => t.usedBy.length);
+      for (const item of common) {
+        if (!needed.some((t) => t.name === item.name)) {
+          const saved = view.tokens.find((t) => t.name === item.name);
+          needed.push({ ...item, set: !!saved?.set });
+        }
+      }
+      const select = el('select', { class: 'roles-in', 'aria-label': 'Connection or token purpose' },
+        el('option', { value: '', text: 'Choose a connection…' }),
+        ...needed.map((t) => el('option', { value: t.name, text: `${t.usedBy.join(', ')} · ${t.name} · ${t.set ? 'saved' : 'needed'}` })),
+        el('option', { value: '__custom__', text: 'Another token…' }));
+      const name = el('input', { class: 'roles-in', type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Custom token name', placeholder: 'Custom name', maxlength: '40', hidden: true });
+      const desc = el('input', { class: 'roles-in', type: 'text', autocomplete: 'off', 'aria-label': 'What it is for', placeholder: 'What it is for (optional)', maxlength: String(view.limits.descriptionMax) });
       const value = secretInput('Token value');
-      const go = () => { const n = name.value.trim().toLowerCase(); if (!n) { say('Give the token a name first.', true); return; } save(n, value, desc).then(() => { if (!status.classList.contains('bad')) { name.value = ''; desc.value = ''; } }); };
+      const hint = el('p', { class: 'sub', 'aria-live': 'polite', text: 'Choose a configured connection. Neon will use its required name.' });
+      const help = {
+        homeassistant: 'Create a long-lived access token in Home Assistant under your profile, then paste it here.',
+        nextcloud: 'Create an app password in Nextcloud under Security, then paste it here.',
+        railway: 'Create a Railway account or workspace token with the access you need, then paste it here.',
+        'lab-registry': 'Use the existing lab registry credential from your registry administrator.'
+      };
+      const requested = window.neonSetupTarget;
+      if (requested && needed.some((t) => t.name === requested)) { select.value = requested; window.neonSetupTarget = null; }
+      select.addEventListener('change', () => {
+        const custom = select.value === '__custom__';
+        name.hidden = !custom;
+        hint.textContent = custom ? 'Enter the name required by the service or credential.' :
+          select.value ? (help[select.value] ?? 'Use the credential supplied by this connection’s administrator.') :
+          'Choose a configured connection. Neon will use its required name.';
+      });
+      if (select.value) hint.textContent = help[select.value] ?? 'Use the credential supplied by this connection’s administrator.';
+      const go = () => {
+        const n = select.value === '__custom__' ? name.value.trim().toLowerCase() : select.value;
+        if (!n) { say('Choose a connection first.', true); return; }
+        const existing = view.tokens.find((t) => t.name === n && t.set);
+        if (existing && !confirm(`Replace the saved token for ${n}?`)) return;
+        save(n, value, desc).then(() => { if (!status.classList.contains('bad')) { name.value = ''; desc.value = ''; } });
+      };
       value.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-      return el('div', { class: 'roles-actions' }, name, desc, value, el('button', { class: 'btn pri', type: 'button', text: 'Save token', onclick: go }));
+      return el('div', { class: 'setup-form' },
+        el('p', { class: 'sub', text: '1. Choose a connection. 2. Obtain its credential. 3. Paste and save it. 4. Restart Neon, then test the connection.' }),
+        select, name, hint, value, desc, el('button', { class: 'btn pri', type: 'button', text: 'Save token', onclick: go }));
     }
 
     function render() {
@@ -78,7 +119,7 @@
         view.tokens.length ? el('div', { class: 'tw' }, el('table', { class: 'roles-table' },
           el('thead', {}, el('tr', {}, ['Token', 'State', 'Used by', ''].map((h) => el('th', { text: h })))),
           el('tbody', {}, view.tokens.map(row)))) : el('p', { class: 'sub', text: 'No tokens yet.' }),
-        el('h3', { text: 'Add a token' }), addForm(), status);
+        el('h3', { text: 'Connection setup' }), addForm(), status);
     }
     load();
     return { dirty: () => false };

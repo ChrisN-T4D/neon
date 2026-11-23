@@ -11,7 +11,7 @@ function setup({ save = async (l) => l, loadLayout = async () => copy(DEFAULT) }
   const make = (tag, attrs = {}, ...children) => ({
     tag, attrs, children: children.flat().filter(Boolean),
     append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items.flat().filter(Boolean); },
+    replaceChildren(...items) { assert.ok(items.every((item) => item != null), 'replaceChildren must not receive null'); this.children = items.flat(); },
     contains(node) { return this.children.includes(node); }
   });
   const host = make('host');

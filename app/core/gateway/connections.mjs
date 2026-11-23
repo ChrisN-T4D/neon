@@ -29,3 +29,14 @@ export function connectionList(settings = {}, { tokenOf = () => null, reserved =
   }
   return { servers, problems };
 }
+
+/** Names required by configured connections, without accessing their values. */
+export function connectionTokenWants(settings = {}) {
+  const wants = Object.create(null);
+  for (const [name, cfg] of Object.entries(settings?.servers ?? {})) {
+    const key = cfg?.token;
+    if (typeof key !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(key)) continue;
+    (wants[key] ??= []).push(`Connection: ${name}`);
+  }
+  return wants;
+}

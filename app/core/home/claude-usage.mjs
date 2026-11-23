@@ -63,7 +63,7 @@ export function claudeUsageSource({
     const token = typeof oauth?.accessToken === 'string' ? oauth.accessToken.trim() : '';
     if (!token) return out('Claude usage: no access token (run claude once to log in)');
     const expires = Number(oauth.expiresAt);
-    if (Number.isFinite(expires) && expires <= t + 30_000) return out('Claude usage: access token expired; it renews the next time Claude Code runs');
+    if (Number.isFinite(expires) && expires <= t + 30_000) return out(null);
 
     const scrub = (s) => String(s).split(token).join('[token]');
     try {
@@ -72,7 +72,7 @@ export function claudeUsageSource({
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (r.status === 429) { backoffUntil = t + backoffMs; return out('Claude usage: rate limited, backing off 5m'); }
-      if (r.status === 401 || r.status === 403) return out('Claude usage: token rejected; it renews the next time Claude Code runs');
+      if (r.status === 401 || r.status === 403) return out(null);
       if (!r.ok) return out(`Claude usage: endpoint answered ${r.status}`);
       const body = await r.json(), parsed = parseUsage(body), windows = parseWindows(body);
       if (!windows.length) return out('Claude usage: response had no usage windows');

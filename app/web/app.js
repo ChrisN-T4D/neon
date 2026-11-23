@@ -240,7 +240,7 @@ function render(h, me) {
     el('p', { class: 'asof', text: `Observed at ${clock} · ${day} · last spoke ${ago(h.greeting.gapSeconds)}` })),
     heroStats(h));
   if (!wide) main.append(hero);
-  if (h.problems.length) main.append(el('div', { class: 'warnbar', role: 'status', text: `Some sources did not answer: ${h.problems.map((p) => p.source).join(', ')}.` }));
+  if (h.problems.length) main.append(el('div', { class: 'warnbar', role: 'status', text: `Some sources did not answer: ${h.problems.map((p) => p.source === 'claude' && p.error ? p.error : p.source).join(', ')}.` }));
 
   // Build cards from registry using saved layout
   const cards = [];

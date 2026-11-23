@@ -34,11 +34,11 @@ test('happy path sends the bearer token once, result has no token', async () => 
   await get({ now: new Date(NOW.getTime() + 6 * 60_000) }); assert.equal(calls, 2, 'after the ttl: fetches again');
 });
 
-test('expired access token: no network call, never refreshes, says so', async () => {
+test('expired access token: no network call, never refreshes, is a quiet stale meter, not a problem', async () => {
   let calls = 0;
   const get = src({ readCreds: async () => creds({ expiresAt: NOW.getTime() - 1000 }), fetchImpl: async () => { calls++; return ok()(); } });
   const r = await get({ now: NOW });
-  assert.equal(calls, 0); assert.match(r.problems[0], /expired/); assert.equal(r.session, null);
+  assert.equal(calls, 0); assert.deepEqual(r.problems, []); assert.equal(r.stale, true); assert.equal(r.session, null);
 });
 
 test('only the credentials file is read, and never written', async () => {
@@ -65,9 +65,10 @@ test('429 backs off, keeps last good data marked stale', async () => {
 });
 
 test('401, 500, network error and bad file each become a problem, none leak the token or file text', async () => {
-  for (const [f, re] of [[async () => ({ ok: false, status: 401 }), /rejected/], [async () => ({ ok: false, status: 500 }), /answered 500/], [async () => { throw new Error('connect failed for Bearer SECRET-AT'); }, /connect failed/]]) {
+  for (const [f, re] of [[async () => ({ ok: false, status: 500 }), /answered 500/], [async () => { throw new Error('connect failed for Bearer SECRET-AT'); }, /connect failed/]]) {
     const r = await src({ fetchImpl: f })({ now: NOW });
     assert.match(r.problems[0], re); assert.ok(!JSON.stringify(r).includes('SECRET'));
+  const quiet = await src({ fetchImpl: async () => ({ ok: false, status: 401 }) })({ now: NOW }); assert.deepEqual(quiet.problems, []); // a rejected sign-in renews the next time Claude Code runs: not an error
   }
   const bad = await claudeUsageSource({ readCreds: async () => '{"claudeAiOauth": SECRET-FILE-TEXT', fetchImpl: ok() })({ now: NOW });
   assert.match(bad.problems[0], /unreadable/); assert.ok(!JSON.stringify(bad).includes('SECRET'));
