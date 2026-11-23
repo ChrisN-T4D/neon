@@ -1,10 +1,12 @@
 // Model slots: one structured entry per model Neon can find, wherever it runs, so the Home page, the gateway and the card gate read the same truth.
 //   local   the local model broker: its queue (/api/queue: lanes with running and waiting jobs) and its model list (/v1/models)
 //   node    models reported by paired PCs (a node says what it serves: engine, model ids, concurrency, optional VRAM; see devices/hub.mjs)
+//   gpu     one row for a GPU the broker's GPU agent watches (config localModel.gpu: { url, name, host }): its VRAM and what is running on it, so the Lab card
+//           can show a GPU that lives on another machine than the models (the broker's /api/gpu answers { gpu: { used_mib, total_mib, ... }, active_workload })
 // Nothing is hard-coded: no broker configured and no node reporting means an empty list. Config only adds labels (config slots.labels).
 //
-// slot = { id, label, host, node, kind: 'local'|'node', model, capacity, running, waiting, phase, state: 'running'|'idle'|'unknown',
-//          vram?: { usedMiB, totalMiB, name }, source: 'broker-queue'|'broker-models'|'node-report', checkedAt (ISO) }
+// slot = { id, label, host, node, kind: 'local'|'node'|'gpu', model, capacity, running, waiting, phase, state: 'running'|'idle'|'unknown',
+//          vram?: { usedMiB, totalMiB, name }, source: 'broker-queue'|'broker-models'|'node-report'|'broker-gpu', checkedAt (ISO) }
 // state is 'unknown' whenever Neon cannot tell: the broker does not answer, it has no queue to look at, the node is offline or its report is stale.
 // Failures never throw out of here and never empty the list of something that was seen: a slot that was found stays, as unknown.
 
@@ -34,14 +36,22 @@ export function parseQueue(q) {
   return { paused: q.paused === true, vram: parseVram(q.vram ?? q.gpu), lanes };
 }
 
+// The GPU agent's document -> { vram, workload, util, tempC }, or null when it has no memory figures. A workload of "none" means nothing is running on it.
+function parseGpu(j, name) {
+  const vram = parseVram(j?.gpu ?? j); if (!vram) return null;
+  const w = str(j?.active_workload, 40), busy = !!w && !/^(none|idle|null)$/i.test(w);
+  return { vram: { ...vram, name: name || vram.name }, workload: busy ? w : null, util: whole(j?.gpu?.utilization_percent, 0, 100), tempC: whole(j?.gpu?.temperature_c, -50, 200) };
+}
+
 const modelIds = (j) => [...new Set((Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : []).map((m) => str(m?.id ?? m?.name ?? m?.model, 120)).filter(Boolean))].slice(0, 100);
 
 export function createSlots({ broker = null, nodes = null, labels = () => ({}), intervalMs = 20000, staleMs = 60000, timeoutMs = 3000, fetchImpl = fetch, now = () => Date.now(), log = () => {} } = {}) {
-  // broker: { baseUrl (OpenAI style, with or without /v1), apiKey?, queueUrl? } or null (no local model configured)
+  // broker: { baseUrl (OpenAI style, with or without /v1), apiKey?, queueUrl?, gpu?: { url, name?, host? } } or null (no local model configured)
   const root = broker?.baseUrl ? String(broker.baseUrl).replace(/\/$/, '').replace(/\/v1$/, '') : null;
   const queueUrl = broker ? (broker.queueUrl ?? `${root}/api/queue`) : null;
   const headers = broker?.apiKey ? { authorization: `Bearer ${broker.apiKey}` } : {};
   const host = (() => { try { return new URL(root).hostname; } catch { return null; } })();
+  const gpuUrl = broker?.gpu?.url ?? null, gpuName = str(broker?.gpu?.name, 60), gpuHost = str(broker?.gpu?.host, 60) || host;
   let local = null; // the last broker probe: { at, ok, found: [slot fields without label/state] , paused }
   let probing = null, timer = null, last = '', unsubscribe = null;
   const listeners = new Set();
@@ -52,21 +62,36 @@ export function createSlots({ broker = null, nodes = null, labels = () => ({}), 
   // Ask the broker what it has. Both calls are best effort and independent: a queue without a model list, or the reverse, still gives slots.
   async function probeLocal() {
     const at = now();
-    const [q, m] = await Promise.allSettled([getJson(queueUrl), getJson(`${root}/v1/models`)]);
+    const [q, m, g] = await Promise.allSettled([getJson(queueUrl), getJson(`${root}/v1/models`), gpuUrl ? getJson(gpuUrl) : Promise.reject(new Error('no gpu'))]);
     const queue = q.status === 'fulfilled' ? parseQueue(q.value) : null;
     const models = m.status === 'fulfilled' ? modelIds(m.value) : null;
-    if (!queue && !models) return { at, ok: false, why: String(q.reason?.message ?? m.reason?.message ?? 'no answer'), found: local?.found ?? [], paused: false };
+    // the GPU row is independent of the queue and the model list: a miss keeps what was last seen, marked stale, and never empties it
+    const seenGpu = g.status === 'fulfilled' ? parseGpu(g.value, gpuName) : null;
+    const gpu = seenGpu ?? local?.gpu ?? null, gpuStale = !seenGpu;
+    if (!queue && !models) return { at, ok: false, why: String(q.reason?.message ?? m.reason?.message ?? 'no answer'), found: local?.found ?? [], paused: false, gpu, gpuStale };
     const found = [];
     for (const l of queue?.lanes ?? []) found.push({ name: l.name, source: 'broker-queue', lane: l, vram: queue.vram });
     const laneNames = new Set(found.map((f) => f.name.toLowerCase()));
     for (const id of models ?? []) if (!laneNames.has(id.toLowerCase())) found.push({ name: id, source: 'broker-models', lane: null, vram: queue?.vram ?? null });
     // models that answered but a queue that did not: keep the lanes seen before out of it (they are not known to be gone); only add what this probe found
     if (!queue && local?.found?.length) for (const f of local.found) if (f.source === 'broker-queue' && !found.some((x) => x.name.toLowerCase() === f.name.toLowerCase())) found.push({ ...f, stale: true });
-    return { at, ok: true, found, paused: queue?.paused === true, hasQueue: !!queue };
+    return { at, ok: true, found, paused: queue?.paused === true, hasQueue: !!queue, gpu, gpuStale };
+  }
+
+  function gpuSlot() {
+    if (!gpuUrl || !local) return [];
+    const g = local.gpu, known = !!g && !local.gpuStale, label = gpuName || 'GPU', id = `gpu:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'main'}`;
+    const phase = !g ? 'GPU agent not answering' : local.gpuStale ? 'GPU agent not answering' : g.workload ? g.workload : ['idle', g.util !== null ? `${g.util}% load` : null, g.tempC !== null ? `${g.tempC} C` : null].filter(Boolean).join(', ');
+    return [{ id, label: labelOf(id, label, gpuHost ? `${label} (${gpuHost})` : label), host: gpuHost, node: null, kind: 'gpu', model: label, capacity: 1, running: known && g.workload ? 1 : 0, waiting: 0, phase,
+      state: !known ? 'unknown' : g.workload ? 'running' : 'idle', ...(g ? { vram: g.vram } : {}), source: 'broker-gpu', checkedAt: iso(local.at) }];
   }
 
   function localSlots() {
     if (!broker || !local) return [];
+    return [...localModelSlots(), ...gpuSlot()];
+  }
+
+  function localModelSlots() {
     return local.found.map((f) => {
       const id = `local:${f.name}`, known = local.ok && f.source === 'broker-queue' && !f.stale;
       const running = known ? f.lane.running : 0, waiting = known ? f.lane.waiting : 0;

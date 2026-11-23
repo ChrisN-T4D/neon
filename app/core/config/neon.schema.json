@@ -74,6 +74,32 @@
             "direct"
           ],
           "description": "Private chat runner."
+        },
+        "queueUrl": {
+          "$ref": "#/$defs/url",
+          "description": "Address of the local model broker's job queue (GET returns lanes with running and waiting jobs), when it is not at <base URL>/api/queue. Model slots and Auto Review read it."
+        },
+        "gpu": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A GPU that the model broker's GPU agent watches, shown as its own row on the Lab card (its memory and what runs on it).",
+          "properties": {
+            "url": {
+              "$ref": "#/$defs/url",
+              "description": "Where the broker answers GET with { gpu: { used_mib, total_mib, ... }, active_workload }."
+            },
+            "name": {
+              "type": "string",
+              "description": "What to call the GPU, like RTX 3060."
+            },
+            "host": {
+              "type": "string",
+              "description": "The machine it is in, like gpuhost."
+            }
+          },
+          "required": [
+            "url"
+          ]
         }
       }
     },

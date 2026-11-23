@@ -85,6 +85,72 @@ describe('local broker slots', () => {
     assert.deepEqual([g.source, g.state, g.phase], ['broker-models', 'unknown', 'no queue information']);
   });
 
+  test('queueUrl: a job queue on another port is read for the lanes, while the model list still comes from the base URL', async () => {
+    // The lab's models are served on one port and its job queue is on another: without queueUrl the models show "no queue information".
+    const asked = [];
+    const fetchImpl = async (url) => {
+      asked.push(url);
+      if (url === 'http://broker.test:9002/api/queue') return json({ paused: false, lanes: { alpha: { active: [{ phase: 'generating' }], queued: [1], concurrency: 1 } } })();
+      if (url === 'http://broker.test:9/v1/models') return json({ data: [{ id: 'alpha' }, { id: 'gamma' }] })();
+      return { ok: false, status: 404, json: async () => ({}) };   // the base URL has no /api/queue of its own
+    };
+    const slots = createSlots({ broker: { ...BROKER, queueUrl: 'http://broker.test:9002/api/queue' }, fetchImpl, now });
+    const byId = Object.fromEntries((await slots.refresh()).map((s) => [s.id, s]));
+    assert.deepEqual([byId['local:alpha'].state, byId['local:alpha'].running, byId['local:alpha'].waiting, byId['local:alpha'].source], ['running', 1, 1, 'broker-queue']);
+    assert.equal(byId['local:gamma'].phase, 'no queue information', 'a model with no lane is still listed');
+    assert.ok(asked.includes('http://broker.test:9002/api/queue') && !asked.includes('http://broker.test:9/api/queue'), `asked: ${asked.join(', ')}`);
+    // and without it the old behaviour is unchanged
+    const plain = createSlots({ broker: BROKER, fetchImpl: async (u) => { asked.push(u); return { ok: false, status: 404, json: async () => ({}) }; }, now });
+    await plain.refresh(); assert.ok(asked.includes('http://broker.test:9/api/queue'));
+  });
+
+  describe('a GPU the broker watches (localModel.gpu)', () => {
+    const GPU = { url: 'http://broker.test:9002/api/gpu', name: 'RTX 3060', host: 'gpuhost' };
+    const gpuDoc = (over = {}) => ({ gpu: { total_mib: 12288, used_mib: 2920, free_mib: 9124, utilization_percent: 25, temperature_c: 50 }, active_workload: 'none', ...over });
+    const world = (state) => async (url) => {
+      if (url.endsWith('/api/queue')) return json({ paused: false, lanes: { '4b': { active: [], queued: [], concurrency: 2 } } })();
+      if (url.endsWith('/v1/models')) return json({ data: [{ id: '4b' }] })();
+      if (url === GPU.url) { if (state.gpu === 'down') throw new Error('ECONNREFUSED'); return json(state.gpu)(); }
+      throw new Error('unexpected url ' + url);
+    };
+
+    test('one row of its own: the 3060\'s memory, where it lives, and idle with its load', async () => {
+      const slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world({ gpu: gpuDoc() }), now });
+      const list = await slots.refresh(); const g = list.find((x) => x.kind === 'gpu');
+      assert.ok(g, 'the list has a gpu row'); assert.equal(list.filter((x) => x.kind === 'local').length, 1, 'the model rows are still there');
+      assert.deepEqual([g.id, g.label, g.host, g.node, g.state, g.running, g.waiting, g.source], ['gpu:rtx-3060', 'RTX 3060 (gpuhost)', 'gpuhost', null, 'idle', 0, 0, 'broker-gpu']);
+      assert.deepEqual(g.vram, { name: 'RTX 3060', usedMiB: 2920, totalMiB: 12288 }); assert.equal(g.phase, 'idle, 25% load, 50 C');
+      assert.ok(!list.find((x) => x.kind === 'local').vram, 'the models are not given the 3060\'s memory (they do not run on it)');
+    });
+
+    test('a foreground workload on it is "running", named in the phase', async () => {
+      const slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world({ gpu: gpuDoc({ active_workload: 'imagegen' }) }), now });
+      const g = (await slots.refresh()).find((x) => x.kind === 'gpu');
+      assert.deepEqual([g.state, g.running, g.phase], ['running', 1, 'imagegen']);
+    });
+
+    test('when the GPU agent stops answering the row stays, unknown, with what was last seen; it never empties the list', async () => {
+      const st = { gpu: gpuDoc() }, slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world(st), now });
+      await slots.refresh(); st.gpu = 'down'; advance(30000);
+      const g = (await slots.refresh()).find((x) => x.kind === 'gpu');
+      assert.deepEqual([g.state, g.phase, g.vram.usedMiB], ['unknown', 'GPU agent not answering', 2920]);
+      const never = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world({ gpu: 'down' }), now });
+      const n = (await never.refresh()).find((x) => x.kind === 'gpu'); assert.deepEqual([n.state, n.phase, n.vram], ['unknown', 'GPU agent not answering', undefined]);
+    });
+
+    test('it does not depend on the queue: a broker with no queue and no model list still shows the GPU, and one with no gpu config has no gpu row', async () => {
+      const slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: async (u) => { if (u === GPU.url) return json(gpuDoc())(); throw new Error('down'); }, now });
+      assert.ok((await slots.refresh()).some((x) => x.kind === 'gpu'));
+      const plain = createSlots({ broker: BROKER, fetchImpl: world({ gpu: gpuDoc() }), now });
+      assert.ok(!(await plain.refresh()).some((x) => x.kind === 'gpu'));
+    });
+
+    test('a document with no memory figures is not a GPU row\'s data (unknown, not zeros)', async () => {
+      const slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world({ gpu: { active_workload: 'none' } }), now });
+      const g = (await slots.refresh()).find((x) => x.kind === 'gpu'); assert.deepEqual([g.state, g.vram], ['unknown', undefined]);
+    });
+  });
+
   test('a slot flips to running while a job runs, and back', async () => {
     let queue = { lanes: { '4b': { active: [], queued: [], concurrency: 2 } } };
     const { fetchImpl } = makeBroker({ queue: async () => ({ ok: true, json: async () => queue }), models: json({ data: [{ id: '4b' }] }) });

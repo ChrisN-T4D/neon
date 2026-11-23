@@ -100,6 +100,18 @@ test('Tray state is shown only when the node reported it, never inferred from on
   assert.doesNotMatch(sec(draw(h).root, 'devices'), /Tray/);
 });
 
+test('Model slots: a GPU the broker watches is its own row, with its memory and the machine it is in', () => {
+  const h = full();
+  // exactly what core/engines/slots.mjs produces for localModel.gpu: { url, name: 'RTX 3060', host: 'gpuhost' }
+  h.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpuhost)', host: 'gpuhost', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 0, waiting: 0, phase: 'idle, 25% load, 50 C', state: 'idle', vram: { name: 'RTX 3060', usedMiB: 2920, totalMiB: 12288 }, source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
+  const t = sec(draw(h).root, 'slots');
+  assert.match(t, /RTX 3060 \(gpuhost\)[\s\S]*gpuhost, 0 of 1 busy, queue empty, VRAM 2\.9 GB of 12 GB \(RTX 3060\)[\s\S]*idle/);
+  const busy = full(); busy.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpuhost)', host: 'gpuhost', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 1, waiting: 0, phase: 'imagegen', state: 'running', vram: { name: 'RTX 3060', usedMiB: 11000, totalMiB: 12288 }, source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
+  assert.match(sec(draw(busy).root, 'slots'), /RTX 3060 \(gpuhost\)[\s\S]*gpuhost, 1 of 1 busy[\s\S]*VRAM 11 GB of 12 GB[\s\S]*in use/);
+  const lost = full(); lost.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpuhost)', host: 'gpuhost', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 0, waiting: 0, phase: 'GPU agent not answering', state: 'unknown', source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
+  const u = sec(draw(lost).root, 'slots'); assert.match(u, /RTX 3060 \(gpuhost\)[\s\S]*GPU agent not answering/); assert.doesNotMatch(u, /RTX 3060 \(gpuhost\)[^\n]*queue empty/, 'an unknown GPU does not read as idle with an empty queue');
+});
+
 test('Model slots: in use / idle / unavailable / unknown, queue depth and VRAM only where reported', () => {
   const root = draw(full()).root, t = sec(root, 'slots');
   assert.match(t, /qwen[\s\S]*gpuhost, 1 of 2 busy, 3 waiting, VRAM 8\.8 GB of 12 GB \(RTX 3060\)[\s\S]*in use/);

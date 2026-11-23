@@ -193,7 +193,7 @@ let localSeen = { at: 0, up: null };
 const brokerUp = async () => { if (!lm) return false; if (Date.now() - localSeen.at > 10000) localSeen = { at: Date.now(), up: await probeLocal() }; return localSeen.up; };
 // Model slots: what models exist and how busy each is. Discovered (the broker's queue and model list, models paired PCs report), re-checked every 20 s and
 // whenever a node connects, disconnects or reports; nothing is configured by name (config slots.labels only adds labels).
-const slots = createSlots({ broker: lm ? { baseUrl: lm.baseUrl, apiKey: lm.apiKey } : null, nodes: hub, labels: () => config.slots?.labels, log: (m) => console.log(m) });
+const slots = createSlots({ broker: lm ? { baseUrl: lm.baseUrl, apiKey: lm.apiKey, ...(lm.queueUrl ? { queueUrl: lm.queueUrl } : {}), ...(lm.gpu?.url ? { gpu: lm.gpu } : {}) } : null, nodes: hub, labels: () => config.slots?.labels, log: (m) => console.log(m) });
 slots.start();
 const vision = lm?.visionModel ? async (b64, question) => {
   const r = await fetch(`${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, { method: 'POST', signal: AbortSignal.timeout(180000), headers: { 'content-type': 'application/json', ...lmAuth },
@@ -336,7 +336,7 @@ const skills = createSkills({ home: HOME, settingsFile: `${DATA}/skills.json`, i
   // your own skills first (~/workspace/skills wins on a name clash), then the ones Neon ships (the coding-practices pack), then the CLIs' own
   sources: [[`${WORKSPACE}/skills`, 'shared'], [new URL('../skills', import.meta.url).pathname, 'built-in'], ...(addon('roomOrganizer') ? [[new URL('../../modules/roomorg/skills', import.meta.url).pathname, 'built-in']] : []), [`${HOME}/.claude/skills`, 'claude'], [`${HOME}/.codex/skills`, 'codex']] });
 const autoReview = addon('autoReview') && lm ? createAutoReview({ file: `${DATA}/auto-review.jsonl`, settingsFile: `${DATA}/auto-review.json`, configFile: `${CFG}/auto-review.json`, redact, audit,
-  broker: lmRoot, model: lm.model, apiKey: lm.apiKey, queueUrl: null }) : null;
+  broker: lmRoot, model: lm.model, apiKey: lm.apiKey, queueUrl: lm.queueUrl || null }) : null; // null: a plain OpenAI-compatible server has no queue to look at
 if (autoReview) asks.watch({ answered: (h) => { try { autoReview.decided(h.askId, asks.answerOf(h.askId)); } catch { /* never breaks an answer */ } } });
 const nextcloud = addon('nextcloud') && config.nextcloud.url ? createNextcloud({ creds: () => ({ base: config.nextcloud.url.replace(/\/$/, ''), user: config.nextcloud.user, pass: tokenStore.get('nextcloud') ?? '' }) }) : null;
 // Shell gate for Board cards: each card's engine and model come from the role table, and the decision ("role → engine/model (reason)") is a card event.
