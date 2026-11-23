@@ -178,7 +178,7 @@ def cmd_approve(a):
         sys.exit(f"no such proposal: {a.id} (see: memq list)")
     meta, body = read(rel_in)
     dest = a.path or f"{scope_dir(meta['scope'])}/{slug(meta['title'])}.md"
-    if os.path.exists(os.path.join(VAULT, dest)):
+    if os.path.exists(os.path.join(VAULT, dest)) and dest != meta.get("supersedes"):  # replacing a note in place (same title) is what supersedes is for
         sys.exit(f"{dest} exists; pick --path or propose with --supersedes {dest}")
     meta.update(status="active", approved_on=today())
     old = meta.get("supersedes")

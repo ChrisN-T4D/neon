@@ -69,11 +69,13 @@ services:
       NEON_TERM_SOCKET: /run/neon-term/term.sock
       NEON_BOARD_URL: https://${BOARD_HOST:-board.localhost}
       NEON_MONEYMATTERS_URL: https://${MONEY_HOST:-money.localhost}
+      NEON_APK_DIR: /run/neon-apk
       NODE_EXTRA_CA_CERTS: /run/neon-ca/cert.pem
     volumes:
       - neon-home:/home/neon
       - ${NEON_WORKSPACE_DIR:-./workspace}:/home/neon/workspace:ro # read-only here: only for skills in ~/workspace/skills
       - ./config:/run/neon:ro # neon.json (setup) and modules.json (yours)
+      - ./downloads:/run/neon-apk:ro # the phone app's installer (neon-phone.apk), offered on the Phone add-on's card
       - instructions:/run/neon-instructions # the one AGENTS.md every CLI reads; only Neon writes it
       - memory-signal:/run/neon-signal # asks search to re-index (Memory module)
       - docs:/run/neon-docs # the text of the folders you chose to make searchable (Settings > Schedules > Index documents)
@@ -88,7 +90,7 @@ services:
       - ./traefik/dynamic/certs:/run/neon-ca:ro
       - term-sock:/run/neon-term
       - ${NEON_HELPER_SOCKET_DIR:-./.neon-helper}:/run/neon-helper
-    networks: [default, sandbox-internal, egress]
+    networks: [default, sandbox-internal, egress, ocr-net]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8791/auth/me | grep -qE '^(200|401)$'"]
       interval: 30s
@@ -286,6 +288,26 @@ services:
       - memory-signal:/signal
       - docs:/docs:ro # chosen workspace folders, copied by Neon with the walls applied
 
+  ocr: # reads scanned PDFs and pictures for Memory's import (Poppler + Tesseract). Native code that parses files from anywhere, so it holds NOTHING of Neon's: only the
+    # token it shares with Neon, on a network that only Neon can reach and that has no route out, a read-only filesystem and hard limits.
+    image: neon:local
+    profiles: [memory]
+    restart: unless-stopped
+    environment:
+      NEON_ROLE: ocr
+      HOME: /tmp
+    volumes:
+      - ./secrets/memory/ocr_token:/run/secrets/ocr/token:ro
+    networks: [ocr-net]
+    read_only: true
+    tmpfs:
+      - /tmp:size=768m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    pids_limit: 256
+    cpus: 2
+
   grader: # the Grading module's scoring engine: rubric scores from the private local model. Papers arrive per request; nothing is stored here.
     build:
       context: modules/grading/engine
@@ -398,6 +420,8 @@ services:
 networks:
   default:
   sandbox-internal: # internal: no route out. Only Neon and the offline sandbox are on it.
+    internal: true
+  ocr-net: # internal: no route out. Only Neon and the OCR container are on it.
     internal: true
   egress: # internet, but none of the other services: Neon, the browser and the networked sandbox.
   maint: # the maintenance channel and Traefik only (internet for its engines)

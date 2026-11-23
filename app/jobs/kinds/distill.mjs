@@ -20,10 +20,10 @@ export function parseNotes(text, max) {
     .slice(0, max).map((n) => ({ title: n.title.trim().slice(0, 120), body: n.body.trim().slice(0, 4000), kind: KINDS.has(n.kind) ? n.kind : 'fact', scope: /^(global|profile:[a-z0-9-]{1,30}|project:[a-z0-9-]{1,60})$/.test(n.scope) ? n.scope : 'global' }));
 }
 
-export async function askLocal(llm, md, { fetchImpl = fetch, timeoutMs = 300000 } = {}) {
+export async function askLocal(llm, md, { fetchImpl = fetch, timeoutMs = 300000, system = SYSTEM } = {}) {
   const r = await fetchImpl(`${llm.url.replace(/\/$/, '')}/chat/completions`, { method: 'POST', signal: AbortSignal.timeout(timeoutMs),
     headers: { 'Content-Type': 'application/json', ...(llm.apiKey ? { Authorization: `Bearer ${llm.apiKey}` } : {}) },
-    body: JSON.stringify({ model: llm.model, temperature: 0.2, max_tokens: 3000, messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: md }] }) });
+    body: JSON.stringify({ model: llm.model, temperature: 0.2, max_tokens: 3000, messages: [{ role: 'system', content: system }, { role: 'user', content: md }] }) });
   if (!r.ok) throw new Error(`local model answered HTTP ${r.status}`);
   const j = await r.json(); return j?.choices?.[0]?.message?.content ?? '';
 }

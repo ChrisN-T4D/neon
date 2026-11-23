@@ -160,3 +160,40 @@ def test_8_status(server):
     assert s == 200
     assert r["pending"] == 0
     assert r["notes"] >= 1
+
+
+def test_9_index_lists_notes_without_their_text(server):
+    base, _ = server
+    cur = "curator-token-1234567890"
+    mcp(base, "mcp-token-1234567890", "memory_propose", {"scope": "project:site", "title": "Index check", "body": "Secretly long body text.", "agent": "test", "kind": "fact"})
+    pid = [r["id"] for r in curator(base, cur, "list", {})[1]["pending"] if r["title"] == "Index check"][0]
+    curator(base, cur, "approve", {"id": pid})
+    status, out = curator(base, cur, "index", {})
+    assert status == 200
+    rows = {r["title"]: r for r in out["notes"]}
+    assert rows["Index check"]["scope"] == "project:site" and rows["Index check"]["path"] == "site/index-check.md"
+    assert rows["Index check"]["tier0"] is False and rows["Index check"]["status"] == "active"
+    assert "body" not in rows["Index check"] and "Secretly" not in json.dumps(out)
+    assert not any(r["path"].lower() == "readme.md" for r in out["notes"])
+    status, _ = curator(base, "wrong-token", "index", {})
+    assert status == 401
+
+
+def test_10_a_note_can_be_replaced_in_place(server):
+    base, v = server
+    cur = "curator-token-1234567890"
+    def propose(body, **extra):
+        res = mcp(base, "mcp-token-1234567890", "memory_propose", {"scope": "global", "title": "Replace me", "body": body, "agent": "test", "kind": "fact", **extra})
+        assert res["isError"] is False, res
+        return res["content"][0]["text"].split()[1].rstrip(";")
+    first = propose("The first version.")
+    assert curator(base, cur, "approve", {"id": first})[0] == 200
+    again = propose("A second version with the same title.")
+    status, out = curator(base, cur, "approve", {"id": again})
+    assert status == 400 and "exists" in out["error"]   # without supersedes a clash is still refused
+    newer = propose("The second version, replacing the first.", supersedes="_global/replace-me.md")
+    status, out = curator(base, cur, "approve", {"id": newer})
+    assert status == 200, out
+    text = open(os.path.join(v, "_global", "replace-me.md")).read()
+    assert "The second version, replacing the first." in text and "The first version." not in text
+    assert "The first version." in open(os.path.join(v, ".archive", "_global", "replace-me.md")).read()   # the old one is archived, not lost

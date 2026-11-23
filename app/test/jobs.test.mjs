@@ -80,6 +80,16 @@ test('index documents: the walls apply to every file; links are not followed; fo
   assert.deepEqual(readdirSync(out), [], 'no folders chosen: the copy is emptied');
 });
 
+test('index documents: a note with a password typed into it is not made searchable, whatever its path', async () => {
+  const root = dir(), out = dir(); mkdirSync(`${root}/notes`, { recursive: true });
+  writeFileSync(`${root}/notes/fine.md`, 'The guest wifi is called Cottage.'); writeFileSync(`${root}/notes/router.md`, 'The admin password: correcthorsebatterystaple99 (do not share)');
+  writeFileSync(`${root}/notes/key.md`, 'deploy with sk-abcdefghijklmnop1234'); writeFileSync(`${root}/notes/tips.md`, 'Passwords should be long and unique.');
+  const res = await indexDocuments.run({ settings: { folders: ['notes'] }, ctx: { documents: { root, out, isSecretPath, isStudentPath }, reindex: async () => {} } });
+  assert.deepEqual(readdirSync(`${out}/notes`).sort(), ['fine.md', 'tips.md'], 'only files without a secret are copied');
+  assert.match(res.detail, /2 files/); assert.match(res.detail, /2 left out because they look like they hold a secret \(/); assert.ok(res.detail.includes('notes/router.md') && res.detail.includes('notes/key.md'));
+  assert.ok(!readdirSync(`${out}/notes`).includes('router.md'));
+});
+
 test('distill: only the archive rendering reaches the local model; notes are proposed; a conversation is read once', async () => {
   const d = dir(), log = `${d}/main.jsonl`, old = '2026-11-20T15:00:00Z';
   const ev = (type, data, dataClass = 'normal', at = old) => JSON.stringify({ segment: 'seg-1', type, at, data, dataClass });

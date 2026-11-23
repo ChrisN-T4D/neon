@@ -37,6 +37,11 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 # Chromium for the browser add-on (headless shell only; the full build needs desktop libraries).
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN node node_modules/playwright-core/cli.js install --with-deps chromium-headless-shell && rm -rf /var/lib/apt/lists/*
+# OCR for scanned PDFs and pictures (the `ocr` role only ever runs these): Poppler draws a page, Tesseract reads it. English is installed; to read more languages
+# build with --build-arg OCR_LANGS="eng deu fra" (Debian's tesseract-ocr-<code> packages). A late layer, so the layers above stay cached.
+ARG OCR_LANGS="eng"
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr $(for l in ${OCR_LANGS}; do printf 'tesseract-ocr-%s ' "$l"; done) \
+  && rm -rf /var/lib/apt/lists/*
 COPY contract ./contract
 COPY app ./app
 COPY modules ./modules
@@ -52,6 +57,6 @@ ENV HOME=/home/neon LANG=en_US.UTF-8 \
     NEON_CONFIG=/home/neon/.config/neon NEON_DATA=/home/neon/.local/share/neon NEON_WORKSPACE=/home/neon/workspace
 WORKDIR /home/neon
 EXPOSE 8791
-# NEON_ROLE picks what this container runs (docker/entrypoint.sh): server, engines, workspace, sandbox, browser.
+# NEON_ROLE picks what this container runs (docker/entrypoint.sh): server, engines, workspace, sandbox, browser, ocr.
 ENV NEON_ROLE=server
 ENTRYPOINT ["tini", "--", "neon-entrypoint"]

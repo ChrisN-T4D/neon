@@ -1,0 +1,66 @@
+# Side-by-side instance, step 3: the Memory module's containers (memq keeps the vault in git and takes proposals, qmd searches it, ocr reads scanned PDFs and pictures).
+# They are behind the `memory` profile, so listing this file starts nothing: Settings > Add-ons > Memory > "Run Memory with Neon" makes the tokens in
+# ./secrets/memory and starts them. Neon gets the tokens, the search signal and the documents folder it uses to reach them.
+services:
+  neon:
+    volumes:
+      - memory-signal:/run/neon-signal # asks search to re-index
+      - docs:/run/neon-docs # the text of the folders you chose to make searchable
+      - ./secrets/memory:/run/secrets/memory:ro
+    networks: [default, ocr-net] # naming a network drops the implicit default one, so it is listed too (the other side files add the rest)
+
+  memq:
+    build: { context: modules/memory/memq, args: { NEON_UID: "${NEON_UID:-1000}" } }
+    image: neon-memq:local
+    profiles: [memory]
+    restart: unless-stopped
+    volumes:
+      - vault:/vault
+      - memory-signal:/signal
+      - ./secrets/memory:/run/secrets/memory:ro
+
+  qmd:
+    build: { context: modules/memory/qmd, args: { NEON_UID: "${NEON_UID:-1000}" } }
+    image: neon-qmd:local
+    profiles: [memory]
+    restart: unless-stopped
+    environment:
+      QMD_ALLOWED_HOSTS: qmd:8995,qmd # only Neon reaches it, by this name (its port is not published)
+    volumes:
+      - vault:/vault:ro
+      - qmd-data:/data
+      - memory-signal:/signal
+      - docs:/docs:ro
+
+  ocr: # reads scanned PDFs and pictures for Memory's import (Poppler + Tesseract). Native code that parses files from anywhere, so it holds NOTHING of Neon's: only the
+    # token it shares with Neon, on a network that only Neon can reach and that has no route out, a read-only filesystem and hard limits.
+    image: neon:local
+    profiles: [memory]
+    restart: unless-stopped
+    environment:
+      NEON_ROLE: ocr
+      HOME: /tmp
+    volumes:
+      - ./secrets/memory/ocr_token:/run/secrets/ocr/token:ro
+    networks: [ocr-net]
+    read_only: true
+    tmpfs:
+      - /tmp:size=768m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    pids_limit: 256
+    cpus: 2
+
+networks:
+  ocr-net: # internal: no route out. Only Neon and the OCR container are on it. mainhost's Docker default pools are used up, so it gets a fixed subnet (172.29.2.x is unused there)
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.2.0/24
+
+volumes:
+  vault:
+  qmd-data:
+  memory-signal:
+  docs:

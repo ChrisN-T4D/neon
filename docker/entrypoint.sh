@@ -5,6 +5,7 @@
 #   workspace  the device: your files, run_command, the terminal (ttyd + tmux); holds none of Neon's secrets
 #   sandbox    a scratch container for sandbox_run (no network for `sandbox`, network for `sandbox-net`)
 #   browser    a headless Chromium Neon drives; holds nothing
+#   ocr        reads scanned PDFs and pictures (Poppler + Tesseract); holds nothing but the token it shares with Neon
 set -e
 umask 077
 APP=/opt/neon/app
@@ -36,6 +37,8 @@ case "${NEON_ROLE:-server}" in
     NEON_NODE_MODE=sandbox exec node "$APP/devices/agents/node/agent.mjs" ;;
   browser)
     exec node "$APP/core/browser/server.mjs" ;;
+  ocr)
+    exec node "$APP/bin/ocr-server.mjs" ;;
   *)
     exec "$@" ;;
 esac

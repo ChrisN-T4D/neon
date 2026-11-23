@@ -12,6 +12,7 @@ export function createCurator({ url, token, fetchImpl = fetch, timeoutMs = 20000
   const id = (v) => { if (!ID.test(v ?? '')) throw Object.assign(new Error('not a proposal id'), { status: 400 }); return v; };
   return {
     status: () => call('status'),
+    index: async () => (await call('index')).notes ?? [], // one row per note, never its text
     list: async () => (await call('list')).pending ?? [],
     show: async (v) => (await call('show', { id: id(v) })).text,
     approve: async (v) => (await call('approve', { id: id(v) })).text,

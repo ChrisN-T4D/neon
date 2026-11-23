@@ -3,8 +3,25 @@
   "label": "Memory",
   "default": true,
   "summary": "A vault of notes Neon and its assistants keep (one fact per file, in git), searchable by every engine; assistants propose notes and you approve them; chats can be archived into it.",
-  "compose": { "profile": "memory", "services": ["memq", "qmd"] },
-  "gateway": { "tools": "vault_query, vault_get, vault_multi_get, memory_propose, memory_pending" },
+  "compose": {
+    "profile": "memory",
+    "services": [
+      "memq",
+      "qmd",
+      "ocr"
+    ],
+    "secrets": {
+      "dir": "memory",
+      "files": [
+        "mcp_token",
+        "curator_token",
+        "ocr_token"
+      ]
+    }
+  },
+  "gateway": {
+    "tools": "vault_query, vault_get, vault_multi_get, memory_propose, memory_pending"
+  },
   "settings": {
     "mode": "bundled (the memq and qmd containers, a vault volume) or external (an existing vault: give memqUrl, qmdUrl and the token files)",
     "memqUrl": "external only: the memq MCP server, like http://192.168.1.10:8951",

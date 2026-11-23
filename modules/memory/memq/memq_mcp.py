@@ -127,6 +127,17 @@ def curator(op, b):
         if not re.match(r"^[a-z0-9-]{1,40}$", prof) or (proj is not None and not re.match(r"^[A-Za-z0-9._-]{1,80}$", str(proj))):
             raise memq.MemqError("bad profile or project")
         return {"text": run_cmd(memq.cmd_snapshot, profile=prof, project=proj, budget=int(b.get("budget", 4000)))}
+    if op == "index":  # what is in the vault: one row per note (never the text), for Neon to show the structure and to avoid filing duplicates
+        rows = []
+        for rel, _ in memq.notes():
+            if rel.startswith("_chat-archive/") or "/" not in rel and rel.lower() == "readme.md":
+                continue
+            m, _b = memq.read(rel)
+            rows.append({"path": rel, "title": m.get("title") or os.path.splitext(os.path.basename(rel))[0], "scope": m.get("scope"),
+                         "kind": m.get("kind"), "status": m.get("status"), "tier0": m.get("tier0") is True})
+            if len(rows) >= 5000:
+                break
+        return {"notes": rows}
     if op == "status":
         return {"pending": len(memq.inbox()), "notes": sum(1 for _ in memq.notes())}
     raise memq.MemqError(f"unknown curator operation {op}")

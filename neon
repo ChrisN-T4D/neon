@@ -144,7 +144,7 @@ load_env() { # previous answers, so a re-run offers them as defaults
 }
 
 write_files() {
-  umask 077; mkdir -p config secrets/authelia secrets/neon authelia/config traefik/dynamic "${WORKDIR}"
+  umask 077; mkdir -p config secrets/authelia secrets/neon authelia/config traefik/dynamic downloads "${WORKDIR}"; chmod 755 downloads
   # ---- secrets (made once; a re-run keeps them so existing sessions and the database stay valid)
   for s in jwt_secret session_secret storage_encryption_key oidc_hmac_secret; do secret_file "secrets/authelia/$s"; done
   secret_file secrets/neon/oidc_client_secret 72
@@ -157,7 +157,7 @@ write_files() {
   # The Phone module: Neon's token for the gateway's tools, the gateway's token for /phone/* on Neon, and the admin token for pairing codes.
   for n in neon_token ask_token admin_token; do secret_file "secrets/phone/$n"; done
   # The Memory module: the token engines use to propose notes, and the curator token only Neon's server holds.
-  for n in mcp_token curator_token; do secret_file "secrets/memory/$n"; done
+  for n in mcp_token curator_token ocr_token; do secret_file "secrets/memory/$n"; done
   local extra_clients=""
   if has_addon moneyMatters; then # Money Matters: its own database password, session secrets and OIDC client (made once)
     for n in db_password jwt_secret session_secret auth_secret oidc_client_secret; do secret_file "secrets/moneymatters/$n" 64; done
@@ -398,11 +398,18 @@ cmd_setup() {
   say "  ./neon login claude       (and/or codex, opencode) sign the engines in"
   if [ "$TLS_MODE" = selfsigned ]; then say "  Point $NEON_HOST, $AUTH_HOST and $BOARD_HOST at this machine (DNS or /etc/hosts). The certificate is self-signed: your browser will warn once."; fi
   say "  Then open https://$NEON_HOST"
+  say "  Open Settings > Tokens > Connection setup for a guided list of credentials needed by enabled connections."
+  say "  Save each credential there, restart Neon, and test the connection. Never paste a credential into chat."
+  say "  Settings > Engines handles engine sign-ins; Settings > Devices pairs your devices."
+  if has_addon memory; then say "  Memory: verify vault search and proposals in Settings > Memory."; fi
+  if has_addon maintenance; then say "  Maintenance: open Settings > Maintenance to check the separate channel."; fi
 }
 
 cmd_addons() {
   need_docker; [ -f "$ENV_FILE" ] || die "run ./neon setup first"; load_env; NEW_PASSWORD=""
   select_addons; addon_questions; write_files
+  # Add-ons switched on or off by clicking in Settings > Add-ons are kept in addons.json inside Neon's config folder; this pick replaces them.
+  compose_cmd exec -T neon rm -f /home/neon/.config/neon/addons.json >/dev/null 2>&1 || true
   say "Saved. Apply with: ./neon up"
 }
 
