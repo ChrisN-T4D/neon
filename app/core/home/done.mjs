@@ -65,7 +65,8 @@ export function doneSource({ auditFile, chatFile, days = 7, ttlMs = 30000 }) {
 }
 
 import { TZ } from '../config/index.mjs';
-const dayKey = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(ms));
+const DAY = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }); // made once: building one per record froze the server for a fifth of a second on every rebuild
+const dayKey = (ms) => DAY.format(new Date(ms));
 const FINISHED = ['card', 'todo', 'paper', 'feedback', 'memory', 'answer']; // things the user got off their plate; agent runs are counted apart
 
 // Turn the dated records into the Home summary. `boardDone` is the Board's current Done column ({ id, title, project }): a card counts only if

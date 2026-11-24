@@ -15,16 +15,23 @@ export function parseCron(expr) {
   const f = String(expr).trim().split(/\s+/); if (f.length !== 5) throw new Error('cron needs 5 fields: minute hour day month weekday');
   return f.map((x, i) => field(x, RANGES[i], i === 4)).concat([f[2] !== '*', f[4] !== '*']);
 }
-const parts = (d, tz) => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', weekday: 'short' }).formatToParts(d).map((x) => [x.type, x.value])); return { mi: +p.minute, h: +p.hour, d: +p.day, mo: +p.month, w: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) }; };
-export const matches = (c, d, tz = TZ) => {
-  const p = parts(d, tz), [mi, h, dom, mo, dow, domR, dowR] = c;
-  if (!mi.has(p.mi) || !h.has(p.h) || !mo.has(p.mo)) return false;
-  const a = dom.has(p.d), b = dow.has(p.w); return domR && dowR ? a || b : a && b; // cron rule: both restricted means either
-};
-// Next firing strictly after `from`, searched minute by minute for up to 366 days.
+// One formatter per time zone, made once: building an Intl.DateTimeFormat costs far more than using one, and this runs for every minute searched.
+const FORMATTERS = new Map();
+const formatter = (tz) => { let f = FORMATTERS.get(tz); if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', weekday: 'short' }); FORMATTERS.set(tz, f); } return f; };
+const parts = (d, tz) => { const p = Object.fromEntries(formatter(tz).formatToParts(d).map((x) => [x.type, x.value])); return { mi: +p.minute, h: +p.hour, d: +p.day, mo: +p.month, w: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) }; };
+const dayOk = (c, p) => { const [, , dom, , dow, domR, dowR] = c, a = dom.has(p.d), b = dow.has(p.w); return domR && dowR ? a || b : a && b; }; // cron rule: both restricted means either
+const fits = (c, p) => c[0].has(p.mi) && c[1].has(p.h) && c[3].has(p.mo) && dayOk(c, p);
+export const matches = (c, d, tz = TZ) => fits(c, parts(d, tz));
+// Next firing strictly after `from`, searched for up to 366 days. When the hour, the day or the month cannot match, no minute left in that local hour can either, so the
+// search goes straight to the next hour (it used to look at every minute, which froze the whole server for seconds on every list of the schedules).
 export function nextCron(expr, from = new Date(), tz = TZ) {
   const c = parseCron(expr); const t = new Date(Math.floor(from.getTime() / 60000) * 60000 + 60000);
-  for (let i = 0; i < 527040; i++, t.setTime(t.getTime() + 60000)) if (matches(c, t, tz)) return new Date(t);
+  for (let i = 0; i < 527040;) {
+    const p = parts(t, tz);
+    if (fits(c, p)) return new Date(t);
+    const step = !c[1].has(p.h) || !c[3].has(p.mo) || !dayOk(c, p) ? 60 - p.mi : 1; // minutes to the next local hour, or just the next minute
+    t.setTime(t.getTime() + step * 60000); i += step;
+  }
   return null;
 }
 
