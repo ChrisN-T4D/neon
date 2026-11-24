@@ -77,6 +77,9 @@ import { createProbes } from '../core/addons/probes.mjs';
 import { createRailwayCredential } from '../core/addons/railway-credential.mjs';
 import { createApkStore } from '../core/addons/apk.mjs';
 import { createMoneyMattersSignin } from '../core/addons/mm-signin.mjs';
+import { createAccounts as createEmailAccounts } from '../core/email/accounts.mjs';
+import { createGoogleSignin } from '../core/email/google-signin.mjs';
+import { createGmail } from '../core/email/gmail.mjs';
 import { createImporter } from '../memory/ingest.mjs';
 import { BINARY, extractText } from '../memory/extract.mjs';
 import { createOcr } from '../memory/ocr.mjs';
@@ -364,7 +367,13 @@ const wbMod = config.modules?.writing ?? {}, wbOwn = wbMod.mode === 'external' &
 const wbToken = readSecret('/run/secrets/writing/token') || tokenStore.get('writing-workbench') || '';
 const WB = addon('writing') && wbToken ? { url: wbOwn ? String(wbMod.url).replace(/\/$/, '') : process.env.NEON_WRITING_URL || 'http://writing:8790', token: wbToken } : null;
 const workbench = WB ? createDocumentBridge({ base: WB.url, token: WB.token, scope: (caller) => srv?.documents?.scopeOf(caller) ?? null }) : null;
-gateway = createGateway({ goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+// Email (the Gmail add-on): the accounts Neon is signed in to, their sign-in, and the client the gateway's email tools use. Accounts are added and switched from Settings
+// while Neon runs, so none of this needs a restart; only switching the add-on on or off does.
+const emailAccounts = createEmailAccounts({ file: `${CFG}/email/accounts.json` });
+const googleSignin = createGoogleSignin({ cfgDir: CFG, accounts: emailAccounts, origin: () => { try { return config.publicUrl ? new URL(config.publicUrl).origin : null; } catch { return null; } },
+  client: () => { const id = tokenStore.get('google-client-id'), secret = tokenStore.get('google-client-secret'); return id && secret ? { id, secret } : null; } });
+const emailClient = addon('gmail') ? createGmail({ cfgDir: CFG, accounts: emailAccounts }) : null;
+gateway = createGateway({ email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);
@@ -481,18 +490,20 @@ const extraSetup = {
   grading: () => (WB ? [] : ['a working Writing connection (Grading is part of the workbench)']),
   connections: () => (connectionState.names.length || connectionState.problems.length ? [] : ['at least one MCP service listed in modules.json']),
   devPreviews: () => (dev.apps.length || dev.problems.length ? [] : ['at least one development server listed in modules.json']),
+  gmail: () => [...(googleSignin.status().configured ? [] : ['the Google client id and secret (steps 1 and 2)']), ...(emailAccounts.list().length ? [] : ['a connected Gmail account (step 2)'])],
   sitemap: () => { const f = siteMapFile(); return f && existsSync(f) ? [] : ['the site map file in the configuration folder']; },
 };
 const extraProblems = {
   connections: () => [...connectionState.problems, ...connectionState.names.filter((n) => !(upstreams[n]?.tools?.length)).map((n) => `${n} offers no tools: it did not answer when Neon started.`)],
   devPreviews: () => dev.problems,
 };
-const addonControl = createAddonControl({ signin: moneyMattersSignin, catalog: ADDONS, modules: MODULES, config, file: addonsFile, helper: engineControl.helper, setupOf: (id) => moduleSetup[id]?.missing ?? extraSetup[id]?.() ?? [], problemsOf: (id) => extraProblems[id]?.() ?? [],
+const addonControl = createAddonControl({ signin: moneyMattersSignin, email: googleSignin, catalog: ADDONS, modules: MODULES, config, file: addonsFile, helper: engineControl.helper, setupOf: (id) => moduleSetup[id]?.missing ?? extraSetup[id]?.() ?? [], problemsOf: (id) => extraProblems[id]?.() ?? [],
   tokenHas: (name) => !!tokenStore.get(name), devices: ownDevices, apk: () => apkStore.info(), hooks: { railway: railwayCredential },
   probes: { ...createProbes({ effective, tokenGet: (n) => tokenStore.get(n) ?? '', devices: { known: () => devices.known(), online: (id) => !!hub.online(id), nodeOp: (...a) => devices.nodeOp(...a) }, railwayCredential,
     phone: { tools: () => upstreams.phone?.tools?.length ?? 0, defaultUrl: () => (phoneOwn ? phoneMod.url : (process.env.NEON_PHONE_MCP_URL || 'http://phone-gateway:11410/mcp')) },
     memory: { configured: () => !!memory, status: () => memory.curator.status(), tools: () => upstreams.vault?.tools?.length ?? 0 },
     writing: { connected: () => !!WB, listTools: () => workbench.listTools() },
+    gmail: { configured: () => !!googleSignin.status().configured, accounts: () => emailAccounts.list(), profile: (k) => emailClient.profile(k) },
     moneyMatters: { signedIn: () => existsSync(`${CFG}/oauth/moneymatter.json`), tools: () => catalogs.moneymatter?.tools?.length ?? 0, defaultUrl: () => MM_URL } }),
     maintenance: async () => (maintenance ? maintenance.probe() : { ok: false, detail: 'No address saved yet.' }) } }); // the channel's own /health, the same check Settings > Maintenance shows
 const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
@@ -540,7 +551,7 @@ const ssoCheck = async (req, app) => {
 const dismissals = createDismissals({ file: `${DATA}/home-dismissed.json` });
 // Approval cards also go to the phone, when it is paired (core/chat/phone-approvals.mjs): best effort, never holds up a card.
 const phoneApprovals = phoneTok ? createPhoneApprovals({ asks, log: (m) => console.log(m), call: (name, args) => phoneCall(name, args, 10000) }) : null;
-srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, moneyMattersSignin, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
+srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
   gatewayRules: { store: gatewayRulesStore, logic: () => describeLogic(), tools: () => describeTools(gateway.describeTools()) }, persona: { store: personaStore },
   tokenVault: { store: tokenStore, wanted: () => {
     const wanted = credentials.storeWants();

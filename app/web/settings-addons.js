@@ -221,6 +221,79 @@
           st.signedIn ? el('button', { class: 'btn', type: 'button', text: 'Sign Neon out', disabled: busy ? true : null, onclick: () => set({ phase: 'confirm-out' }) }) : null)];
       return el('div', { class: 'addons-signin' }, el('div', { class: 'addons-actions' }, el('strong', { text: 'Neon\'s sign-in to Money Matters' }), chip), body);
     };
+    // ---- Gmail (the Email add-on): connect accounts, and for each one what Neon may do with it. Nothing here restarts Neon; the server writes each switch to the audit log.
+    const gmailPath = (suffix = '') => `/settings/addons/gmail/accounts${suffix}`;
+    let gmailUi = { phase: 'idle', label: '', confirm: null, text: '', url: '' }, gmailBusy = false;
+    const gmailSet = (v) => { gmailUi = { ...gmailUi, ...v }; render(); };
+    const reloadList = async () => { try { adopt(await fetchList()); } catch { /* keep what is shown */ } };
+    const sigOf = (accounts) => JSON.stringify((accounts ?? []).map((x) => [x.key, x.email, x.connectedAt]));
+    const gmailConnect = async () => {
+      const label = String(gmailUi.label ?? '').trim(); gmailSet({ phase: 'starting', text: '' });
+      try {
+        const first = await fetch(gmailPath(), { credentials: 'same-origin' }).then((r) => r.json()), before = sigOf(first.accounts);
+        const r = await send(gmailPath(), { label });
+        if (!/^https:\/\//.test(String(r.url))) throw new Error('Neon got back something that is not a web address.');
+        gmailSet({ phase: 'waiting', url: r.url });
+        const until = Date.now() + 5 * 60 * 1000; let quiet = 0, saw = false;
+        while (Date.now() < until && box.isConnected !== false && gmailUi.phase === 'waiting') {
+          await nap(POLL_MS);
+          let s = null; try { const x = await fetch(gmailPath(), { credentials: 'same-origin' }); s = x.ok ? await x.json() : null; } catch { /* keep waiting */ }
+          if (!s) continue;
+          if (sigOf(s.accounts) !== before) { await reloadList(); return gmailSet({ phase: 'done', label: '', text: '' }); }
+          if (s.pending) { saw = true; quiet = 0; } else if (saw && (quiet += 1) >= 3) return gmailSet({ phase: 'error', text: 'The sign-in ended without connecting an account. Open the Google tab again to see why, or press Connect and try again.' });
+        }
+        if (gmailUi.phase === 'waiting') gmailSet({ phase: 'error', text: 'Nothing came back within five minutes. Press Connect to start again.' });
+      } catch (error) { gmailSet({ phase: 'error', text: error.message }); }
+    };
+    const gmailAllow = async (x, patch) => {
+      gmailBusy = true; render();
+      try { await send(gmailPath(`/${encodeURIComponent(x.key)}`), { allow: patch }, 'PATCH'); gmailUi = { ...gmailUi, phase: 'idle', text: '' }; }
+      catch (error) { gmailUi = { ...gmailUi, phase: 'error', text: error.message }; }
+      await reloadList(); gmailBusy = false; render();
+    };
+    const gmailRemove = async (x) => {
+      gmailBusy = true; gmailUi = { ...gmailUi, confirm: null }; render();
+      try { const r = await send(gmailPath(`/${encodeURIComponent(x.key)}`), {}, 'DELETE'); gmailUi = { ...gmailUi, phase: 'removed', text: r.revoked ? `${x.email} was removed, and Google was told to drop Neon's access.` : `${x.email} was removed from Neon. Google could not be reached to drop the access, so also remove Neon at myaccount.google.com/permissions.` }; }
+      catch (error) { gmailUi = { ...gmailUi, phase: 'error', text: error.message }; }
+      await reloadList(); gmailBusy = false; render();
+    };
+    // The address Google must be told about when the client is made (step 1). It has to be exactly this, so it comes from Neon, not from a guess.
+    const redirectBlock = (a) => {
+      if (!a.guide?.connect?.email) return null;
+      const r = a.email?.redirect;
+      if (!r) return el('div', { class: 'warnbar', role: 'alert', text: 'Neon does not know the https address it is reached at, and Google only accepts https. Set publicUrl (NEON_PUBLIC_URL), restart Neon, and the address to register will appear here.' });
+      return el('div', { class: 'addons-code' }, el('span', { class: 'sub', text: 'Authorized redirect URI, exactly:' }), el('code', { text: r }), el('button', { class: 'btn', type: 'button', text: 'Copy', onclick: async (e) => { const ok = await copy(r); e.target.textContent = ok ? 'Copied' : 'Select it and copy'; } }));
+    };
+    const emailBlock = (a) => {
+      if (!a.guide?.connect?.email) return null;
+      const st = a.email ?? { configured: false, accounts: [], redirect: null }, ui = gmailUi, accounts = st.accounts ?? [];
+      const row = (x) => {
+        const sw = (cap, text) => el('label', { class: 'addons-check' },
+          el('input', { type: 'checkbox', checked: x.allow[cap] ? true : null, disabled: !x.scopes[cap] || gmailBusy ? true : null, onchange: (e) => gmailAllow(x, { [cap]: e.target.checked }) }),
+          el('span', { text: x.scopes[cap] ? text : `${text} Google did not grant this: remove the account and connect it again with every box ticked.` }));
+        return el('div', { class: 'gmail-account' },
+          el('div', { class: 'addons-actions' }, el('strong', { text: x.email }), el('span', { class: 'sub', text: x.label }), el('span', { class: 'chip ok', text: 'connected' })),
+          el('p', { class: 'sub', text: 'Neon can always read this account.' }),
+          sw('organize', 'Let Neon label, archive and move mail to the trash. It asks you every time; nothing is deleted for good.'),
+          sw('send', 'Let Neon send email from this account. It shows you the whole message and asks every time.'),
+          ui.confirm === x.key
+            ? el('div', { class: 'addons-actions' }, el('span', { class: 'sub', text: `Remove ${x.email} from Neon?` }), el('button', { class: 'btn pri', type: 'button', text: 'Remove', disabled: gmailBusy ? true : null, onclick: () => gmailRemove(x) }), el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => gmailSet({ confirm: null }) }))
+            : el('div', { class: 'addons-actions' }, el('button', { class: 'btn', type: 'button', text: 'Remove this account', disabled: gmailBusy ? true : null, onclick: () => gmailSet({ confirm: x.key }) })));
+      };
+      let body;
+      if (ui.phase === 'starting') body = el('p', { class: 'sub', role: 'status', text: 'Contacting Google…' });
+      else if (ui.phase === 'waiting') body = [
+        el('p', { class: 'sub', role: 'status', text: 'A connection is waiting. Open the link, choose the Google account and approve. If Google says the app is unverified, press Advanced and then Go to Neon. Leave every box ticked. This page notices when it is done.' }),
+        el('div', { class: 'addons-actions' }, el('a', { class: 'btn pri', href: ui.url, target: '_blank', rel: 'noopener noreferrer', text: 'Open the Google sign-in ↗' }), el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => gmailSet({ phase: 'idle' }) }))];
+      else body = [
+        ui.phase === 'done' ? el('p', { class: 'addons-ok', role: 'status', text: 'The account is connected. Test it below.' }) : null,
+        ui.phase === 'removed' ? el('p', { class: 'sub', role: 'status', text: ui.text }) : null,
+        ui.phase === 'error' ? el('div', { class: 'warnbar', role: 'alert', text: ui.text }) : null,
+        !st.configured ? el('p', { class: 'sub', text: 'Save the Google client ID and secret above first, then connect an account.' }) : null,
+        el('label', { class: 'addons-field' }, el('span', { text: 'A name for the account' }), el('input', { type: 'text', value: ui.label ?? '', maxlength: '40', placeholder: 'Personal', autocomplete: 'off', oninput: (e) => { gmailUi.label = e.target.value; } })),
+        el('div', { class: 'addons-actions' }, el('button', { class: 'btn pri', type: 'button', text: accounts.length ? 'Connect another Gmail account' : 'Connect a Gmail account', disabled: !st.configured || !st.redirect || gmailBusy ? true : null, onclick: () => gmailConnect() }))];
+      return el('div', { class: 'addons-signin' }, el('div', { class: 'addons-actions' }, el('strong', { text: 'Gmail accounts' }), el('span', { class: `chip ${accounts.length ? 'ok' : 'warn'}`, text: accounts.length ? `${accounts.length} connected` : 'none yet' })), accounts.map(row), body);
+    };
     const apkBlock = (a) => {
       const k = a.apk; if (!k) return null;
       return el('section', { class: 'addons-step' }, el('h4', { text: 'The phone app' }),
@@ -250,7 +323,7 @@
         el('div', { class: 'addons-actions' }, el('button', { class: 'btn pri', type: 'button', text: a.id === 'railway' ? 'Connect' : (a.enabled ? 'Save' : 'Save and switch on'), disabled: busy ? true : null, onclick: () => run(a.id, 'install') }))];
     };
     const guidePanel = (a) => {
-      const g = a.guide, mode = choice[a.id] ?? (a.enabled && a.mode === 'external' ? 'have' : (a.existing ? 'need' : (a.enabled ? 'have' : 'need')));
+      const g = a.guide, mode = choice[a.id] ?? (g.connect?.email ? (a.email?.configured ? 'have' : 'need') /* until the Google client is saved, show how to make one */ : (a.enabled && a.mode === 'external' ? 'have' : (a.existing ? 'need' : (a.enabled ? 'have' : 'need'))));
       const pick = (m, title) => el('label', { class: `addons-choice${mode === m ? ' on' : ''}` }, el('input', { type: 'radio', name: `get-${a.id}`, checked: mode === m, onchange: () => { choice[a.id] = m; render(); } }), el('span', { text: title }));
       const pairBtn = g.pair ? el('button', { class: 'btn', type: 'button', text: a.id === 'cad' ? 'Open Settings > Devices' : 'Open device pairing', onclick: () => S.open('devices') }) : null;
       const showTokens = (a.tokens ?? []).filter((t) => !t.existingOnly || mode === 'have');
@@ -260,10 +333,11 @@
         apkBlock(a),
         el('section', { class: 'addons-step' }, el('h4', { text: a.apk ? '1. The gateway the phone talks to' : '1. Get it' }),
           el('div', { class: 'addons-choices', role: 'radiogroup' }, pick('need', g.get.need.title), pick('have', g.get.have.title)),
-          stepList(g.get[mode].steps), links(g.get[mode].links), mode === 'need' && !a.existing ? pairBtn : null),
+          stepList(g.get[mode].steps), links(g.get[mode].links), redirectBlock(a), mode === 'need' && !a.existing ? pairBtn : null),
         el('section', { class: 'addons-step' }, el('h4', { text: '2. Connect it to Neon' }),
           stepList(g.connect.steps), signinBlock(a), (g.connect.commands ?? []).length ? stepList(g.connect.commands) : null, links(g.connect.links),
           ...showTokens.map((t) => tokenBox(a, t)),
+          emailBlock(a),
           ...connectActions(a, mode),
           a.existing ? pairBtn : null),
         el('section', { class: 'addons-step' }, el('h4', { text: '3. Test the connection' }),

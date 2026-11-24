@@ -41,7 +41,7 @@ const put = (obj, path, value) => { let o = obj; for (const k of path.slice(0, -
 
 // probes: { <id>: async () => ({ ok, detail }) } (see probes.mjs); hooks: { <id>: { ensure() } } run before an install is saved; tokenHas(name): is a token saved (never its value);
 // devices(): the paired devices ([{ id, online }]); apk(): what the phone app download is ({ available, ... }) or null.
-export function createAddonControl({ catalog, modules = [], config, file, helper = null, checkConfig = defaultCheck, setupOf = () => [], problemsOf = () => [], probes = {}, hooks = {}, tokenHas = () => false, devices = () => [], apk = () => null, signin = null, probeTtlMs = 60_000, probeLimitMs = 15_000, now = () => Date.now() } = {}) {
+export function createAddonControl({ catalog, modules = [], config, file, helper = null, checkConfig = defaultCheck, setupOf = () => [], problemsOf = () => [], email = null, probes = {}, hooks = {}, tokenHas = () => false, devices = () => [], apk = () => null, signin = null, probeTtlMs = 60_000, probeLimitMs = 15_000, now = () => Date.now() } = {}) {
   if (!catalog || !config || !file) throw new Error('catalog, config and file are required');
   const moduleOf = (id) => modules.find((m) => m.id === id) ?? null;
   const label = (id) => catalog[id]?.label ?? id;
@@ -116,6 +116,7 @@ export function createAddonControl({ catalog, modules = [], config, file, helper
           devices: id === 'cad' ? devices() : undefined,
           apk: guide?.apk ? apk() : undefined,
           signin: id === 'moneyMatters' && signin ? signin.status() : undefined, // Neon's own sign-in to Money Matters (not a token: an OAuth grant)
+          email: id === 'gmail' && email ? email.status() : undefined, // the connected Gmail accounts, what each is allowed, and the redirect address to register at Google
           pendingRestart,
           containers,
           setup: { missing }, // switched on but nothing behind it yet (an address, a token file)

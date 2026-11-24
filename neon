@@ -50,17 +50,17 @@ secret_file() { # secret_file PATH [length]: create once, never overwrite
   [ -s "$1" ] && return 0; umask 077; mkdir -p "$(dirname "$1")"; rand "${2:-64}" > "$1"; [ -s "$1" ] || die "could not create $1"
 }
 
-ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer)
+ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud gmail memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer)
 ADDON_LABELS=("Terminal (a shell in the Coding tab)" "Browser (a headless browser Neon can drive)" "Web search (SearXNG container)" \
   "Local model (Ollama container or your own OpenAI-compatible server; Private mode)" "Auto Review (local model rates risky commands; needs Local model)" \
-  "Home Assistant (lights, media, to-dos, calendar)" "Nextcloud (read-only file access)" \
+  "Home Assistant (lights, media, to-dos, calendar)" "Nextcloud (read-only file access)" "Email (your Gmail accounts: receipts, bills, confirmations; sending and trash are switches you turn on later)" \
   "Memory module (a vault of notes every engine can search; you approve what is kept)" \
   "Writing module (document workbench tab)" "Grading module (rubric grading on the local model; needs Writing and Local model)" "Money Matters module (personal finance tab)" "CAD module (CadQuery parts on a paired Windows PC; set it up after pairing, see modules/cad/pc/README.md)" "Phone module (your Android phone as a device; needs its own address)" \
   "Maintenance channel (Omnigent: a separate two-factor way in for repairs when Neon is broken; needs its own address)" \
   "Railway module (your Railway projects through the railway_api tool; changes ask first)" "Connections module (other MCP servers you attach; set up in config/modules.json)" \
   "Site map module (a guide you write to where things live, for every engine; config/site-map.md)" "Rental module (your rental app as a Stage tab)" \
   "Dev previews module (your dev servers shown in Neon behind its sign-in; config/modules.json)" "Room organizer module (tidy a room with Neon; photos stay on the local model; needs Local model)")
-ADDON_DEFAULT=(y y y n n n n y n n n n n y n n n n n n)
+ADDON_DEFAULT=(y y y n n n n n y n n n n n y n n n n n n)
 
 select_addons() { # the selector: switch add-ons by number, Enter when done. Uses and sets ADDONS (comma list).
   local cur=",${ADDONS:-},"; declare -a on=()
@@ -125,6 +125,9 @@ addon_questions() { # details for the add-ons that are on
     while [[ "$OWNER_EMAIL" == *@example.invalid || "$OWNER_EMAIL" != *@*.* ]]; do ask OWNER_EMAIL "Your email (Money Matters links your account by it)" ""; done
     [[ "$MONEY_HOST" == *".$COOKIE_DOMAIN" ]] || die "the Money Matters address must end in .$COOKIE_DOMAIN"
     say "Money Matters, first time: in its tab click Sign in with Authelia (it uses this email, $OWNER_EMAIL, and links an existing account with it). Then: ./neon login moneymatters, and ./neon restart."
+  fi
+  if has_addon gmail; then
+    say "Email: after start-up, Settings > Add-ons > Email walks you through making a Google login (about 10 minutes) and connecting each Gmail account."
   fi
   if has_addon nextcloud; then
     ask NC_URL "Nextcloud WebDAV URL (https://cloud.example.com/remote.php/dav/files/USER)" "${NC_URL:-}"

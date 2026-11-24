@@ -2,9 +2,10 @@
 import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineStatus } from '../../engines/engine-roles.mjs';
 import { explainPath } from '../../policy/policy.mjs';
 import { NEXT } from './next.mjs';
+import { KEY as ACCOUNT_KEY } from '../../email/accounts.mjs';
 import { ADDONS, config } from '../../config/index.mjs';
 
-export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, addonControl, apkStore, moneyMattersSignin, audit, nodes, json, body }, { req, res, url, parts, who }) {
+export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, addonControl, apkStore, moneyMattersSignin, googleSignin, emailAccounts, audit, nodes, json, body }, { req, res, url, parts, who }) {
       if (parts[0] === 'downloads' && parts.length === 2 && req.method === 'GET') { // the phone app's installer, for the signed-in person only (it is not a secret, but it is not a public file server either)
         if (parts[1] !== 'neon-phone.apk' || !apkStore) return json(res, 404, { error: 'not found' });
         if (who.kind !== 'ui') return json(res, 403, { error: 'downloads are for the signed-in user only' });
@@ -35,6 +36,38 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
               const had = moneyMattersSignin.signOut();
               audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: 'moneymatters-signout', summary: 'moneyMatters' });
               return json(res, 200, { ok: true, wasSignedIn: had, restart: had && addonControl ? await addonControl.restart() : { started: false, reason: 'nothing to drop' } });
+            }
+          } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 400) }); }
+          return json(res, 404, { error: 'not found' });
+        }
+        // The Gmail accounts (Email add-on). GET lists them; POST { label } starts connecting one and returns the Google link to open (the browser comes back through
+        // /oauth/callback/google, pages.mjs); PATCH /<key> { allow: { organize, send }, label } changes what Neon may do with an account; DELETE /<key> forgets it (and tells Google).
+        // Nothing here needs a restart. Turning organizing or sending on or off is written to the audit log.
+        if (parts[2] === 'gmail' && parts[3] === 'accounts') {
+          if (!googleSignin || !emailAccounts) return json(res, 404, { error: 'email is not available here' });
+          const key = parts[4];
+          try {
+            if (!key && req.method === 'GET') return json(res, 200, googleSignin.status());
+            if (!key && req.method === 'POST') {
+              const b = await body(req, 2000).catch(() => ({}));
+              const origin = config.publicUrl ? new URL(config.publicUrl).origin : `${String(req.headers['x-forwarded-proto'] ?? 'http').split(',')[0].trim()}://${String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '').split(',')[0].trim()}`;
+              const r = await googleSignin.begin({ origin, label: b?.label });
+              audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: 'gmail-connect-start', summary: 'gmail' });
+              return json(res, 200, { url: r.url });
+            }
+            if (key && !ACCOUNT_KEY.test(key)) return json(res, 400, { error: 'not a valid account name' });
+            if (key && req.method === 'PATCH') {
+              const b = await body(req, 2000).catch(() => ({})); let a = emailAccounts.get(key); if (!a) return json(res, 404, { error: 'no such account' });
+              if (b?.allow && typeof b.allow === 'object') {
+                const before = a.allow; a = emailAccounts.setAllow(key, b.allow);
+                for (const c of ['organize', 'send']) if (b.allow[c] !== undefined && before[c] !== a.allow[c]) audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: `gmail-${c}-${a.allow[c] ? 'on' : 'off'}`, summary: key });
+              }
+              if (typeof b?.label === 'string' && b.label.trim()) a = emailAccounts.rename(key, b.label);
+              return json(res, 200, { account: a });
+            }
+            if (key && req.method === 'DELETE') {
+              const r = await googleSignin.remove(key); audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'addons', op: 'gmail-remove', summary: key });
+              return json(res, 200, r);
             }
           } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 400) }); }
           return json(res, 404, { error: 'not found' });

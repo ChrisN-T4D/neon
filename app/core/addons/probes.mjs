@@ -14,7 +14,7 @@ export const why = (e) => {
   return 'it could not be reached';
 };
 
-export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices = null, railwayCredential = null, phone = null, moneyMatters = null, memory = null, writing = null, timeoutMs = 8000 } = {}) {
+export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices = null, railwayCredential = null, phone = null, moneyMatters = null, memory = null, writing = null, gmail = null, timeoutMs = 8000 } = {}) {
   const get = (url, init = {}) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
 
   async function homeAssistant() {
@@ -89,6 +89,15 @@ export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices =
     return n ? ok(`${parts[0]} and Neon is signed in (${n} tools available).`) : no(`${parts[0]} and the sign-in is saved, but Neon has not loaded its tools yet. Restart Neon.`);
   }
 
+  // Gmail: the client id and secret are saved, at least one account is connected, and Gmail answers for every connected account.
+  async function gmail_() {
+    if (!gmail?.configured?.()) return no('The Google client id and secret are not saved yet. Do steps 1 and 2.');
+    const list = gmail.accounts?.() ?? []; if (!list.length) return no('No Gmail account is connected yet. Press "Connect a Gmail account" in step 2.');
+    const out = await Promise.all(list.map(async (a) => { try { await gmail.profile(a.key); return { a }; } catch (e) { return { a, why: String(e.message ?? e).slice(0, 140) }; } }));
+    const down = out.filter((x) => x.why); if (down.length) return no(down.map((x) => `${x.a.email}: ${x.why}`).join(' | '));
+    return ok(`Connected to ${list.length} Gmail account${list.length === 1 ? '' : 's'} (${list.map((a) => a.email).join(', ')}).`);
+  }
+
   async function phone_() {
     const base = String(effective().modules?.phone?.url ?? phone?.defaultUrl?.() ?? '').replace(/\/(mcp)?\/?$/, '');
     if (!base) return no('No gateway address yet. Start it with Neon, or enter the address of the one you run.');
@@ -113,5 +122,5 @@ export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices =
     return tools.length ? ok(`The workbench answers and its document tools are available (${tools.length}).`) : no('The workbench answers but offers no document tools. It may need its assistant bridge update.');
   }
 
-  return { homeAssistant, nextcloud, railway, cad, moneyMatters: moneyMatters_, phone: phone_, memory: memory_, writing: writing_ };
+  return { homeAssistant, nextcloud, railway, cad, moneyMatters: moneyMatters_, phone: phone_, memory: memory_, writing: writing_, gmail: gmail_ };
 }

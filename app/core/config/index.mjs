@@ -31,6 +31,7 @@ export const ADDONS = {
   localModel: { label: 'Local model', note: 'A private model for Private mode, chat briefs, Auto Review and screenshot descriptions (Ollama container or any OpenAI-compatible URL).', default: false, container: 'ollama' },
   autoReview: { label: 'Auto Review', requires: ['localModel'], note: 'The local model rates each risky command card (shadow mode first). Needs the local model.', default: false },
   homeAssistant: { label: 'Home Assistant', note: 'Lights, media, climate, to-dos and calendar through your Home Assistant. Paste its token in Settings > Tokens as "homeassistant".', default: false },
+  gmail: { label: 'Email (Gmail)', note: 'Your Gmail accounts, so Neon can find receipts, confirmations and bills and match them to your money. Reading is on from the start; organizing and sending are switches per account, off until you turn them on.', default: false },
   nextcloud: { label: 'Nextcloud', note: 'Read-only nc_ls / nc_cat over WebDAV. Paste an app password in Settings > Tokens as "nextcloud".', default: false },
 };
 

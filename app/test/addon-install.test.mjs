@@ -466,7 +466,7 @@ import { TOKEN_NAME } from '../core/gateway/token-store.mjs';
 import { createHash } from 'node:crypto';
 
 test('guides: every connector has a way to get it, steps to connect it, valid token names and only https links', () => {
-  assert.deepEqual(Object.keys(GUIDES).sort(), ['cad', 'homeAssistant', 'memory', 'moneyMatters', 'nextcloud', 'phone', 'railway', 'writing']);
+  assert.deepEqual(Object.keys(GUIDES).sort(), ['cad', 'gmail', 'homeAssistant', 'memory', 'moneyMatters', 'nextcloud', 'phone', 'railway', 'writing']);
   for (const [id, g] of Object.entries(GUIDES)) {
     assert.ok(ADDONS[id], `${id} is a real add-on`);
     assert.ok(g.what.length > 40 && g.get.need.steps.length && g.get.have.steps.length && g.connect.steps.length, id);

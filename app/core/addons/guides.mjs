@@ -95,6 +95,26 @@ export const GUIDES = Object.freeze({
     tokens: [],
   },
 
+  gmail: {
+    what: 'Email connects Neon to your Gmail accounts so it can find receipts, order confirmations and bills and match them to your money. Reading is on from the start. Organizing (labels, archive, trash) and sending are switches for each account, off until you turn them on, and every use of them shows you an approval card first. Nothing can delete a message for good.',
+    get: {
+      need: { title: 'Make Neon a Google login (about 10 minutes, once)', steps: [
+        'Open the Google Cloud console and sign in with any Google account. At the top, open the project picker, press New project, name it Neon and create it.',
+        'Turn on the Gmail API: APIs and Services, then Library, search for Gmail API and press Enable.',
+        'Set up the consent screen (it may be called Google Auth Platform): app name Neon, your own address as the support and contact email, audience External.',
+        'Make the login last: on the Audience page press Publish app (in Testing mode Google ends the login after 7 days). Google calls the app unverified. That is expected for a private app only you use: when you connect an account, press Advanced and then Go to Neon.',
+        'Create the client: Clients, Create client, application type Web application, name Neon. Under Authorized redirect URIs add the address shown just below these steps, exactly as written, and create it. Copy the Client ID and the Client secret.',
+      ], links: [{ label: 'Google Cloud console', url: 'https://console.cloud.google.com/' }] },
+      have: { title: 'I already have a Google client for Neon', steps: ['Use its Client ID and Client secret, and add the redirect address shown just below to its Authorized redirect URIs.'] },
+    },
+    connect: { steps: [
+      'Paste the Client ID and the Client secret below and save them. Neon keeps them locked away; assistants never see them.',
+      'Press "Connect a Gmail account", give it a name (like Personal), and approve at Google. Leave every box ticked: they are what lets you switch on organizing and sending later. Do this once for each account.',
+      'Press Test connection.',
+    ], links: [], email: true },
+    tokens: [{ name: 'google-client-id', label: 'Google client ID' }, { name: 'google-client-secret', label: 'Google client secret' }],
+  },
+
   memory: {
     what: 'Memory is a vault of notes that Neon and its assistants keep, one fact per file, in git. Every engine can search it; assistants propose notes and you keep or drop each one. It is what lets Neon remember you from one conversation to the next.',
     runs: 'container',
