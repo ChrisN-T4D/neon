@@ -118,6 +118,29 @@ export const GUIDES = Object.freeze({
     after: { tab: 'memory', label: 'Open Settings > Memory' },
   },
 
+  writing: {
+    what: 'Writing is the document workbench: your Word documents open inside Neon, an assistant can read, comment on and suggest changes in the one you have open, and Grading (rubric grading of papers on the private model) is part of it. Student material is only ever read by the private local model.',
+    runs: 'container',
+    get: {
+      need: { title: 'Run a new workbench with Neon', steps: [
+        'Neon starts a workbench container of its own, with its own empty set of documents. It needs the Compose files that define it (a standard install has them).',
+        'Use this if you do not already run a workbench. Nothing from an existing one is copied.',
+      ], links: [] },
+      have: { title: 'I already run a workbench', steps: [
+        'Use this if you already run the workbench. Enter its address as Neon reaches it, and save the token Neon uses to sign in to it (the shell credential, named like ui-you-shell).',
+        'The workbench accepts the assistants\' document delegation only from the machine it runs on. If Neon runs in a container, reach it through a private relay (docs/SIDE-RELAY.md) and enter the relay\'s address here.',
+      ], links: [] },
+    },
+    connect: { steps: [
+      'To use yours: enter its address, save its token below, and press "Connect to my Writing".',
+      'Neon restarts by itself when it is done. Then press Test connection: it asks the workbench for its document tools.',
+      'Grading is its own switch in this list; it needs Writing and uses the same workbench.',
+    ], links: [] },
+    tokens: [
+      { name: 'writing-workbench', label: 'Workbench token (the shell credential)', existingOnly: true },
+    ],
+  },
+
   phone: {
     what: 'The phone app makes your Android phone one of Neon\'s devices: Neon can notify you, speak, ring the phone and read what you allow; approval cards arrive as notifications.',
     runs: 'container',

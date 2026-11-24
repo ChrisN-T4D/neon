@@ -24,6 +24,7 @@ export const FIELDS = Object.freeze({
 export const EXTERNAL = Object.freeze({
   maintenance: [{ key: 'url', label: 'Maintenance channel address', kind: 'url', placeholder: 'https://maintenance.example.com', path: ['modules', 'maintenance', 'url'] }],
   moneyMatters: [{ key: 'url', label: 'Money Matters address', kind: 'url', placeholder: 'https://money.example.com', path: ['modules', 'moneyMatters', 'url'] }],
+  writing: [{ key: 'url', label: 'Writing workbench address', kind: 'url', placeholder: 'http://192.168.1.20:8790', path: ['modules', 'writing', 'url'] }],
   phone: [{ key: 'url', label: 'Phone gateway address', kind: 'url', placeholder: 'https://phone.example.com', path: ['modules', 'phone', 'url'] }],
   memory: [
     { key: 'memqUrl', label: 'memq address (takes proposals, keeps the notes)', kind: 'url', placeholder: 'http://192.168.1.10:8951', path: ['modules', 'memory', 'memqUrl'] },

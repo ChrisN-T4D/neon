@@ -368,7 +368,7 @@ test('routes: Maintenance can be pointed at a channel you already run, saved as 
     assert.ok(!t.calls.some((c) => c.startsWith('install-addon-')), 'no containers: it is an existing service');
     // and Neon reads it back that way at its next start
     const dir = tmp('connect'); try { writeFileSync(join(dir, 'addons.json'), readFileSync(t.file)); const c = loadConfig(join(dir, 'neon.json')); assert.equal(c.modules.maintenance.mode, 'external'); assert.equal(c.modules.maintenance.url, 'https://maint.example.com'); } finally { rmSync(dir, { recursive: true, force: true }); }
-    await rejects(t.control.connect('writing', { url: 'http://x' }), 404);
+    await rejects(t.control.connect('sitemap', { url: 'http://x' }), 404); // an add-on with nothing to point at a service
   } finally { t.done(); }
 });
 
@@ -466,7 +466,7 @@ import { TOKEN_NAME } from '../core/gateway/token-store.mjs';
 import { createHash } from 'node:crypto';
 
 test('guides: every connector has a way to get it, steps to connect it, valid token names and only https links', () => {
-  assert.deepEqual(Object.keys(GUIDES).sort(), ['cad', 'homeAssistant', 'memory', 'moneyMatters', 'nextcloud', 'phone', 'railway']);
+  assert.deepEqual(Object.keys(GUIDES).sort(), ['cad', 'homeAssistant', 'memory', 'moneyMatters', 'nextcloud', 'phone', 'railway', 'writing']);
   for (const [id, g] of Object.entries(GUIDES)) {
     assert.ok(ADDONS[id], `${id} is a real add-on`);
     assert.ok(g.what.length > 40 && g.get.need.steps.length && g.get.have.steps.length && g.connect.steps.length, id);
@@ -518,6 +518,11 @@ test('probe: Railway tries an account token, then a project token, and checks th
   assert.match((await t.p.railway()).detail, /project token/);
   t = probes({ fetch: () => res(200, { data: { me: { name: 'C' } } }), railwayCredential: { exists: () => false } }); const r = await t.p.railway();
   assert.equal(r.ok, false); assert.match(r.detail, /press Connect/);
+  // a workspace token: "me" and "projectToken" are both refused, but listing projects works (the lab's own token is this kind)
+  let k = 0; t = probes({ fetch: () => res(200, ++k <= 2 ? { errors: [{ message: 'Not Authorized' }] } : { data: { projects: { edges: [{ node: { id: 'a' } }, { node: { id: 'b' } }] } } }), railwayCredential: { exists: () => true } });
+  const ws = await t.p.railway(); assert.deepEqual(ws, { ok: true, detail: 'Connected to Railway with a workspace token (it can see 2 projects).' }); assert.equal(k, 3, 'three questions, in that order'); noSecrets(ws);
+  k = 0; t = probes({ fetch: () => res(200, ++k <= 2 ? { errors: [{ message: 'Not Authorized' }] } : { data: { projects: { edges: [{ node: { id: 'a' } }] } } }), railwayCredential: { exists: () => false } });
+  assert.match((await t.p.railway()).detail, /workspace token.*1 project\)\..*railway-api credential is not set up yet/s, 'a workspace token still needs the credential entry');
   t = probes({ fetch: () => res(200, { errors: [{ message: 'Not Authorized' }] }) }); const bad = await t.p.railway(); assert.match(bad.detail, /refused the token/); noSecrets(bad);
   t = probes({ tokens: { railway: '' } }); assert.match((await t.p.railway()).detail, /No token/);
 });
@@ -1017,4 +1022,42 @@ test('helper: starting it makes the token folders (owner-only) before Docker can
     await server.listen();
     for (const d of ['memory', 'phone']) { assert.ok(statSync(join(root, 'secrets', d)).isDirectory()); assert.equal(statSync(join(root, 'secrets', d)).mode & 0o777, 0o700); }
   } finally { server.server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+// ================= Writing: a workbench you already run =================
+test('probe: Writing asks the workbench for its document tools, and says in words what is wrong', async () => {
+  const p = (writing) => createProbes({ effective: () => ({ modules: {} }), tokenGet: () => '', writing });
+  assert.match((await p(null).writing()).detail, /not connected to a workbench yet/);
+  assert.match((await p({ connected: () => false }).writing()).detail, /writing-workbench/);
+  assert.deepEqual(await p({ connected: () => true, listTools: async () => [{ name: 'doc_read' }, { name: 'doc_outline' }] }).writing(), { ok: true, detail: 'The workbench answers and its document tools are available (2).' });
+  const none = await p({ connected: () => true, listTools: async () => [] }).writing(); assert.equal(none.ok, false); assert.match(none.detail, /assistant bridge update/);
+  const refused = await p({ connected: () => true, listTools: async () => { throw Object.assign(new Error('Shell document delegation required.'), { status: 403 }); } }).writing();
+  assert.equal(refused.ok, false); assert.match(refused.detail, /did not accept Neon's request: Shell document delegation required\./);
+  const long = await p({ connected: () => true, listTools: async () => { throw new Error('x'.repeat(900)); } }).writing(); assert.ok(long.detail.length < 260, 'an error is shortened');
+});
+
+test('Writing can be pointed at a workbench you run: saved as external with its address, and the card offers its token and a test', async () => {
+  const t = setup({ defined: ['neon'], running: ['neon'] }, { addons: {} });
+  try {
+    const r = await t.control.connect('writing', { url: 'http://127.0.0.1:18790' });
+    assert.equal(r.ok, true);
+    assert.deepEqual(t.saved(), { addons: { writing: true }, modules: { writing: { mode: 'external', url: 'http://127.0.0.1:18790' } } });
+    const row = (await t.control.list()).addons.find((a) => a.id === 'writing');
+    assert.deepEqual(row.tokens.map((x) => [x.name, x.existingOnly]), [['writing-workbench', true]]);
+    assert.deepEqual(row.existing.map((f) => [f.key, f.value]), [['url', 'http://127.0.0.1:18790']]);
+    assert.equal(row.mode, 'external'); assert.equal(row.containers, null, 'a workbench you run needs no containers of ours');
+    await rejects(t.control.connect('writing', { url: 'not a url' }), 400);
+    await t.control.connect('writing', {});   // an empty field keeps the address that is saved; it does not blank it
+    assert.equal(t.saved().modules.writing.url, 'http://127.0.0.1:18790');
+  } finally { t.done(); }
+});
+
+test('Grading is the workbench\'s own: on its own it needs Writing, and set to external it is not asked for containers', async () => {
+  const t = setup({ defined: ['neon'], running: ['neon'] }, { addons: { writing: true, grading: true }, modules: { writing: { mode: 'external', url: 'http://127.0.0.1:18790' }, grading: { mode: 'external' } } });
+  try {
+    const row = (await t.control.list()).addons.find((a) => a.id === 'grading');
+    assert.equal(row.containers, null, 'no grader container is expected'); assert.deepEqual(row.requires, ['writing', 'localModel']);
+    assert.notEqual(row.status.fix, 'containers-missing');
+  } finally { t.done(); }
 });

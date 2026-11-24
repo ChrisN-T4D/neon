@@ -3,6 +3,9 @@
 import { createServer, connect } from 'node:net';
 import { join } from 'node:path';
 
+// The container's loopback ports, one per host destination of the same name (see host-relay.mjs RELAY_TARGETS).
+export const CONTAINER_PORTS = Object.freeze({ board: 18952, registry: 18953, workbench: 18790 });
+
 export async function startContainerRelay({ dir, targets }) {
   const servers = [];
   try {

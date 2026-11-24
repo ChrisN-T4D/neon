@@ -82,7 +82,7 @@ import { BINARY, extractText } from '../memory/extract.mjs';
 import { createOcr } from '../memory/ocr.mjs';
 import { READABLE } from '../memory/structure.mjs';
 import { collectDocuments } from '../jobs/kinds/documents.mjs';
-import { startContainerRelay } from '../core/relay/container-relay.mjs';
+import { startContainerRelay, CONTAINER_PORTS } from '../core/relay/container-relay.mjs';
 
 const CFG = CFG_DIR, DATA = DATA_DIR, HOME = homedir();
 // Docker: commands, engines, the sandbox and the browser run in their own containers (see compose.yaml); this one holds the config and secrets only.
@@ -97,7 +97,7 @@ console.log(`neon: owner ${OWNER} (${OWNER_ID}), time zone ${config.timezone}; a
 
 // Optional private relay to fixed host-side Board and registry sockets.
 if (process.env.NEON_RELAY_DIR) {
-  await startContainerRelay({ dir: process.env.NEON_RELAY_DIR, targets: { board: 18952, registry: 18953 } });
+  await startContainerRelay({ dir: process.env.NEON_RELAY_DIR, targets: { ...CONTAINER_PORTS } });
   console.log('private host relay listening on loopback');
 }
 
@@ -358,7 +358,11 @@ if (addon('moneyMatters') && MM_URL) {
 }
 // ---- the Writing module: the document workbench in its own container. Neon reaches it with one credential (ui-<owner>-shell): /wb/ for the
 // signed-in person, and the document bridge that gives each Writing document its own chat session and document tools.
-const WB = addon('writing') && readSecret('/run/secrets/writing/token') ? { url: process.env.NEON_WRITING_URL || 'http://writing:8790', token: readSecret('/run/secrets/writing/token') } : null;
+// A workbench you already run (Settings > Add-ons > Writing > "I already run it"): its address is the saved one and its token is "writing-workbench" in Settings > Tokens.
+// The bundled one is reached by its service name with the token ./neon setup mounted.
+const wbMod = config.modules?.writing ?? {}, wbOwn = wbMod.mode === 'external' && wbMod.url;
+const wbToken = readSecret('/run/secrets/writing/token') || tokenStore.get('writing-workbench') || '';
+const WB = addon('writing') && wbToken ? { url: wbOwn ? String(wbMod.url).replace(/\/$/, '') : process.env.NEON_WRITING_URL || 'http://writing:8790', token: wbToken } : null;
 const workbench = WB ? createDocumentBridge({ base: WB.url, token: WB.token, scope: (caller) => srv?.documents?.scopeOf(caller) ?? null }) : null;
 gateway = createGateway({ goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
@@ -451,6 +455,9 @@ const moduleSetup = {
     ...(readSecret('/run/secrets/memory/curator_token') || tokenStore.get('memory-curator') ? [] : ['the curator token (the file /run/secrets/memory/curator_token, or "memory-curator" in Settings > Tokens)']),
     ...(readSecret('/run/secrets/memory/mcp_token') || tokenStore.get('memory-mcp') ? [] : ['the memory MCP token (the file /run/secrets/memory/mcp_token, or "memory-mcp" in Settings > Tokens)'])] : [] },
 };
+  writing: { enabled: addon('writing'), mode: wbMod.mode ?? 'bundled', missing: addon('writing') && !WB ? [
+    ...(wbMod.mode === 'external' && !wbMod.url ? ['the address of the workbench'] : []),
+    ...(wbToken ? [] : ['the workbench token (the file /run/secrets/writing/token, or "writing-workbench" in Settings > Tokens)'])] : [] },
 // Settings > Add-ons: install by clicking, and the guided cards for what connects to something outside Neon (guides.mjs, probes.mjs).
 const addonsFile = `${CFG_DIR}/addons.json`;
 const railwayCredential = createRailwayCredential({ file: `${CFG}/credentials.json` });
@@ -471,6 +478,7 @@ const extraSetup = {
   sitemap: () => { const f = siteMapFile(); return f && existsSync(f) ? [] : ['the site map file in the configuration folder']; },
 };
 const extraProblems = {
+  grading: () => (WB ? [] : ['a working Writing connection (Grading is part of the workbench)']),
   connections: () => [...connectionState.problems, ...connectionState.names.filter((n) => !(upstreams[n]?.tools?.length)).map((n) => `${n} offers no tools: it did not answer when Neon started.`)],
   devPreviews: () => dev.problems,
 };
@@ -484,6 +492,7 @@ const addonControl = createAddonControl({ signin: moneyMattersSignin, catalog: A
 const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
 const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
+    writing: { connected: () => !!WB, listTools: () => workbench.listTools() },
 routing.refresh(); setInterval(() => routing.refresh(), 60e3).unref();
 const brief = (events) => makeBrief(events, lm ? { url: `${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, model: lm.model, apiKey: lm.apiKey } : { url: null });
 const chat = ({ publish, history }) => new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), publish, history, attachments, asks, persona, brief,

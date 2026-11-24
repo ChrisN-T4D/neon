@@ -14,7 +14,7 @@ export const why = (e) => {
   return 'it could not be reached';
 };
 
-export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices = null, railwayCredential = null, phone = null, moneyMatters = null, memory = null, timeoutMs = 8000 } = {}) {
+export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices = null, railwayCredential = null, phone = null, moneyMatters = null, memory = null, writing = null, timeoutMs = 8000 } = {}) {
   const get = (url, init = {}) => fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
 
   async function homeAssistant() {
@@ -54,6 +54,11 @@ export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices =
     else { // a project token cannot ask who "me" is, but it can say which project it belongs to
       let b; try { b = await ask('query { projectToken { projectId environmentId } }'); } catch (e) { return no(`Could not reach Railway: ${why(e)}.`); }
       if (b.body?.data?.projectToken) line = 'Connected to Railway with a project token (it can see that one project).';
+      else { // a workspace token (the usual one for a team: every project in the workspace) cannot ask who "me" is either, but it can list projects
+        let c; try { c = await ask('query { projects { edges { node { id } } } }'); } catch (e) { return no(`Could not reach Railway: ${why(e)}.`); }
+        const edges = c.body?.data?.projects?.edges;
+        if (Array.isArray(edges)) line = `Connected to Railway with a workspace token (it can see ${edges.length} project${edges.length === 1 ? '' : 's'}).`; // a count: project names are not this page's business
+      }
     }
     if (!line) return no(a.status === 401 || a.status === 200 ? 'Railway refused the token. Make a new one (Account settings, Tokens) and save it again.' : `Railway answered HTTP ${a.status}.`);
     if (railwayCredential && !railwayCredential.exists()) return no(`${line} But the railway-api credential is not set up yet: press Connect.`);
@@ -101,5 +106,12 @@ export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices =
     return tools ? ok(`${line} Search is connected.`) : no(`${line} Search (qmd) is not connected yet. It may still be starting: wait a minute, then restart Neon and test again.`);
   }
 
-  return { homeAssistant, nextcloud, railway, cad, moneyMatters: moneyMatters_, phone: phone_, memory: memory_ };
+  // The workbench: the same call the assistants' document tools make (the list of document tools), so one answer proves the address, the token and the bridge.
+  async function writing_() {
+    if (!writing?.connected?.()) return no('Neon is not connected to a workbench yet. Enter its address and save its token (Settings > Tokens, "writing-workbench"), then restart Neon.');
+    let tools; try { tools = await writing.listTools(); } catch (e) { return no(`The workbench did not accept Neon's request: ${String(e?.message ?? e).slice(0, 160)}`); }
+    return tools.length ? ok(`The workbench answers and its document tools are available (${tools.length}).`) : no('The workbench answers but offers no document tools. It may need its assistant bridge update.');
+  }
+
+  return { homeAssistant, nextcloud, railway, cad, moneyMatters: moneyMatters_, phone: phone_, memory: memory_, writing: writing_ };
 }
