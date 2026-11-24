@@ -1,8 +1,9 @@
 # Private side-instance relay: staged, not activated
 
 The host relay owns two UNIX sockets under the user runtime directory. It forwards
-only to mainhost loopback ports 8952 (existing Board MCP) and 8953 (existing registry
-MCP). A container listener on 127.0.0.1 forwards to each mounted socket. The
+only to mainhost loopback ports 8952 (existing Board MCP), 8953 (existing registry
+MCP) and 8790 (the Writing workbench: it accepts the assistants' document delegation
+only from a loopback caller, so the relay is what lets the Neon container use it). A container listener on 127.0.0.1 forwards to each mounted socket. The
 relay does not authenticate or issue credentials: the existing upstream services
 must continue enforcing their own authentication. Anyone able to access the socket
 can attempt to connect, so its directory and socket permissions matter.
@@ -34,3 +35,10 @@ Before activation:
 The relay deliberately refuses an already existing socket path. After an unclean
 kill, an operator must establish that no process owns the socket and remove the
 stale socket themselves; it is never silently unlinked.
+
+Third destination, added 2026-11-23: `workbench` -> 127.0.0.1:8790 on the host (in the container: 127.0.0.1:18790).
+The same rules apply: a fixed destination, a socket mode 0600 in the private directory, and the workbench still
+authenticates every request with its own bearer token (kept in Neon's token store as `writing-workbench`, never
+printed). Restarting the relay unit recreates the runtime directory, so recreate the Neon container afterwards
+(its bind mount points at the old directory until then).
+
