@@ -11,6 +11,7 @@ import { createSessionServer } from '../core/server/server.mjs';
 import { installCrashGuards, ensurePrivateDir } from '../core/server/safety.mjs';
 import { startLoopWatchdog } from '../core/server/loop-guard.mjs';
 import { createOidc } from '../core/auth/oidc.mjs';
+import { createAutheliaLevel } from '../core/auth/authelia-level.mjs';
 import { createProxy, TERMINAL_CSP } from '../core/proxy/proxy.mjs';
 import { startTerminal } from '../core/proxy/terminal.mjs';
 import { buildChatRunners } from '../core/engines/runners.mjs';
@@ -541,7 +542,10 @@ if (addon('terminal') && DOCKER) { // ttyd runs in the workspace container (a sh
 // The Job Board is behind Authelia's forward-auth. To tell whether the browser's Authelia session still lets it through, ask Authelia the same
 // question Traefik asks, with the browser's own Authelia cookie (it is set for the parent domain, so it reaches Neon too). Nothing is stored.
 const AUTHZ = process.env.NEON_OIDC_INTERNAL_ISSUER ? `${process.env.NEON_OIDC_INTERNAL_ISSUER.replace(/\/$/, '')}/api/authz/forward-auth` : null;
+const autheliaLevel = createAutheliaLevel({ issuer: process.env.NEON_OIDC_INTERNAL_ISSUER || process.env.NEON_OIDC_ISSUER });
 const ssoCheck = async (req, app) => {
+  // Money Matters is not behind forward-auth: it signs people in itself, through Authelia, whose client for it needs the second factor (see core/auth/authelia-level.mjs).
+  if (app === 'money') return addon('moneyMatters') ? autheliaLevel.covers(req.headers.cookie, 2) : null;
   const host = app === 'board' && process.env.NEON_BOARD_URL ? new URL(process.env.NEON_BOARD_URL).host : null;
   if (!AUTHZ || !host) return null;
   const m = /(?:^|;\s*)authelia_session=([^;]+)/.exec(req.headers.cookie || ''); if (!m) return false;

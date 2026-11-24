@@ -73,16 +73,30 @@
   window.addEventListener('focus', () => { if (route().name === 'code' && views.code) showCode(route().params); });
 
 
-  // ---- Money Matters (module): the finance app on its own address, in a frame. Its "Sign in with Authelia" works inside the frame while the Authelia
-  // session is live (Authelia only redirects; its own page, which refuses framing, is never shown). It lets Neon's origin frame it.
-  let moneyFrame = null;
+  // ---- Money Matters (module): the finance app on its own address, in a frame. Money Matters signs people in itself, through Authelia, and Authelia's client for it needs
+  // the SECOND factor. Authelia refuses to show its own pages inside a frame, so when this browser's Authelia session has no second factor yet the frame can only fail.
+  // Neon asks first (/sso-status?app=money), says so, and points at a new tab where the sign-in can finish; coming back to this window checks again and reloads the frame.
+  // Once Money Matters has its own session (it keeps one) the frame needs none of this, so the note never blocks the frame.
+  const MONEY_NOTE = 'Asked to sign in? Click “Sign in with Authelia”. If that shows a blank or refused page, press “Open in a tab ↗”, sign in there once, and come back: this reloads by itself.';
+  const MONEY_NOTE_ENDED = 'Your Authelia sign-in does not cover Money Matters yet: it needs your second factor, which Authelia cannot ask for inside this frame. Press “Open in a tab ↗”, sign in there once, and come back: this reloads by itself.';
+  let moneyFrame = null, moneyNote = null, moneyOpen = null, moneyCovered = null; // moneyCovered: does this browser's Authelia session cover Money Matters? true / false / null (cannot tell)
+  async function checkMoney() {
+    if (!moneyFrame) return;
+    const ok = await window.neonSso?.status('money'), was = moneyCovered; moneyCovered = ok === true || ok === false ? ok : null;
+    moneyNote.textContent = moneyCovered === false ? MONEY_NOTE_ENDED : MONEY_NOTE; moneyNote.classList.toggle('warn', moneyCovered === false); moneyOpen.classList.toggle('primary', moneyCovered === false);
+    if (was === false && moneyCovered === true) moneyFrame.src = moneyFrame.dataset.url; // they signed in in the other tab: show Money Matters now
+  }
   function showMoney() {
-    if (moneyFrame) return;
+    if (moneyFrame) { checkMoney(); return; }
     const url = window.NEON_UI.moneyMattersUrl.replace(/\/?$/, '/');
     const reloadMoney = mk('button', { class: 'btn', type: 'button', text: 'Reload' }); reloadMoney.addEventListener('click', () => { moneyFrame.src = url; });
-    moneyFrame = mk('iframe', { src: url, title: 'Money Matters', referrerpolicy: 'origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads' });
-    views.money.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Money Matters' }), mk('small', { class: 'stage-note', text: 'Asked to sign in? Click “Sign in with Authelia”: it uses your Neon sign-in, no password.' }), mk('span', { class: 'frame-acts' }, reloadMoney, mk('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' }))), moneyFrame);
+    moneyFrame = mk('iframe', { src: url, 'data-url': url, title: 'Money Matters', referrerpolicy: 'origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads' });
+    moneyNote = mk('small', { class: 'stage-note', role: 'status', text: MONEY_NOTE });
+    moneyOpen = mk('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' });
+    views.money.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Money Matters' }), moneyNote, mk('span', { class: 'frame-acts' }, reloadMoney, moneyOpen)), moneyFrame);
+    checkMoney();
   }
+  window.addEventListener('focus', () => { if (route().name === 'money' && moneyFrame) checkMoney(); }); // coming back from the sign-in tab
   // ---- Mockup: a design page from /mockups/, full page. No tab; the Stage's Mockups tab is the normal home for these, this is the way in
   // where there is no Stage (the phone app). Relative URL, so it loads from Neon's own origin with the same sign-in.
   let mockFrame = null, mockName = null;
