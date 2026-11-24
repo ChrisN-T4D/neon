@@ -57,11 +57,16 @@ test('Money card: not connected, an error, and amounts hidden until shown', () =
   assert.match(textOf(el('div', {}, ...card.render({ money: { error: 'x' } }))), /did not answer/);
   const h = { generatedAt: '2026-11-22T21:00:00Z', money: { asOf: '2026-11-22T19:00:00Z', stale: false, fun: { left: 42.5, of: 100 }, pace: { spent: 1800, budget: 3000, dayOfMonth: 22, daysInMonth: 30 }, due: [{ name: 'Phone bill', amount: 85, date: 'Nov 25' }] } };
   const text = textOf(el('div', {}, ...card.render(h)));
-  assert.match(text, /Bank data from 2 h ago/);
+  assert.match(text, /Fun money last updated 2 h ago/); assert.doesNotMatch(text, /Bank data/, 'the card does not speak for the bank feeds');
   assert.match(text, /Fun money left/); assert.match(text, /Phone bill/);
   assert.match(text, /60% spent, 73% of the month gone: on pace/);
   assert.doesNotMatch(text, /42\.50|1,800|\$85/, 'no amount is drawn while hidden');
   assert.equal(card.count(h), '1 due this week');
+  // the age belongs to the fun-money figure: stale says so; with no fun-money line there is no age line to attach it to
+  const stale = textOf(el('div', {}, ...card.render({ ...h, money: { ...h.money, asOf: '2026-11-22T16:00:00Z', stale: true } })));
+  assert.match(stale, /Fun money last updated 5 h ago, may be out of date/);
+  const noFun = textOf(el('div', {}, ...card.render({ ...h, money: { ...h.money, fun: null, stale: true } })));
+  assert.doesNotMatch(noFun, /last updated|may be out of date|Bank data/); assert.match(noFun, /Phone bill/);
 });
 
 test('Plans and goals card: empty, progress, next objective, and Send to to-dos only on unlinked open objectives', () => {

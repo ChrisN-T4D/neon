@@ -20,9 +20,9 @@ export const DEFAULTS = {
 const toMs = (v) => (v == null ? null : Date.parse(v.length === 10 ? `${v}T12:00:00` : v));
 
 export class HomeAssistant {
-  constructor({ base, token, fetchImpl = fetch, audit = () => {}, todos = DEFAULTS.todos, calendars = DEFAULTS.calendars, reminders = null }) {
+  constructor({ base, token, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket, audit = () => {}, todos = DEFAULTS.todos, calendars = DEFAULTS.calendars, reminders = null }) {
     this.reminders = reminders && /^[a-z0-9_]{1,60}$/.test(reminders.script) ? reminders : null;
-    Object.assign(this, { base, fetchImpl, audit, todos, calendars }); this.#token = token;
+    Object.assign(this, { base, fetchImpl, WebSocketImpl, audit, todos, calendars }); this.#token = token;
   }
   #token;
   async #req(method, path, body) {
@@ -32,12 +32,67 @@ export class HomeAssistant {
   }
 
   // ---- reads
+  async search({ query = '', domain = '', offset = 0, limit = 50 } = {}) {
+    if (typeof query !== 'string' || query.length > 200) throw new Error('query must be text up to 200 characters');
+    if (typeof domain !== 'string' || (domain && !/^[a-z_]+$/.test(domain))) throw new Error('domain must be an entity domain such as automation or sensor');
+    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('offset must be nonnegative and limit must be 1-100');
+    const all = await this.#req('GET', '/api/states');
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = (Array.isArray(all) ? all : []).filter((x) => typeof x?.entity_id === 'string' && (!domain || x.entity_id.startsWith(`${domain}.`)))
+      .filter((x) => { const text = `${x.entity_id} ${x.attributes?.friendly_name ?? ''}`.toLowerCase(); return words.every((w) => text.includes(w)); })
+      .map((x) => ({ id: x.entity_id, name: String(x.attributes?.friendly_name ?? x.entity_id), state: x.state, unit: x.attributes?.unit_of_measurement ?? null }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return { total: matches.length, offset, entities: matches.slice(offset, offset + limit), nextOffset: offset + limit < matches.length ? offset + limit : null };
+  }
+  async entity(entity) {
+    if (typeof entity !== 'string' || !/^[a-z_]+\.[a-z0-9_]+$/.test(entity)) throw new Error('entity must be a full entity id such as sensor.kitchen_temperature');
+    return this.#req('GET', `/api/states/${encodeURIComponent(entity)}`);
+  }
+  async automationConfig(entity) {
+    if (typeof entity !== 'string' || !/^automation\.[a-z0-9_]+$/.test(entity)) throw new Error('entity must be an automation.* entity id');
+    // The editor's REST endpoint only reads automations.yaml. The runtime command also
+    // covers packages, includes and automations without an editor id; it never executes one.
+    const url = new URL(`${this.base}/api/websocket`); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return new Promise((resolve, reject) => {
+      const ws = new this.WebSocketImpl(url.href); let done = false;
+      const finish = (error, value) => {
+        if (done) return; done = true; clearTimeout(timer);
+        try { ws.close(); } catch { /* a failed handshake may already be closed */ }
+        if (error) reject(new Error(error)); else resolve(value);
+      };
+      const timer = setTimeout(() => finish('Home Assistant automation lookup timed out'), 10000);
+      ws.addEventListener('error', () => finish('Home Assistant WebSocket connection failed'));
+      ws.addEventListener('close', () => finish('Home Assistant WebSocket closed before replying'));
+      ws.addEventListener('message', (event) => {
+        if (done) return;
+        try {
+          const message = JSON.parse(String(event.data));
+          if (message.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: typeof this.#token === 'function' ? this.#token() : this.#token }));
+          else if (message.type === 'auth_invalid') finish('Home Assistant refused the token');
+          else if (message.type === 'auth_ok') ws.send(JSON.stringify({ id: 1, type: 'automation/config', entity_id: entity }));
+          else if (message.type === 'result' && message.id === 1) {
+            if (!message.success) finish(`Home Assistant automation lookup failed (${message.error?.code ?? 'unknown error'})`);
+            else if (!message.result?.config) finish('Home Assistant has no runtime definition for this automation');
+            else finish(null, message.result.config);
+          }
+        } catch { finish('Home Assistant automation lookup received an invalid reply'); }
+      });
+    });
+  }
   async todoItems(entity, status = ['needs_action']) {
     const out = await this.#req('POST', '/api/services/todo/get_items?return_response', { entity_id: entity, status });
     return out?.service_response?.[entity]?.items ?? [];
   }
   async calendarEvents(entity, startIso, endIso) {
     return this.#req('GET', `/api/calendars/${entity}?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`);
+  }
+  // Every automation Home Assistant has: its name, whether it is on, and when it last ran. Read-only, from the states. Home Assistant's own Assist list (the
+  // entities the owner exposed to assistants) is a separate wall that hides automations unless they were exposed; this reads past it and cannot change anything.
+  async automations() {
+    const all = await this.#req('GET', '/api/states');
+    return (Array.isArray(all) ? all : []).filter((x) => typeof x?.entity_id === 'string' && x.entity_id.startsWith('automation.'))
+      .map((x) => ({ id: x.entity_id, name: String(x.attributes?.friendly_name ?? x.entity_id).replace(/\p{Cc}/gu, ' ').slice(0, 120), state: String(x.state ?? 'unknown'), lastTriggered: x.attributes?.last_triggered ?? null }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
   // Everything the user has coming up, soonest first; undated todos come last. Failed sources are reported, not fatal.
   async upcoming({ now = new Date(), days = 7 } = {}) {

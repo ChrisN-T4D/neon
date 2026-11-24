@@ -208,7 +208,8 @@ var CARDS = [
       const out = [];
       const age = m.asOf ? ago(Math.max(0, (nowMs - Date.parse(m.asOf)) / 1000)) : null;
       out.push(el('div', { class: 'mhead' },
-        el('small', { class: m.stale ? 'stale' : '', text: age ? `Bank data from ${age}${m.stale ? ', may be out of date' : ''}` : 'Bank data age unknown' }),
+        // the age dates the fun-money figure (the ledger behind it), not the bank feeds in general: Money Matters' own bank data can be current while that ledger is not
+        el('small', { class: m.stale ? 'stale' : '', text: age && m.fun ? `Fun money last updated ${age}${m.stale ? ', may be out of date' : ''}` : '' }),
         el('button', { class: 'btn quiet', type: 'button', 'aria-pressed': moneyShown ? 'true' : 'false', text: moneyShown ? 'Hide amounts' : 'Show amounts', onclick: (e) => revealMoney(e.currentTarget) })));
       if (m.fun) out.push(el('div', { class: 'mrow' }, el('span', { text: 'Fun money left' }), el('b', {}, amt(m.fun.left), m.fun.of != null ? el('small', {}, ' of ', amt(m.fun.of)) : null)));
       if (m.pace && m.pace.budget > 0) {
@@ -227,7 +228,7 @@ var CARDS = [
         for (const d of due) out.push(item('', [el('b', { text: d.name }), el('small', { text: d.date })], amt(d.amount)));
       }
       if (out.length === 1) out.push(el('p', { class: 'empty quiet', text: 'Nothing to show yet.' }));
-      out.push(el('p', { class: 'foot' }, el('a', { href: '#/finance', text: 'Open Finances' })));
+      out.push(el('p', { class: 'foot' }, el('a', { href: '#/money', text: 'Open Money Matters' }))); // the Money Matters tab
       return out;
     },
     count: (h) => (h.money && h.money.due && h.money.due.length ? `${h.money.due.length} due this week` : '')

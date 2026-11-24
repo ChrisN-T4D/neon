@@ -259,7 +259,11 @@
         const known = x.state === 'in use' || x.state === 'idle';
         const detail = [x.where, known ? (x.capacity !== null && x.running !== null ? `${x.running} of ${x.capacity} busy` : null) : x.phase,
           x.waiting ? `${x.waiting} waiting` : x.waiting === 0 ? 'queue empty' : null, x.vram ? `VRAM ${gb(x.vram.usedMiB)} of ${gb(x.vram.totalMiB)}${x.vram.name ? ` (${x.vram.name})` : ''}` : null].filter(Boolean).join(', ');
-        return row(x.state === 'in use' ? 'green' : x.state === 'idle' ? '' : 'amber', [el('b', { text: x.label }), el('small', { text: detail }), x.checkedAt ? el('small', { class: 'dline', text: `checked ${since(x.checkedAt)}` }) : null], el('span', { class: 'state', text: x.state }));
+        // One light per slot of capacity (the 27B has one, the 4B two): lit while a job runs in it, dim when it is free, dashed when Neon cannot tell.
+        const n = Math.max(1, Math.min(8, x.capacity ?? 1)), lit = known ? Math.min(x.running ?? 0, n) : 0;
+        const lights = Array.from({ length: n }, (_, i) => el('i', { class: `slot-light${!known ? ' unknown' : i < lit ? ' running' : ''}`, 'aria-hidden': 'true', title: `${x.label} slot ${i + 1}: ${!known ? 'unknown' : i < lit ? 'running' : 'free'}` }));
+        return row(known ? '' : 'amber', [el('b', { text: x.label }), el('small', { text: detail }), x.checkedAt ? el('small', { class: 'dline', text: `checked ${since(x.checkedAt)}` }) : null],
+          el('span', { class: 'slot-right' }, el('span', { class: 'slot-lights' }, ...lights), el('span', { class: 'state', text: x.state })));
       });
     };
 
@@ -284,7 +288,7 @@
       const a = m.addons;
       if (a.state !== 'ok') return [stateNote(a, 'Add-ons')];
       return [el('div', { class: 'chips' }, ...a.rows.map((x) => el('span', { class: `chip ${x.on ? 'ok' : ''}`, title: x.note || null, text: `${x.label} ${x.on ? 'on' : 'off'}` }))),
-        el('p', { class: 'sub', text: 'Change add-ons with ./neon setup on the server, then restart.' })];
+        el('p', { class: 'sub', text: 'Install, connect or turn off add-ons in Settings > Add-ons.' })];
     };
 
     // ---- the one line

@@ -67,22 +67,21 @@ describe('local broker slots', () => {
     assert.deepEqual(await slots.read(), []);
   });
 
-  test('each lane and model becomes a slot; a lane with a job is running', async () => {
+  test('each lane becomes a slot and a lane with a job is running; a model with no lane is not a slot of its own', async () => {
     const { fetchImpl } = makeBroker({
       queue: json({ paused: false, lanes: { alpha: { active: [{ phase: 'generating' }], queued: [1, 2], concurrency: 2 }, beta: { active: [], queued: [] } } }),
       models: json({ data: [{ id: 'alpha' }, { id: 'beta' }, { id: 'gamma' }] }),
     });
     const slots = createSlots({ broker: BROKER, fetchImpl, now });
     const byId = Object.fromEntries((await slots.refresh()).map((s) => [s.id, s]));
-    assert.deepEqual(Object.keys(byId), ['local:alpha', 'local:beta', 'local:gamma']);
+    assert.deepEqual(Object.keys(byId), ['local:alpha', 'local:beta'], 'gamma is a model the broker serves, with no lane: not capacity, so not listed');
     const a = byId['local:alpha'];
     assert.deepEqual([a.state, a.running, a.waiting, a.capacity, a.phase, a.source, a.kind, a.node], ['running', 1, 2, 2, 'generating', 'broker-queue', 'local', null]);
     assert.equal(a.host, 'broker.test');
     assert.equal(new Date(a.checkedAt).getTime(), 1000);
     const b = byId['local:beta'];
     assert.deepEqual([b.state, b.capacity, b.phase], ['idle', 1, 'idle']);
-    const g = byId['local:gamma'];
-    assert.deepEqual([g.source, g.state, g.phase], ['broker-models', 'unknown', 'no queue information']);
+    assert.ok(!byId['local:gamma']);
   });
 
   test('queueUrl: a job queue on another port is read for the lanes, while the model list still comes from the base URL', async () => {
@@ -97,7 +96,7 @@ describe('local broker slots', () => {
     const slots = createSlots({ broker: { ...BROKER, queueUrl: 'http://broker.test:9002/api/queue' }, fetchImpl, now });
     const byId = Object.fromEntries((await slots.refresh()).map((s) => [s.id, s]));
     assert.deepEqual([byId['local:alpha'].state, byId['local:alpha'].running, byId['local:alpha'].waiting, byId['local:alpha'].source], ['running', 1, 1, 'broker-queue']);
-    assert.equal(byId['local:gamma'].phase, 'no queue information', 'a model with no lane is still listed');
+    assert.ok(!byId['local:gamma'], 'a model with no lane is not a slot of its own');
     assert.ok(asked.includes('http://broker.test:9002/api/queue') && !asked.includes('http://broker.test:9/api/queue'), `asked: ${asked.join(', ')}`);
     // and without it the old behaviour is unchanged
     const plain = createSlots({ broker: BROKER, fetchImpl: async (u) => { asked.push(u); return { ok: false, status: 404, json: async () => ({}) }; }, now });
@@ -149,6 +148,22 @@ describe('local broker slots', () => {
       const slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world({ gpu: { active_workload: 'none' } }), now });
       const g = (await slots.refresh()).find((x) => x.kind === 'gpu'); assert.deepEqual([g.state, g.vram], ['unknown', undefined]);
     });
+  });
+
+  test('lanes stay when the queue stops answering for a moment, and the models still do not turn into slots', async () => {
+    let queueUp = true;
+    const { fetchImpl } = makeBroker({ queue: async () => (queueUp ? { ok: true, status: 200, json: async () => ({ lanes: { '27b': { active: [], queued: [], concurrency: 1 } } }) } : { ok: false, status: 503, json: async () => ({}) }), models: json({ data: [{ id: '27b' }, { id: 'deep' }, { id: 'embed' }] }) });
+    const slots = createSlots({ broker: BROKER, fetchImpl, now });
+    assert.deepEqual((await slots.refresh()).map((s) => s.id), ['local:27b']);
+    queueUp = false; advance(30000);
+    const after = await slots.refresh();
+    assert.deepEqual(after.map((s) => [s.id, s.state]), [['local:27b', 'unknown']], 'the lane that was seen stays, as unknown; deep and embed are still not slots');
+  });
+
+  test('a broker with no queue at all still shows its models (nothing else to show)', async () => {
+    const { fetchImpl } = makeBroker({ queue: async () => ({ ok: false, status: 404, json: async () => ({}) }), models: json({ data: [{ id: 'deep' }, { id: 'embed' }] }) });
+    const list = await createSlots({ broker: BROKER, fetchImpl, now }).refresh();
+    assert.deepEqual(list.map((s) => [s.id, s.state]), [['local:deep', 'unknown'], ['local:embed', 'unknown']]);
   });
 
   test('a slot flips to running while a job runs, and back', async () => {

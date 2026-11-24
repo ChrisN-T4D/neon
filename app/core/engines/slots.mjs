@@ -72,7 +72,10 @@ export function createSlots({ broker = null, nodes = null, labels = () => ({}), 
     const found = [];
     for (const l of queue?.lanes ?? []) found.push({ name: l.name, source: 'broker-queue', lane: l, vram: queue.vram });
     const laneNames = new Set(found.map((f) => f.name.toLowerCase()));
-    for (const id of models ?? []) if (!laneNames.has(id.toLowerCase())) found.push({ name: id, source: 'broker-models', lane: null, vram: queue?.vram ?? null });
+    // A broker with a queue has LANES: they are its capacity, and the models are what the lanes run, not slots of their own (listing every model, each "unknown",
+    // buried the lanes that matter). A broker with no queue at all (a plain OpenAI-style server) has only its models to show.
+    const hasLanes = !!queue || (local?.found ?? []).some((f) => f.source === 'broker-queue');
+    if (!hasLanes) for (const id of models ?? []) if (!laneNames.has(id.toLowerCase())) found.push({ name: id, source: 'broker-models', lane: null, vram: queue?.vram ?? null });
     // models that answered but a queue that did not: keep the lanes seen before out of it (they are not known to be gone); only add what this probe found
     if (!queue && local?.found?.length) for (const f of local.found) if (f.source === 'broker-queue' && !found.some((x) => x.name.toLowerCase() === f.name.toLowerCase())) found.push({ ...f, stale: true });
     return { at, ok: true, found, paused: queue?.paused === true, hasQueue: !!queue, gpu, gpuStale };

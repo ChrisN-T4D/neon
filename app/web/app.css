@@ -998,7 +998,8 @@ body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
 .model-slot[data-state=running] .slot-state{color:#66d9a2}
 @media(max-width:720px){.model-slots{padding-left:0;border-left:0}}
 
-.slot-lights{display:inline-flex;align-items:center;gap:5px}
+.slot-lights{display:inline-flex;align-items:center;gap:5px}.slot-right{display:inline-flex;align-items:center;gap:9px}
+@media (prefers-reduced-motion:no-preference){.slot-light.running{animation:pulse 2s ease-in-out infinite}}
 
 /* Settings > Devices: the one-time pairing code and the command to run on the device */
 .pair-code { font: 600 2rem/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .08em; margin: .4rem 0; }

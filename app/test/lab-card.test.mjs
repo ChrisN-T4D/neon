@@ -100,6 +100,23 @@ test('Tray state is shown only when the node reported it, never inferred from on
   assert.doesNotMatch(sec(draw(h).root, 'devices'), /Tray/);
 });
 
+test('Model slots: one light per slot of capacity, lit while a job runs in it, dim when free, dashed when unknown', () => {
+  const lights = (h) => findAll(draw(h).root, (n) => /(^| )slot-light( |$)/.test(n.className ?? '')).map((n) => (/running/.test(n.className) ? 'lit' : /unknown/.test(n.className) ? 'unknown' : 'free'));
+  const slot = (o) => ({ id: 'local:x', label: 'x', host: 'mainhost', node: null, kind: 'local', model: 'x', capacity: 1, running: 0, waiting: 0, phase: 'idle', state: 'idle', source: 'broker-queue', checkedAt: '2026-11-23T21:30:00.000Z', ...o });
+  const h = (...rows) => { const base = full(); base.slots = rows; return base; };
+  assert.deepEqual(lights(h(slot({ capacity: 1 }))), ['free'], 'the 27B has one light, and it is dim while free');
+  assert.deepEqual(lights(h(slot({ capacity: 1, running: 1, state: 'running' }))), ['lit']);
+  assert.deepEqual(lights(h(slot({ capacity: 2, running: 1, state: 'running' }))), ['lit', 'free'], 'the 4B has two lights; one job lights one');
+  assert.deepEqual(lights(h(slot({ capacity: 2, running: 2, state: 'running' }))), ['lit', 'lit']);
+  assert.deepEqual(lights(h(slot({ capacity: 2, running: 0, state: 'unknown', phase: 'broker not answering' }))), ['unknown', 'unknown'], 'when Neon cannot tell, no light claims free or busy');
+  assert.deepEqual(lights(h(slot({ capacity: 40, running: 99, state: 'running' }))).length, 8, 'a silly capacity is capped');
+  assert.deepEqual(lights(h(slot({ capacity: null, running: null, state: 'idle' }))), ['free'], 'a slot with no capacity still has its one light');
+  // the status dot is gone for plain rows and the light carries the signal; a row Neon cannot read keeps its amber dot
+  const idle = draw(h(slot({}))).root, gone = draw(h(slot({ state: 'unknown', phase: 'broker not answering' }))).root;
+  assert.ok(findAll(idle, (n) => /(^| )item( |$)/.test(n.className ?? '') && /plain/.test(n.className)).length >= 1);
+  assert.ok(findAll(gone, (n) => /(^| )item( |$)/.test(n.className ?? '') && /amber/.test(n.className)).length >= 1);
+});
+
 test('Model slots: a GPU the broker watches is its own row, with its memory and the machine it is in', () => {
   const h = full();
   // exactly what core/engines/slots.mjs produces for localModel.gpu: { url, name: 'RTX 3060', host: 'gpuhost' }
@@ -346,4 +363,9 @@ test('Home feed: the watches section carries id, target and paused for the card;
   assert.match(sec(root, 'devices'), /Devices unavailable: probe exploded/);
   assert.match(sec(root, 'watches'), /Blog[\s\S]*paused/);
   assert.match(sec(root, 'slots'), /Model slots unavailable|Model slots not reported|No model slots found/);
+});
+
+test('Add-ons section points at Settings > Add-ons, not at a command on the server', () => {
+  const t = sec(draw(full()).root, 'addons');
+  assert.match(t, /Settings > Add-ons/); assert.doesNotMatch(t, /\.\/neon setup/);
 });

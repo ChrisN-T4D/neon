@@ -1,3 +1,4 @@
+import { TZ } from '../config/index.mjs';
 import { basename, dirname } from 'node:path';
 
 const STUDENT = /(^|\/)(grading|student[^/]*)\//i;
@@ -37,3 +38,34 @@ export function chatSource(status) { // the shell's own chat run: { running, run
 export function upcomingSource(ha) {
   return async ({ now }) => (ha ? ha.upcoming({ now, days: 7 }) : { items: [], problems: [], overdue: 0 });
 }
+
+// The Money card, read-only. Two services, either may be missing:
+//   glance(name, args)  a finance service that answers money_freshness ({ as_of, stale }) and money_fun ({ remaining_cents, funded_cents }), such as the lab's moneyvault;
+//   bills()             Money Matters' get_upcoming_subscription_payments (the signed-in OAuth call), for what is due in the next 7 days.
+// null when neither is configured (the card says it is not connected), { error } when something is configured and nothing answered, otherwise what could be read.
+// There is no spending pace on purpose: neither service holds a monthly budget number to measure against, and one is not invented. Amounts leave here as numbers only:
+// the card draws them hidden until the person presses Show, and nothing in this function logs.
+export function moneySource({ glance = null, bills = null, person = 'owner', days = 7, tz = TZ } = {}) {
+  const dayOf = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const json = async (call) => { const t = await Promise.resolve().then(call); try { return JSON.parse(t); } catch { throw new Error('unreadable answer'); } };
+  const off = () => Promise.reject(new Error('not configured'));
+  return async ({ now = new Date() } = {}) => {
+    if (!glance && !bills) return null;
+    const [fresh, fun, due] = await Promise.allSettled([glance ? json(() => glance('money_freshness', {})) : off(), glance ? json(() => glance('money_fun', { person })) : off(), bills ? json(() => bills()) : off()]);
+    if ([fresh, fun, due].every((r) => r.status === 'rejected')) return { error: 'no money service answered' };
+    const f = fresh.status === 'fulfilled' ? fresh.value : null, t = Date.parse(f?.as_of);
+    const left = fun.status === 'fulfilled' ? fun.value?.remaining_cents : null, of = fun.status === 'fulfilled' ? fun.value?.funded_cents : null;
+    const today = dayOf(now), last = dayOf(new Date(now.getTime() + days * 86400e3));
+    const list = due.status === 'fulfilled' ? (Array.isArray(due.value) ? due.value : due.value?.payments ?? []) : [];
+    return {
+      asOf: Number.isFinite(t) ? new Date(t).toISOString() : null,
+      stale: f?.stale === true || f?.hard_stale === true,
+      fun: Number.isFinite(left) ? { left: left / 100, of: Number.isFinite(of) ? of / 100 : null } : null,
+      pace: null,
+      due: list.filter((p) => p && p.transactionType !== 'income' && /^\d{4}-\d{2}-\d{2}/.test(String(p.nextPaymentDate)) && Number.isFinite(Number(p.expectedAmount)))
+        .map((p) => ({ name: String(p.subscriptionName ?? 'Bill').replace(/\p{Cc}/gu, ' ').slice(0, 60), amount: Number(p.expectedAmount), date: String(p.nextPaymentDate).slice(0, 10) }))
+        .filter((p) => p.date >= today && p.date <= last).sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name)).slice(0, 8),
+    };
+  };
+}
+

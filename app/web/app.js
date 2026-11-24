@@ -96,7 +96,7 @@ function openMemory() { window.neonSettings?.open('memory'); }
 
 function heroStats(h) {
   const run = h.running.length + (h.otherSessions?.items ?? []).filter((x) => x.activity === 'working').length;
-  const stat = (n, label, hue, target, title) => el('a', { class: `stat ${n ? 'on' : ''}`, href: `#${target}`, title: title ?? null, style: `--h:var(--h-${hue})`, onclick: (e) => { e.preventDefault(); document.querySelector(`.${target}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, el('b', { text: String(n) }), el('span', { text: label }));
+  const stat = (n, label, hue, target, title) => el('a', { class: `stat ${n ? 'on' : ''}`, href: `#${target}`, title: title ?? null, style: `--h:var(--h-${hue})`, onclick: (e) => { e.preventDefault(); openHomeCard(target); } }, el('b', { text: String(n) }), el('span', { text: label }));
   return el('div', { class: 'stats', role: 'group', 'aria-label': 'At a glance' }, stat(h.needsYou.length, 'need you', 'need', 'k-need'), stat(run, 'running', 'run', 'k-run'), stat(h.upcoming.overdue, 'overdue', 'up', 'k-up'),
     h.done ? stat(h.done.total, 'done, 24 h', 'where', 'k-done', 'Finished in the last 24 hours: to-dos, papers graded, Board cards, memory notes, questions answered, feedback exported') : null);
 }
@@ -260,11 +260,21 @@ function render(h, me) {
   cards.forEach((c) => { byArea[c.dataset.area] = c; });
   const orderedCards = [byArea['need'], byArea['today'], byArea['done'], byArea['run']];
 
+  homeOpenCard = null;
   if (wide) centerDesk(main, hero, orderedCards, byArea['lab'] ?? null);
   else main.append(el('div', { class: 'deskgrid' }, ...cards));
 }
 
-let homeFull = null, homeClose = null;
+let homeFull = null, homeClose = null, homeOpenCard = null; // homeOpenCard: set by centerDesk, opens one of the four cards to its full view; null where the cards are stacked
+// The "at a glance" numbers open their card. One of the four expandable cards opens to its full view, the same as its own expand button (pressing the same number
+// again closes it). Where the cards are stacked (a narrow screen), or the card is not one of those four, the card is brought into view instead.
+function openHomeCard(target) {
+  const card = document.querySelector(`.${target}`);
+  if (!card) return;
+  const area = card.dataset.area;
+  if (homeOpenCard && ['need', 'today', 'done', 'run'].includes(area)) homeOpenCard(area);
+  else card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && homeClose) homeClose(); });
 function centerDesk(main, hero, [need, today, done, run], lab) {
   const desk = el('div', { class: 'deskgrid desk-center' }), sprite = hero.querySelector('.nsprite');
@@ -310,6 +320,7 @@ function centerDesk(main, hero, [need, today, done, run], lab) {
     s.querySelector('.zh')?.append(el('button', { class: 'expand', type: 'button', title: 'Expand to full view', 'aria-label': `Expand ${title}`, 'aria-pressed': 'false', text: '⤢', onclick: () => setFull(homeFull === k ? null : k) }));
   });
   homeClose = () => { if (homeFull) setFull(null); };
+  homeOpenCard = (k) => setFull(homeFull === k ? null : k);
   hero.append(el('button', { class: 'chat-link', type: 'button', title: 'Open the Neon chat', onclick: () => (window.neon?.popout ? window.neon.popout() : (location.hash = '#/chat')) },
     'Talk to Neon ', el('span', { 'aria-hidden': 'true', text: '→' })));
   desk.append(...areas.map((a) => a[1]).filter(Boolean), ...(lab ? [lab] : []), hero);

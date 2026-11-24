@@ -36,7 +36,7 @@ import { createHistory } from '../core/quotas/history.mjs';
 import { CLI_DEFS, createDetector, serverPlace, statusPlace, nodePlace } from '../core/quotas/detect.mjs';
 import { claudeReader, codexReader } from '../core/quotas/readers.mjs';
 import { createDismissals } from '../core/home/dismissed.mjs';
-import { upcomingSource, chatSource, boardSource } from '../core/home/sources.mjs';
+import { upcomingSource, chatSource, boardSource, moneySource } from '../core/home/sources.mjs';
 import { HomeAssistant, loadHaConfig } from '../core/home/ha.mjs';
 import { createActions } from '../core/home/actions.mjs';
 import { createGoalsStore, goalsSource } from '../core/home/goals-store.mjs';
@@ -425,6 +425,11 @@ const sources = {
   done: doneSource({ auditFile: `${DATA}/audit.jsonl`, chatFile: `${DATA}/main.jsonl` }),
   slots: () => slots.read(), // model slots: the local broker's models and what paired PCs serve (core/engines/slots.mjs); [] when there are none
   upcoming: upcomingSource(ha), claude: claudeUsage, codex: codexUsage,
+  // The Money card: bills due from Money Matters (Neon's own sign-in) and, when the install names one, a finance "glance" service (modules.moneyMatters.glanceUrl) that
+  // answers money_freshness and money_fun. Read-only; the card draws amounts hidden until the owner presses Show.
+  ...(addon('moneyMatters') ? { money: moneySource({
+    glance: (() => { try { const u = new URL(config.modules?.moneyMatters?.glanceUrl); return /^https?:$/.test(u.protocol) ? (name, args) => mcpCall({ url: u.href, token: null, name, args, session: true, timeoutMs: 20000 }) : null; } catch { return null; } })(),
+    bills: catalogs.moneymatter?.cfg ? async () => { const c = catalogs.moneymatter.cfg; return mcpCall({ url: c.url, token: await c.token(), name: 'get_upcoming_subscription_payments', args: { limit: 40 }, session: true, timeoutMs: 30000 }); } : null }) } : {}),
   goals: goalsSource({ store: goals, ha }),
   ...(upstreams.board?.tools.length ? { board: boardSource({ call: (name, args) => boardMcp(name, args, 20000) }) } : {}),
   chat: chatSource(() => ({ ...(srv?.chat?.status ?? {}), label: (srv?.chat?.status?.runners ?? []).find((r) => r.id === srv?.chat?.status?.runner)?.label })),
@@ -450,14 +455,14 @@ const engineControl = createEngineControl({ engines, home: HOME, localModel: lm,
 // "On" is not "connected": Maintenance and Memory are on by default, and an install may have nothing behind them yet (no address, no token file).
 // The Settings tabs and the Add-ons page say what is missing instead of calling the module off, which sent people round in a circle.
 const moduleSetup = {
+  writing: { enabled: addon('writing'), mode: wbMod.mode ?? 'bundled', missing: addon('writing') && !WB ? [
+    ...(wbMod.mode === 'external' && !wbMod.url ? ['the address of the workbench'] : []),
+    ...(wbToken ? [] : ['the workbench token (the file /run/secrets/writing/token, or "writing-workbench" in Settings > Tokens)'])] : [] },
   maintenance: { enabled: addon('maintenance'), mode: config.modules?.maintenance?.mode ?? 'bundled', missing: addon('maintenance') && !maintenance ? ['the address of a maintenance channel'] : [] },
   memory: { enabled: addon('memory'), mode: config.modules?.memory?.mode ?? 'bundled', missing: addon('memory') && !memory ? [
     ...(readSecret('/run/secrets/memory/curator_token') || tokenStore.get('memory-curator') ? [] : ['the curator token (the file /run/secrets/memory/curator_token, or "memory-curator" in Settings > Tokens)']),
     ...(readSecret('/run/secrets/memory/mcp_token') || tokenStore.get('memory-mcp') ? [] : ['the memory MCP token (the file /run/secrets/memory/mcp_token, or "memory-mcp" in Settings > Tokens)'])] : [] },
 };
-  writing: { enabled: addon('writing'), mode: wbMod.mode ?? 'bundled', missing: addon('writing') && !WB ? [
-    ...(wbMod.mode === 'external' && !wbMod.url ? ['the address of the workbench'] : []),
-    ...(wbToken ? [] : ['the workbench token (the file /run/secrets/writing/token, or "writing-workbench" in Settings > Tokens)'])] : [] },
 // Settings > Add-ons: install by clicking, and the guided cards for what connects to something outside Neon (guides.mjs, probes.mjs).
 const addonsFile = `${CFG_DIR}/addons.json`;
 const railwayCredential = createRailwayCredential({ file: `${CFG}/credentials.json` });
@@ -473,12 +478,12 @@ const moneyMattersSignin = createMoneyMattersSignin({ cfgDir: CFG, address: mmAd
 const extraSetup = {
   localModel: () => (lm ? [] : ['a model server address and model name (Settings > Engines)']),
   autoReview: () => (lm ? [] : ['the local model it reads with (Settings > Engines)']),
+  grading: () => (WB ? [] : ['a working Writing connection (Grading is part of the workbench)']),
   connections: () => (connectionState.names.length || connectionState.problems.length ? [] : ['at least one MCP service listed in modules.json']),
   devPreviews: () => (dev.apps.length || dev.problems.length ? [] : ['at least one development server listed in modules.json']),
   sitemap: () => { const f = siteMapFile(); return f && existsSync(f) ? [] : ['the site map file in the configuration folder']; },
 };
 const extraProblems = {
-  grading: () => (WB ? [] : ['a working Writing connection (Grading is part of the workbench)']),
   connections: () => [...connectionState.problems, ...connectionState.names.filter((n) => !(upstreams[n]?.tools?.length)).map((n) => `${n} offers no tools: it did not answer when Neon started.`)],
   devPreviews: () => dev.problems,
 };
@@ -487,12 +492,12 @@ const addonControl = createAddonControl({ signin: moneyMattersSignin, catalog: A
   probes: { ...createProbes({ effective, tokenGet: (n) => tokenStore.get(n) ?? '', devices: { known: () => devices.known(), online: (id) => !!hub.online(id), nodeOp: (...a) => devices.nodeOp(...a) }, railwayCredential,
     phone: { tools: () => upstreams.phone?.tools?.length ?? 0, defaultUrl: () => (phoneOwn ? phoneMod.url : (process.env.NEON_PHONE_MCP_URL || 'http://phone-gateway:11410/mcp')) },
     memory: { configured: () => !!memory, status: () => memory.curator.status(), tools: () => upstreams.vault?.tools?.length ?? 0 },
+    writing: { connected: () => !!WB, listTools: () => workbench.listTools() },
     moneyMatters: { signedIn: () => existsSync(`${CFG}/oauth/moneymatter.json`), tools: () => catalogs.moneymatter?.tools?.length ?? 0, defaultUrl: () => MM_URL } }),
     maintenance: async () => (maintenance ? maintenance.probe() : { ok: false, detail: 'No address saved yet.' }) } }); // the channel's own /health, the same check Settings > Maintenance shows
 const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
 const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
-    writing: { connected: () => !!WB, listTools: () => workbench.listTools() },
 routing.refresh(); setInterval(() => routing.refresh(), 60e3).unref();
 const brief = (events) => makeBrief(events, lm ? { url: `${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, model: lm.model, apiKey: lm.apiKey } : { url: null });
 const chat = ({ publish, history }) => new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), publish, history, attachments, asks, persona, brief,
