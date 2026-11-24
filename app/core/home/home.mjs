@@ -9,13 +9,15 @@ export function partOfDay(now, tz = TZ) {
   return h < 5 ? 'night' : h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening';
 }
 
-export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, dismissed = null }) {
-  const problems = [];
+// onTimings(msBySource, totalMs): how long each source took, so a slow Home can be traced to the source that made it slow.
+export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, dismissed = null, onTimings = null }) {
+  const problems = [], timings = {}, started = Date.now();
   const run = async (name, fn, fallback) => {
     if (!fn) return fallback;
-    try { return await withTimeout(Promise.resolve(fn({ now })), timeoutMs, name); } catch (e) { problems.push({ source: name, error: String(e.message || e) }); return fallback; }
+    const t0 = Date.now();
+    try { return await withTimeout(Promise.resolve(fn({ now })), timeoutMs, name); } catch (e) { problems.push({ source: name, error: String(e.message || e) }); return fallback; } finally { timings[name] = Date.now() - t0; }
   };
-  const [wb, board, memory, upcoming, devices, access, chat, asks, others, watches, gpu, claude, codex, doneRaw, quotas] = await Promise.all([
+  const [wb, board, memory, upcoming, devices, access, chat, asks, others, watches, gpu, claude, codex, doneRaw, quotas, slots, addons, goals, money] = await Promise.all([
     run('workbench', sources.workbench, { whereWasI: [], questions: [], running: [], lastSpokeAt: null }),
     run('board', sources.board, { needs: [], working: [], inProgress: [] }),
     run('memory', sources.memory, { count: 0, titles: [] }),
@@ -31,13 +33,14 @@ export async function buildHome({ now = new Date(), sources, timeoutMs = 10000, 
     run('codex', sources.codex, null),
     run('done', sources.done, null),
     run('quotas', sources.quotas, null),
+    run('slots', sources.slots, []), // model slots (core/engines/slots.mjs): one per discovered model, counts and phases only; [] on a clean install
+    run('addons', sources.addons, []), // [{ id, label, on, note }] from config.mjs, for the Lab card
+    run('goals', sources.goals, null), // Plans and goals card (goals-store.mjs): { items, problems } or null when not wired
+    run('money', sources.money, null), // Money card: read-only glance from Money Matters, or null when it is not connected
   ]);
+  try { onTimings?.(timings, Date.now() - started); } catch { /* a logger must never break Home */ }
   // installed CLIs and their quota windows (core/quotas/quotas.mjs); null = the source is not wired
   for (const p of quotas?.problems ?? []) problems.push({ source: 'quotas', error: p });
-  const slots = await run('slots', sources.slots, []); // model slots (core/engines/slots.mjs): one per discovered model, counts and phases only; [] on a clean install
-  const addons = await run('addons', sources.addons, []);
-  const goals = await run('goals', sources.goals, null); // Plans and goals card (goals-store.mjs): { items, problems } or null when not wired
-  const money = await run('money', sources.money, null); // Money card: read-only glance from Money Matters, or null when it is not connected // [{ id, label, on, note }] from config.mjs, for the Lab card
   for (const p of doneRaw?.problems ?? []) problems.push({ source: 'done', error: p });
   for (const p of goals?.problems ?? []) problems.push({ source: 'goals', error: p });
   for (const p of upcoming.problems ?? []) problems.push({ source: 'upcoming', error: p });

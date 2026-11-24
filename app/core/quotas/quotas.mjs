@@ -60,8 +60,9 @@ export function createQuotas({ defs, detector, readers = {}, history, now = () =
     return Promise.race([inflight, late]).then((r) => {
       clearTimeout(timer);
       if (r) return r;
-      if (last) return { ...last, stale: true, problems: [...(last.problems ?? []), 'quota refresh is slow; showing the last reading'] };
-      return { generatedAt: (ctx.now ?? now()).toISOString(), clis: [], problems: ['quota detection is still running'] };
+      // Slow or still starting is not a failure: it is said with `stale` / `pending`, never as a problem. Home turns every problem into "some sources did not answer".
+      if (last) return { ...last, stale: true };
+      return { generatedAt: (ctx.now ?? now()).toISOString(), clis: [], problems: [], pending: true };
     });
   }
   return { snapshot };

@@ -1,6 +1,19 @@
 // Routes: home. Returns NEXT when the request is not one of these, so the next group is tried.
 import { NEXT } from './next.mjs';
 
+// Home answers from its last build at once and rebuilds behind that answer when the build is older than homeTtlMs. Only the very first build, a build older than
+// HOME_MAX_STALE_MS, or ?fresh=1 makes the person wait, so opening Home is instant; an answer from an older build says `refreshing`, and the page asks again a moment later.
+export const HOME_MAX_STALE_MS = 30 * 60_000;
+// One build at a time. A build that finishes after the cache was dropped on purpose (a card was answered while it ran) is handed to whoever asked, but not kept.
+export function refreshHome({ cache, home }) {
+  cache.building ??= (async () => {
+    const before = cache.home, value = await home();
+    if (cache.home === before) cache.home = { at: Date.now(), value };
+    return value;
+  })().finally(() => { cache.building = null; });
+  return cache.building;
+}
+
 function resolveDevice(req, who) {
   // Prefer the client-supplied stable device id, fall back to UA hash
   const clientDevice = req.headers['x-neon-device'];
@@ -18,7 +31,10 @@ export async function homeRoutes({ home, dismissals, homeTtlMs, cache, json, bod
       if (parts[0] === 'home' && parts.length === 1 && req.method === 'GET') {
         if (!home) return json(res, 404, { error: 'home not configured' });
         if (who.kind !== 'ui') return json(res, 403, { error: 'home is for the signed-in user only' }); // it names assignments and student-related work
-        if (!cache.home || Date.now() - cache.home.at > homeTtlMs || url.searchParams.get('fresh')) cache.home = { at: Date.now(), value: await home() };
+        const age = cache.home ? Date.now() - cache.home.at : Infinity, forced = !!url.searchParams.get('fresh');
+        if (forced && cache.building) await cache.building.catch(() => {}); // a build already running may predate what the person just did
+        if (forced || age > HOME_MAX_STALE_MS) return json(res, 200, await refreshHome({ cache, home }));
+        if (age > homeTtlMs) { refreshHome({ cache, home }).catch(() => {}); return json(res, 200, { ...cache.home.value, refreshing: true }); }
         return json(res, 200, cache.home.value);
       }
       if (parts[0] === 'home' && parts[1] === 'layout') { // per-device card layout: GET the current, PUT to save, POST /reset to clear

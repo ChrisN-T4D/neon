@@ -549,6 +549,8 @@ const ssoCheck = async (req, app) => {
   return r.status === 200;
 };
 const dismissals = createDismissals({ file: `${DATA}/home-dismissed.json` });
+// Home is built from many sources. When a build takes long, say which ones did (docker logs shows it), so a slow Home can be traced to its source.
+const logSlowHome = (ms, total) => { if (total > 2500) console.log(`home: built in ${total} ms; slowest: ${Object.entries(ms).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${v} ms`).join(', ')}`); };
 // Approval cards also go to the phone, when it is paired (core/chat/phone-approvals.mjs): best effort, never holds up a card.
 const phoneApprovals = phoneTok ? createPhoneApprovals({ asks, log: (m) => console.log(m), call: (name, args) => phoneCall(name, args, 10000) }) : null;
 srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
@@ -561,7 +563,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instru
     if (addon('connections')) for (const [name, uses] of Object.entries(connectionTokenWants(config.modules?.connections))) add(name, uses);
     return wanted;
   } },
-  dismissals, home: () => buildHome({ sources, dismissed: dismissals }), oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
+  dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
     cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname });
 const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[0]; // upgrade = WebSockets (the terminal)
 // Inside the container this listens on the container's own interface; only Traefik on the compose network reaches it (no port is published).

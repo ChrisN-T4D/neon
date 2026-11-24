@@ -75,21 +75,26 @@ export function nodePlace({ id, nodeOp }) {
 // Detection is cached: installs change rarely and a node call is slow. A place that fails keeps its last answer, marked unreachable.
 export function createDetector({ defs = CLI_DEFS, places, ttlMs = 10 * 60_000, now = Date.now }) {
   const cache = new Map(); // place id -> { at, found, reachable, error }
-  let inflight = null;
   async function refreshPlace(p) {
     try { cache.set(p.id, { at: now(), found: await p.detect(defs), reachable: true, error: null }); }
     catch (e) { const old = cache.get(p.id); cache.set(p.id, { at: now(), found: old?.found ?? {}, reachable: false, error: String(e?.message || e).slice(0, 120), failedAt: now() }); }
   }
+  const refreshing = new Map(); // place id -> the refresh in flight, so a place is never asked twice at once
+  const refresh = (p) => { if (!refreshing.has(p.id)) refreshing.set(p.id, refreshPlace(p).finally(() => refreshing.delete(p.id))); return refreshing.get(p.id); };
   // -> [{ cli: def, installs: [{ where, kind, version, path, reachable }] }], only CLIs found somewhere.
   async function detect() {
     const list = typeof places === 'function' ? await places() : places;
     const live = new Set(list.map((p) => p.id));
     for (const k of [...cache.keys()]) if (!live.has(k)) cache.delete(k); // an unpaired node is gone
     const due = list.filter((p) => { const c = cache.get(p.id); return !c || now() - c.at >= ttlMs; });
-    if (due.length) { inflight ??= Promise.all(due.map(refreshPlace)).finally(() => { inflight = null; }); await inflight; }
+    // A place never asked has nothing to show yet, so the caller waits for it (the quota snapshot gives up on its own budget). A place asked before keeps showing its last
+    // answer while it is asked again behind this call: a slow PC must not make every reading wait for it, or Home say "quotas did not answer" every ten minutes.
+    for (const p of due) if (cache.has(p.id)) refresh(p);
+    const first = due.filter((p) => !cache.has(p.id));
+    if (first.length) await Promise.all(first.map(refresh));
     return defs.map((cli) => ({
       cli, installs: list.flatMap((p) => { const c = cache.get(p.id), f = c?.found?.[cli.id]; return f ? [{ where: p.id, kind: p.kind, version: f.version ?? null, path: f.path ?? null, reachable: c.reachable }] : []; }),
     })).filter((x) => x.installs.length);
   }
-  return { detect, _cache: cache };
+  return { detect, idle: () => Promise.all([...refreshing.values()]).then(() => {}), _cache: cache }; // idle(): every refresh that is running has finished (for tests)
 }

@@ -328,7 +328,7 @@ function centerDesk(main, hero, [need, today, done, run], lab) {
   apply(areas.some(([k]) => k === homeFull) ? homeFull : null);
 }
 
-async function load(fresh) {
+async function load(fresh, tries = 0) {
   const main = document.getElementById('view-home');
   try {
     const [r, m] = await Promise.all([fetch(`/home${fresh ? '?fresh=1' : ''}`, { credentials: 'same-origin' }), fetch('/auth/me', { credentials: 'same-origin' })]);
@@ -336,7 +336,9 @@ async function load(fresh) {
     if (!r.ok) throw new Error(`Home answered ${r.status}`);
     const me = m.ok ? await m.json() : null;
     document.getElementById('who').textContent = me?.user || 'signed in';
-    render(await r.json(), me);
+    const h = await r.json();
+    render(h, me);
+    if (h.refreshing && tries < 3) setTimeout(() => load(false, tries + 1), 2500); // shown from an older build while a new one is made: catch up by itself
   } catch (e) { main.replaceChildren(el('div', { class: 'warnbar', role: 'alert', text: `Could not load Home: ${e.message}` })); }
 }
 document.getElementById('refresh').addEventListener('click', () => load(true));

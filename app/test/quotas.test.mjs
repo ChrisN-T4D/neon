@@ -196,7 +196,9 @@ test('createDetector: lists only CLIs found somewhere, caches per place, keeps a
   let r = await d.detect();
   assert.deepEqual(r.map((x) => [x.cli.id, x.installs.map((i) => i.where)]), [['claude', ['server']], ['codex', ['pc']]], 'opencode is installed nowhere: not listed');
   await d.detect(); assert.equal(calls, 1, 'cached');
-  t = 2000; up = false; r = await d.detect(); assert.equal(calls, 2);
+  t = 2000; up = false; r = await d.detect(); assert.equal(calls, 2, 'asked again');
+  assert.deepEqual(r.find((x) => x.cli.id === 'codex').installs.map((i) => [i.where, i.reachable]), [['pc', true]], 'meanwhile the last answer is still shown');
+  await d.idle(); r = await d.detect();
   assert.deepEqual(r.find((x) => x.cli.id === 'codex').installs.map((i) => [i.where, i.reachable]), [['pc', false]]);
   assert.equal(r.find((x) => x.cli.id === 'claude').installs[0].reachable, true);
   places = [server]; r = await d.detect(); assert.deepEqual(r.map((x) => x.cli.id), ['claude'], 'an unpaired PC is gone');
@@ -228,6 +230,26 @@ test('createQuotas: a slow detector returns within the budget; the last good sna
   assert.ok(Date.now() - t0 < 500, 'returned within the budget');
   assert.equal(second.clis.length, 1, 'last good snapshot kept, not blanked');
   assert.equal(second.stale, true);
-  assert.match(second.problems.join(' '), /slow/);
+  assert.deepEqual(second.problems, [], 'slow is not a failure: Home would turn a problem into "quotas did not answer"');
   release();
+});
+
+test('createDetector: a place asked before keeps showing its last answer while it is asked again; a place never asked is waited for; two refreshes never overlap', async () => {
+  let t = 0, calls = 0, release; const gate = new Promise((r) => { release = r; });
+  const pc = { id: 'pc', kind: 'node', detect: async () => { calls++; if (calls > 1) await gate; return { claude: { version: '1.0.0', path: null }, codex: null, opencode: null }; } };
+  const d = createDetector({ places: () => [pc], ttlMs: 1000, now: () => t });
+  await d.detect(); assert.equal(calls, 1, 'the first look waits for the place');
+  t = 5000; const t0 = Date.now(); const r = await d.detect();
+  assert.ok(Date.now() - t0 < 200, 'a slow refresh does not hold the reading up'); assert.equal(r[0].installs[0].reachable, true);
+  await d.detect(); await d.detect(); assert.equal(calls, 2, 'the refresh in flight is shared, not started again');
+  release(); await d.idle(); assert.equal(calls, 2);
+});
+
+test('createQuotas: before the first reading exists the snapshot says pending, not a problem, and Home does not list quotas as failing', async () => {
+  const { createQuotas } = await import('../core/quotas/quotas.mjs');
+  const q = createQuotas({ defs: [{ id: 'codex', label: 'Codex' }], detector: { detect: () => new Promise(() => {}) }, readers: {}, history: { record() {}, lastReset: () => null, trend: () => null }, budgetMs: 30 });
+  const s = await q.snapshot();
+  assert.deepEqual([s.clis, s.problems, s.pending], [[], [], true]);
+  const home = await buildHome({ now: new Date(T), sources: { quotas: () => q.snapshot() } });
+  assert.deepEqual(home.problems, [], 'no "some sources did not answer: quotas"');
 });

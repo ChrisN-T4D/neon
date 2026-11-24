@@ -78,3 +78,21 @@ test('Neon sprites are served to the signed-in user only, as cacheable PNGs; the
   assert.equal((await get('/app.js', 'ui')).headers.get('cache-control'), 'no-store');
   srv.closeAllConnections(); srv.close();
 });
+
+test('every source runs at once: slow ones add up to one wait, not a queue; each is timed and a failing one is still timed', async () => {
+  const slow = (ms, v) => () => new Promise((r) => setTimeout(() => r(v), ms));
+  let seen = null;
+  const t0 = Date.now();
+  const home = await buildHome({ now: NOW, timeoutMs: 1000, sources: { board: slow(120, { needs: [], working: [], inProgress: [] }), slots: slow(120, []), addons: slow(120, []), goals: slow(120, null), money: slow(120, null), upcoming: () => Promise.reject(new Error('boom')) }, onTimings: (ms, total) => { seen = { ms, total }; } });
+  assert.ok(Date.now() - t0 < 400, `five 120 ms sources took ${Date.now() - t0} ms: they must overlap`);
+  assert.ok(seen && seen.total >= 100 && seen.total < 400);
+  for (const k of ['board', 'slots', 'addons', 'goals', 'money']) assert.ok(seen.ms[k] >= 100, `${k} timed`);
+  assert.ok(Number.isFinite(seen.ms.upcoming), 'a failing source is timed too');
+  assert.deepEqual(home.problems.map((p) => p.source), ['upcoming']);
+  assert.equal(home.money, null); assert.deepEqual(home.slots, []);
+});
+
+test('a logger that throws never breaks Home', async () => {
+  const home = await buildHome({ now: NOW, sources: {}, onTimings: () => { throw new Error('logger down'); } });
+  assert.ok(home.generatedAt);
+});
