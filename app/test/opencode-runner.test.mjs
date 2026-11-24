@@ -54,6 +54,19 @@ test('process end yields run.finished; nonzero exit yields run.error; cancel yie
   evs = []; for await (const e of run.events) evs.push(e); assert.equal(evs.at(-1).data.reason, 'cancelled');
 });
 
+test('the run says it has started before the model has produced anything, then again with the session id', async () => {
+  const c = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
+  const run = new OpenCodeRunner({ model: 'local/deep' }).start({ prompt: 'x', spawnImpl: () => c });
+  const it = run.events[Symbol.asyncIterator]();
+  const first = await it.next(); // the child has written nothing yet: a model reading a big prompt looks exactly like this
+  assert.equal(first.value.type, 'run.started'); assert.equal(first.value.data.runner, 'opencode'); assert.equal(first.value.data.model, 'local/deep'); assert.equal(first.value.data.thread, undefined);
+  assert.ok(validate(first.value), `${ajv.errorsText(validate.errors)}`);
+  for (const m of fixture) c.stdout.write(JSON.stringify(m) + '\n'); c.emit('close', 0);
+  const rest = []; for (let r = await it.next(); !r.done; r = await it.next()) rest.push(r.value);
+  const again = rest.filter((e) => e.type === 'run.started'); assert.equal(again.length, 1); assert.ok(again[0].data.thread, 'the second start carries the session id the manager saves for resuming');
+  assert.equal(rest.at(-1).type, 'run.finished');
+});
+
 test('a plain-text startup error on stdout is kept in the error; a silent exit and a signal say so (audit F19)', async () => {
   const mk = () => Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill() {} });
   const last = async (c, run) => { const evs = []; for await (const e of run.events) evs.push(e); return evs.at(-1); };

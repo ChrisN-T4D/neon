@@ -57,6 +57,9 @@ export class OpenCodeRunner {
     const L = this.launch ? this.launch(this.bin, args) : { bin: this.bin, args };
     const child = spawnImpl(L.bin, L.args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...((L.env ?? this.env) ? { env: L.env ?? this.env } : {}) });
     const q = new EventQueue(); const state = { started: false, model: chosen, tokens: null };
+    // The model can spend minutes reading a big prompt (every request carries the tool list, and any attached files) before OpenCode prints its first line. Say "working" now,
+    // not then, or the chat looks dead until Neon's silence limit stops the run. The real start, which carries the session id the manager keeps for resuming, follows.
+    q.push(emit('run.started', { runner: 'opencode', ...(chosen ? { model: chosen } : {}) }));
     let buf = '', finished = false, cancelled = false, stderr = '', sawError = false; const plain = []; // plain: the last non-JSON stdout lines, for the error text (audit F19: a startup error such as an unknown model is printed as plain text)
     const finish = (ev) => { if (!finished) { finished = true; if (ev) q.push(ev); q.end(); } };
     child.stdout.on('data', (d) => {
