@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Neon's Nextcloud fetch inbox (workspace/requests/nextcloud/inbox)
+
+[Path]
+DirectoryNotEmpty=/home/owner/neon/workspace/requests/nextcloud/inbox
+Unit=neon-nextcloud-fetch.service
+MakeDirectory=no
+
+[Install]
+WantedBy=default.target

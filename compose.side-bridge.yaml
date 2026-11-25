@@ -18,3 +18,15 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+  # The WORKSPACE DEVICE (where Neon reads and writes files) can also READ a few host folders that live outside ~/neon/workspace.
+  # They appear under /home/neon/workspace/reference/<name>, read-only, so nothing Neon does can change the originals. Only the workspace
+  # device gets them (the Neon container itself does not). To add one: add a bind line here, `mkdir -p workspace/reference/<name>`,
+  # then `docker compose up -d --no-deps --no-build workspace` (recreates only that container; Neon itself keeps running).
+  workspace:
+    volumes:
+      # Canvas course packages (.imscc), the SP27 rebuilds, the empty SP27 shells, the FA26 exports and the Blackboard exports (INVENTORY.md lists them).
+      - { type: bind, source: /home/owner/openclaw-deploy/config/workspace-nova-agent/durable/canvas-packages, target: /home/neon/workspace/reference/canvas-packages, read_only: true, bind: { create_host_path: false } }
+    tmpfs:
+      # Another instructor's SP26 5033 course (its INVENTORY says reference only, never ship it): an empty tmpfs hides the folder from the device.
+      - /home/neon/workspace/reference/canvas-packages/course-101-sp26-export:ro,size=1m

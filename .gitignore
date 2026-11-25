@@ -22,3 +22,4 @@ modules/phone/android/local.properties
 /side-config/
 # The host-side compose helper's socket folder
 /.neon-helper/
+/.fetch-stage/
