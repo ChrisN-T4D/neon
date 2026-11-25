@@ -61,7 +61,7 @@ test('what is refused: no scope, unknown scope, bad or oversized minutes, non-te
   assert.throws(() => f.e.grant({ scopes: ['code'] }, { actor: ' ' }), (e) => e.status === 400);
   assert.deepEqual([f.e.status().scopes, f.e.status().remainingMs], [['code'], min(15)]);
   assert.deepEqual(validateGrant({ scopes: ['code'] }), { scopes: ['code'], minutes: 30, reason: '' }, 'the default is 30 minutes');
-  assert.deepEqual(validateGrant({ scope: 'secrets', minutes: MAX_MINUTES, reason: 'x'.repeat(400) }).reason.length, 300); assert.deepEqual(Object.keys(SCOPES), ['code', 'secrets']);
+  assert.deepEqual(validateGrant({ scope: 'secrets', minutes: MAX_MINUTES, reason: 'x'.repeat(400) }).reason.length, 300); assert.deepEqual(Object.keys(SCOPES), ['unattended', 'code', 'secrets'], 'unattended work is a third scope (test/unattended.test.mjs)');
 });
 
 test('the grant survives a restart until its end time; an expired, malformed or tampered file is ignored', () => {
@@ -206,7 +206,7 @@ test('the routes are for the signed-in person only: no assistant, phone or anony
 
 test('the signed-in person: status, grant, replace, end; bad input is a 400 that changes nothing; the grant is audited under his name', async () => {
   const t = await boot();
-  const s0 = await t.call('ui-1', 'GET', '/elevation'); assert.equal(s0.status, 200); assert.deepEqual([s0.body.active, s0.body.maxMinutes, s0.body.minuteChoices], [false, 120, [15, 30, 60, 120]]); assert.ok(s0.body.floor && s0.body.scopeInfo.length === 2);
+  const s0 = await t.call('ui-1', 'GET', '/elevation'); assert.equal(s0.status, 200); assert.deepEqual([s0.body.active, s0.body.maxMinutes, s0.body.minuteChoices], [false, 120, [15, 30, 60, 120]]); assert.ok(s0.body.floor && s0.body.scopeInfo.length === 3 && s0.body.unattendedMaxMinutes === 1440 && typeof s0.body.timeZone === 'string');
   const g = await t.call('ui-1', 'POST', '/elevation', { scopes: ['code'], minutes: 15, reason: 'tool results' }); assert.equal(g.status, 200); assert.deepEqual([g.body.active, g.body.scopes, g.body.by, g.body.via], [true, ['code'], 'owner', 'ui']);
   assert.equal(isSecretPath(P.tool), false, 'the policy sees it at once');
   for (const bad of [{}, { scopes: ['root'] }, { scopes: ['code'], minutes: 999 }]) { const r = await t.call('ui-1', 'POST', '/elevation', bad); assert.equal(r.status, 400, JSON.stringify(bad)); assert.ok(r.body.error); }

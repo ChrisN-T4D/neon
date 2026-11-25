@@ -13,6 +13,16 @@ export function register({ devices, asks, home, credentials, elevation, autoRevi
       const hits = policyHits(c.segs ?? [tokenize(a.command).tokens?.filter((x) => typeof x === 'string') ?? [a.command]], caller.class, { groups: c.groups, home: devices.homeOf?.(d) ?? home });
       if (hits?.kind === 'student') { const r = await approve(caller, 'run_command', { device: d, command: a.command, reason: a.reason, studentOverride: true }, null); log(caller, 'run_command', 'student-override', `${d}: ${a.command}`, 'asked', { askId: r.ev.id }); return { text: `That touches ${hits.arg}, which matched the student-data rule (only a guess from the name). I put an override card in front of the user; their approval is the override. ${r.text}`, ev: r.ev }; }
       if (hits) { log(caller, 'run_command', 'refused', `${d}: ${a.command}`, `refused:${hits.kind}`); const diagnostic = policyDiagnostic(hits.kind); bad((hits.kind === 'secret' && hits.by === 'text' ? `refused: the command text "${String(hits.arg).slice(0, 120)}" matches a secret-name pattern (".env" or ".ssh" written in an argument). It is a text check, not a protected file. An admin elevation with scope "secrets" lifts it; scope "code" does not. Secrets are never read through the gateway.` : hits.kind === 'secret' ? `refused: ${hits.arg} is a secret. Secrets are never read through the gateway.${credentials ? ' To USE a service credential without reading it, call list_credentials and pass `credential` to run_command.' : ''}` : hits.kind === 'broad' ? `refused: ${hits.arg}. Name the folder you want.` : `refused: that touches student data (${hits.arg}), which only the private (local) model may use. Ask the user to switch to Private mode.`) + diagnostic); }
+      // Unattended work (the Admin elevation scope with a deadline): a command that would need a card runs without one, but ONLY in Neon's workspace container
+      // (devices.canRunUnattended; every other device keeps its card), never a push or deploy, and never for a tool the user marked always-ask (forceAsk).
+      // The walls above (secrets, student data) already passed, and the device runner checks the deadline again right before the command goes out.
+      const deploy = /\bgit\b[\s\S]*\bpush\b|\brailway\b[\s\S]*\b(up|deploy|redeploy)\b|\b(vercel|netlify|flyctl|fly)\b[\s\S]*\b(deploy|publish)\b/i.test(a.command);
+      if (c.tier === 'risky' && !deploy && !caller.forceAsk && elevation?.active('unattended') && devices.canRunUnattended?.(d)) {
+        const until = Date.parse(elevation.status().until);
+        const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class, unattendedUntil: until, timeout: 60000 });
+        log(caller, 'run_command', 'unattended', `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`, { authorizedUntil: new Date(until).toISOString() });
+        return { text: redact(`${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) };
+      }
       if (c.tier !== 'risky' && caller.forceAsk) return askFirst(caller, 'run_command', { device: d, command: a.command, reason: a.reason }, `${d}: ${a.command}`);
       if (c.tier === 'risky') {
         // Auto Review LIVE (gateway/auto-review.mjs): the walls above already passed; the reviewer may let a low-risk command run without a card. Any doubt = the card.
@@ -45,7 +55,7 @@ export function register({ devices, asks, home, credentials, elevation, autoRevi
       devices.known().includes(a.device) || bad(`unknown device '${a.device}'`);
       if (typeof a.content !== 'string' || a.content.length > 1_000_000) bad('content must be text under 1 MB');
       const safe = infoOf(a.device, n).safeWrite;
-      if (!safe || caller.forceAsk) { if (a.content.length > 100000) bad('that location needs approval and the content is over 100 KB; write a smaller file or ask the user'); const r = await approve(caller, 'write_file', { device: a.device, path: n, content: a.content, reason: a.reason }, null); log(caller, 'write_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
+      if ((!safe && !elevation?.active('unattended')) || caller.forceAsk) { if (a.content.length > 100000) bad('that location needs approval and the content is over 100 KB; write a smaller file or ask the user'); const r = await approve(caller, 'write_file', { device: a.device, path: n, content: a.content, reason: a.reason }, null); log(caller, 'write_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
       const w = await devices.writeFile(a.device, n, a.content, { by: caller.user }); log(caller, 'write_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
       return { text: `Wrote ${w.bytes} bytes to ${a.device}:${n}. ${w.backedUp ? 'The previous version is backed up.' : 'It is a new file.'} To undo: undo_change with id ${w.undoId}.` };
     });

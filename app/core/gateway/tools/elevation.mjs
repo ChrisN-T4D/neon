@@ -7,8 +7,9 @@ export function register({ asks, now, elevation, add, CODE_NOTE, approve, codeRe
   if (elevation) {
     add('elevation_status', 'Is admin elevation on? The user can lift some walls for a few minutes (code and logs, or secrets as well). Says what is lifted, until when, and what is never lifted.', {}, [], async () => ({ text: elevationText() }));
     add('request_elevation', `Ask the user for timed admin elevation when a wall blocks work they asked for (editing the shell's own code, reading a tool result saved under ~/.claude, ...). It puts an approval card in front of them that says exactly what would be lifted and for how long; only their Approve starts it. Scopes: "code" (code and logs; the narrow one) or "secrets" (also secret files; token values in what you read stay masked). minutes: 1-${MAX_MINUTES}, default 30. Say in "reason" what you need it for. Ask for the narrowest scope and the shortest time that does the job, then end your turn.`,
-      { scopes: { type: 'array', items: { type: 'string', enum: Object.keys(SCOPES) } }, minutes: { type: 'integer' }, reason: { type: 'string' } }, ['scopes', 'reason'],
+      { scopes: { type: 'array', items: { type: 'string', enum: Object.keys(SCOPES).filter((s) => s !== 'unattended') } }, minutes: { type: 'integer' }, reason: { type: 'string' } }, ['scopes', 'reason'],
       async (a, caller) => {
+        if (a.scopes?.includes('unattended')) bad('Start unattended work yourself with the Admin button; an assistant cannot request it.'); // it has a deadline and only the signed-in owner can set it
         let g; try { g = validateGrant(a); } catch (e) { bad(e.message); }
         if (!g.reason) bad('say in "reason" what the elevation is for');
         if (!asks) bad('approval cards are not available on this shell');

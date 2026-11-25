@@ -9,6 +9,7 @@ export async function pagesRoutes({ tokens, oidc, webDir, elevation, uiConfig, s
     PAGES['/settings-addons.js'] = ['settings-addons.js', 'text/javascript; charset=utf-8'];
     PAGES['/elevation.js'] = ['elevation.js', 'text/javascript; charset=utf-8'];
     PAGES['/elevation.css'] = ['elevation.css', 'text/css; charset=utf-8'];
+    PAGES['/elevation-time.js'] = ['elevation-time.js', 'text/javascript; charset=utf-8'];
     PAGES['/layout-editor.css'] = ['layout-editor.css', 'text/css; charset=utf-8'];
     PAGES['/layout-editor.js'] = ['layout-editor.js', 'text/javascript; charset=utf-8'];
     PAGES['/home-cards.css'] = ['home-cards.css', 'text/css; charset=utf-8'];

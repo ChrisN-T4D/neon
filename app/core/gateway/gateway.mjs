@@ -149,7 +149,9 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
     describeTools() { const forced = new Set(getExtraRules().toolAsk); return [...tools.values()].map((t) => ({ name: t.name, description: t.description, server: t.server ?? 'built-in', approveIf: t.approveIf ?? null, tier: t.tier ?? null, localOnly: !!t.localOnly, rule: forced.has(t.name) })); },
     describe(tool, a) {
       { const t = tools.get(tool); if (t?.say) return t.say(a); } // a tool group that words its own card
-      if (tool === 'elevation_grant') { const g = validateGrant(a); return { say: [`Give the assistant admin access for ${g.minutes} minutes: ${SCOPES[g.scopes[0]].title}.`, SCOPES[g.scopes[0]].say, FLOOR_SAY, `Reason the assistant gave: ${g.reason || '(none)'}`, 'It ends by itself, or sooner when you press End on the Admin button at the top of the page.'] }; }
+      if (tool === 'elevation_grant') { const g = validateGrant(a);
+        if (g.scopes.includes('unattended')) bad('Start unattended work yourself with the Admin button; assistants cannot request this grant.');
+        return { say: [`Give the assistant admin access for ${g.minutes} minutes: ${SCOPES[g.scopes[0]].title}.`, SCOPES[g.scopes[0]].say, FLOOR_SAY, `Reason the assistant gave: ${g.reason || '(none)'}`, 'It ends by itself, or sooner when you press End on the Admin button at the top of the page.'] }; }
       const ov =a?.studentOverride ? ['STUDENT-DATA OVERRIDE: the gateway thought this path was student data. Approve only if it is not (secrets stay blocked either way).'] : [];
       if (tool === 'nc_ls' || tool === 'nc_cat') return { say: [`${tool === 'nc_ls' ? 'List' : 'Read'} Nextcloud ${a.path ?? '/'}`, ...ov] };
       if (tool === 'read_file' || tool === 'list_dir') return { say: [`${tool === 'read_file' ? 'Read' : 'List'} ${a.device}:${a.path}`, ...ov] };

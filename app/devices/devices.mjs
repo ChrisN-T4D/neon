@@ -65,10 +65,20 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
   const cap = (s) => { s = redact(String(s ?? '')); return s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n… output cut at ${MAX_OUT} characters` : s; };
 
   // ---- commands
+  // Unattended work (policy/elevation.mjs, the `unattended` scope) may run a command that would otherwise need a card, but ONLY in Neon's own workspace container (the
+  // Docker node named `workspace`, which holds none of Neon's secrets): never on the host, a paired PC, over ssh, or in a non-Docker install, where there is no such wall.
+  const canRunUnattended = (d) => !local && d === 'workspace' && useNode(d);
   // classified: the result of classify(); klass: caller class for the hide list; approved risky commands run as typed.
-  async function runCommand(d, cmd, { classified, klass = 'cloud', approved = false, timeout = 30000 } = {}) {
+  // unattendedUntil: the grant's deadline (ms). It is checked again HERE, right before the command goes out, and the command's own timeout is cut to the time left.
+  async function runCommand(d, cmd, { classified, klass = 'cloud', approved = false, unattendedUntil = null, timeout = 30000 } = {}) {
     dev(d); const c = classified ?? classifyFor(d, cmd);
     const t0 = Date.now();
+    if (unattendedUntil !== null) {
+      if (!canRunUnattended(d) || !Number.isFinite(unattendedUntil) || unattendedUntil <= Date.now()) throw bad('unattended authorization is expired or unavailable on this device');
+      const remaining = unattendedUntil - Date.now();
+      if (remaining < 1000) throw bad('unattended authorization expired before execution');
+      approved = true; timeout = Math.min(timeout, remaining); // the node branch below runs it exactly as typed, with the shortened timeout
+    }
     if (useNode(d)) {
       if (c.tier === 'risky' && !approved) throw bad('this needs approval');
       const text = c.tier === 'risky' || nodeOf(d).shell === 'powershell' || !c.segs ? cmd : render(groupsOf(c));
@@ -273,5 +283,5 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
     const r = isLocal(d) ? await run('sh', ['-c', probe], { timeout: 10000 }) : await ssh(d, probe, { timeout: 15000 });
     return cap(r.stdout);
   }
-  return { known, runCommand, runArgv, readFile, listDir, writeFile, undoWrite, undoInfo: (id) => undo[id] ?? null, sandboxRun, sandboxPut, sandboxGet, sandboxList, sandboxClean, sandboxSweep, nodeProbe, classifyFor, pathInfo, homeOf, via, nodeOf, hasCap, desktop, activeDevice, presenceSummary, nodeOp };
+  return { known, canRunUnattended, runCommand, runArgv, readFile, listDir, writeFile, undoWrite, undoInfo: (id) => undo[id] ?? null, sandboxRun, sandboxPut, sandboxGet, sandboxList, sandboxClean, sandboxSweep, nodeProbe, classifyFor, pathInfo, homeOf, via, nodeOf, hasCap, desktop, activeDevice, presenceSummary, nodeOp };
 }

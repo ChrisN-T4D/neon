@@ -127,7 +127,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (adminCode?.isSet()) {
       const v = adminCode.verify(code);
       if (!v.ok) throw Object.assign(new Error(adminCode.denyText(v)), { status: v.reason === 'locked' ? 429 : 403 });
-      return elevation.grant({ scopes: g.scopes, minutes: g.minutes, reason: g.reason || 'authorized with the admin code' }, { actor: who.user, via: 'admin code' });
+      return elevation.grant({ ...g, reason: g.reason || 'authorized with the admin code' }, { actor: who.user, via: 'admin code' }); // g carries either minutes or an until deadline (unattended work)
     }
     return elevation.grant(input, { actor: who.user, via: 'ui' });
   };

@@ -11,6 +11,6 @@ dialog#elev-dialog::backdrop{background:rgba(10,14,28,.55)}
 #elev-dialog .opt span{color:var(--muted);font-size:.82rem}
 #elev-dialog .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #elev-dialog .fine{color:var(--muted);font-size:.8rem;margin:0}
-#elev-dialog input[type=text],#elev-dialog select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--fg)}
+#elev-dialog input[type=datetime-local],#elev-dialog input[type=password],#elev-dialog input[type=text],#elev-dialog select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--fg)}
 #elev-dialog input[type=text]{flex:1;min-width:12rem}
 #elev-dialog .err{color:var(--bad);margin:0}
