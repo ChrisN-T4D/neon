@@ -23,6 +23,32 @@ Neon is a personal AI assistant that runs on your own machine. It puts one chat 
 
 With self-signed certificates (the default) the browser warns once per host name. Accept it for each name.
 
+## Install Neon on a PC or phone
+
+These are companion installs for a running Neon server. Pair each device in **Settings > Devices**; the Linux server setup above does not install them automatically.
+
+### Windows PC: tray app and node
+
+The PC install gives you the Neon tray app (quick chat and the full window) and a node that lets Neon work on that PC. Install Node.js 20 or newer on the PC, then copy the whole [`app/devices/agents/`](app/devices/agents/) folder there so `node/` and `tray/` remain beside each other. In Neon, open **Settings > Devices > Pair a device**, choose Windows, and make a code. From the copied `node/` folder, run the command Neon shows in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install-windows.ps1 -NeonUrl https://<Neon's address> -Code <code>
+```
+
+It installs the tray app and starts the node at Windows sign-in. To update an already paired PC, copy the current `agents/` folder over and run the installer again without `-NeonUrl` and `-Code`. For the node without the tray app, add `-NodeOnly`. See the [PC node guide](app/devices/agents/node/README.md) and [tray app guide](app/devices/agents/tray/README.md). A Linux PC uses `app/devices/agents/node/install-linux.sh`; the [node guide](app/devices/agents/node/README.md) has its command.
+
+### Android phone: app and gateway
+
+Switch on the **Phone** module in setup or `./neon addons`, give its gateway a host name the phone can reach, and run `./neon up`. In **Settings > Add-ons > Phone**, download the Android app and install the APK on the phone. If the card says the APK is missing, build it on the Neon server and add it to this install:
+
+```sh
+./modules/phone/android/build.sh
+mkdir -p downloads
+cp modules/phone/android/app/build/outputs/apk/debug/app-debug.apk downloads/neon-phone.apk
+```
+
+Then open **Settings > Devices > Pair your phone > Make a phone code**. In the app, enter the gateway address and code shown there within five minutes. The app can open text chat with Neon's web address before phone gateway pairing; pairing enables voice, phone actions and approval notifications. See the [phone guide](modules/phone/README.md).
+
 ## Add-ons and modules
 
 Pick them in setup. Change them later with `./neon addons`, then `./neon up` (which restarts what needs it).
