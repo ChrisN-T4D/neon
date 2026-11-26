@@ -5,12 +5,13 @@ import { NEXT } from './next.mjs';
 import { KEY as ACCOUNT_KEY } from '../../email/accounts.mjs';
 import { ADDONS, config } from '../../config/index.mjs';
 
-export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, addonControl, apkStore, moneyMattersSignin, googleSignin, emailAccounts, audit, nodes, json, body }, { req, res, url, parts, who }) {
-      if (parts[0] === 'downloads' && parts.length === 2 && req.method === 'GET') { // the phone app's installer, for the signed-in person only (it is not a secret, but it is not a public file server either)
-        if (parts[1] !== 'neon-phone.apk' || !apkStore) return json(res, 404, { error: 'not found' });
+export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRules, persona, autoReview, tokenVault, store, chatMgr, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, audit, nodes, json, body }, { req, res, url, parts, who }) {
+      if (parts[0] === 'downloads' && parts.length === 2 && req.method === 'GET') { // installer files, for the signed-in person only
+        const file = parts[1], download = file === 'neon-phone.apk' ? apkStore : file === 'neon-pc-setup.exe' ? pcInstallerStore : null;
+        if (!download) return json(res, 404, { error: 'not found' });
         if (who.kind !== 'ui') return json(res, 403, { error: 'downloads are for the signed-in user only' });
-        const f = apkStore.open(); if (!f) return json(res, 404, { error: 'the phone app file has not been added to this install yet' });
-        res.writeHead(200, { 'content-type': 'application/vnd.android.package-archive', 'content-length': f.size, 'content-disposition': 'attachment; filename="neon-phone.apk"', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        const f = download.open(); if (!f) return json(res, 404, { error: 'the installer file has not been added to this install yet' });
+        res.writeHead(200, { 'content-type': file.endsWith('.apk') ? 'application/vnd.android.package-archive' : 'application/octet-stream', 'content-length': f.size, 'content-disposition': `attachment; filename="${file}"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         await new Promise((resolve) => { f.stream.on('error', () => { res.destroy(); resolve(); }); f.stream.on('end', resolve); res.on('close', () => { f.stream.destroy(); resolve(); }); f.stream.pipe(res); });
         return undefined;
       }

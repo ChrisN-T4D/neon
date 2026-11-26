@@ -477,6 +477,7 @@ const moduleSetup = {
 const addonsFile = `${CFG_DIR}/addons.json`;
 const railwayCredential = createRailwayCredential({ file: `${CFG}/credentials.json` });
 const apkStore = createApkStore({ dirs: [process.env.NEON_APK_DIR || `${DATA}/downloads`, '/opt/neon/downloads'] });
+const pcInstallerStore = createApkStore({ dirs: [process.env.NEON_APK_DIR || `${DATA}/downloads`, '/opt/neon/downloads'], name: 'neon-pc-setup.exe' });
 const savedOverlay = () => { try { return JSON.parse(readFileSync(addonsFile, 'utf8')); } catch { return {}; } };
 const effective = () => { const o = savedOverlay(); return { homeAssistant: { ...config.homeAssistant, ...o.homeAssistant }, nextcloud: { ...config.nextcloud, ...o.nextcloud }, modules: Object.fromEntries([...new Set([...Object.keys(config.modules ?? {}), ...Object.keys(o.modules ?? {})])].map((m) => [m, { ...config.modules?.[m], ...o.modules?.[m] }])) }; };
 const ownDevices = () => hub.registry.list().filter((n) => !['workspace', 'sandbox', 'sandbox-net', 'browser', 'engines'].includes(n.id)).map((n) => ({ id: n.id, online: !!hub.online(n.id) }));
@@ -557,7 +558,7 @@ const dismissals = createDismissals({ file: `${DATA}/home-dismissed.json` });
 const logSlowHome = (ms, total) => { if (total > 2500) console.log(`home: built in ${total} ms; slowest: ${Object.entries(ms).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${v} ms`).join(', ')}`); };
 // Approval cards also go to the phone, when it is paired (core/chat/phone-approvals.mjs): best effort, never holds up a card.
 const phoneApprovals = phoneTok ? createPhoneApprovals({ asks, log: (m) => console.log(m), call: (name, args) => phoneCall(name, args, 10000) }) : null;
-srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
+srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
   gatewayRules: { store: gatewayRulesStore, logic: () => describeLogic(), tools: () => describeTools(gateway.describeTools()) }, persona: { store: personaStore },
   tokenVault: { store: tokenStore, wanted: () => {
     const wanted = credentials.storeWants();

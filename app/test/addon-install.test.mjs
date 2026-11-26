@@ -581,10 +581,10 @@ test('apk: described by size and checksum, found in the first folder that has it
   } finally { rmSync(a, { recursive: true, force: true }); rmSync(b, { recursive: true, force: true }); }
 });
 
-test('route: the app download is for the signed-in person only, with the right headers, and nothing else is served from /downloads', async () => {
-  const dir = tmp('apkroute'); writeFileSync(join(dir, 'neon-phone.apk'), 'APKBYTES');
-  const apkStore = createApkStore({ dirs: [dir] }), json = (_res, status, value) => ({ status, value });
-  const call = (parts, who = { kind: 'ui' }, store = apkStore) => { const out = new PassThrough(); const head = {}; out.writeHead = (s, h) => { head.status = s; head.h = h; }; const chunks = []; out.on('data', (c) => chunks.push(c)); return settingsRoutes({ json, apkStore: store }, { req: { method: 'GET' }, res: out, parts, url: new URL('http://x'), who }).then(async (r) => { await new Promise((x) => setImmediate(x)); return { r, head, body: Buffer.concat(chunks).toString() }; }); };
+test('route: phone and PC downloads are for the signed-in person only, with the right headers, and nothing else is served', async () => {
+  const dir = tmp('apkroute'); writeFileSync(join(dir, 'neon-phone.apk'), 'APKBYTES'); writeFileSync(join(dir, 'neon-pc-setup.exe'), 'MZEXEBYTES');
+  const apkStore = createApkStore({ dirs: [dir] }), pcInstallerStore = createApkStore({ dirs: [dir], name: 'neon-pc-setup.exe' }), json = (_res, status, value) => ({ status, value });
+  const call = (parts, who = { kind: 'ui' }, phone = apkStore, pc = pcInstallerStore) => { const out = new PassThrough(); const head = {}; out.writeHead = (s, h) => { head.status = s; head.h = h; }; const chunks = []; out.on('data', (c) => chunks.push(c)); return settingsRoutes({ json, apkStore: phone, pcInstallerStore: pc }, { req: { method: 'GET' }, res: out, parts, url: new URL('http://x'), who }).then(async (r) => { await new Promise((x) => setImmediate(x)); return { r, head, body: Buffer.concat(chunks).toString() }; }); };
   try {
     assert.equal((await call(['downloads', 'neon-phone.apk'], { kind: 'agent' })).r.status, 403);
     assert.equal((await call(['downloads', 'secret.txt'])).r.status, 404);
@@ -592,6 +592,10 @@ test('route: the app download is for the signed-in person only, with the right h
     const ok = await call(['downloads', 'neon-phone.apk']);
     assert.equal(ok.head.status, 200); assert.equal(ok.head.h['content-type'], 'application/vnd.android.package-archive'); assert.equal(ok.head.h['content-length'], 8);
     assert.match(ok.head.h['content-disposition'], /attachment; filename="neon-phone\.apk"/); assert.equal(ok.head.h['cache-control'], 'no-store'); assert.equal(ok.body, 'APKBYTES');
+    assert.equal((await call(['downloads', 'neon-pc-setup.exe'], { kind: 'agent' })).r.status, 403);
+    const pc = await call(['downloads', 'neon-pc-setup.exe']);
+    assert.equal(pc.head.status, 200); assert.equal(pc.head.h['content-type'], 'application/octet-stream');
+    assert.match(pc.head.h['content-disposition'], /attachment; filename="neon-pc-setup\.exe"/); assert.equal(pc.body, 'MZEXEBYTES');
     rmSync(join(dir, 'neon-phone.apk')); assert.equal((await call(['downloads', 'neon-phone.apk'])).r.status, 404, 'no file yet: a plain 404');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

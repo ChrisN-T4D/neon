@@ -202,7 +202,8 @@ test('routes: pair with a code, then the device can authenticate; agents cannot 
   const dir = mkdtempSync(join(tmpdir(), 'pair-srv-'));
   const registry = new NodeRegistry({ file: join(dir, 'nodes.json') });
   const hub = new NodeHub({ registry }); const pairing = createPairing({ registry });
-  const srv = createSessionServer({ dir, tokens: { ui: { user: 'owner', kind: 'ui' }, ag: { user: 'codex', kind: 'agent', class: 'cloud' } }, nodes: hub, pairing });
+  const pcInstallerStore = { info: () => ({ available: true, name: 'neon-pc-setup.exe', url: '/downloads/neon-pc-setup.exe', size: 123, sha256: 'abc' }) };
+  const srv = createSessionServer({ dir, tokens: { ui: { user: 'owner', kind: 'ui' }, ag: { user: 'codex', kind: 'agent', class: 'cloud' } }, nodes: hub, pairing, pcInstallerStore });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${srv.address().port}`;
   const call = (path, { method = 'GET', bearer, body } = {}) => fetch(base + path, { method, headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
   try {
@@ -211,6 +212,7 @@ test('routes: pair with a code, then the device can authenticate; agents cannot 
     assert.equal((await call('/settings/devices')).status, 401);
     const made = await (await call('/settings/devices/pair', { method: 'POST', bearer: 'ui', body: { name: 'pc', platform: 'windows' } })).json();
     assert.match(made.code, /^\d{8}$/); assert.deepEqual(made.pending.map((p) => p.name), ['pc']);
+    assert.equal(made.pcInstaller.url, '/downloads/neon-pc-setup.exe');
     assert.equal((await call('/node/pair', { method: 'POST', body: { code: '00000000' === made.code ? '11111111' : '00000000' } })).status, 403);
     const paired = await (await call('/node/pair', { method: 'POST', body: { code: made.code, hostname: 'gaming-pc' } })).json();
     assert.equal(paired.id, 'pc'); assert.equal(paired.platform, 'windows');

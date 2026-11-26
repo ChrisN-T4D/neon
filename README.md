@@ -29,26 +29,15 @@ These are companion installs for a running Neon server. Pair each device in **Se
 
 ### Windows PC: tray app and node
 
-The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. The repository does not currently ship a standalone Neon `.exe` or `.msi`: the PowerShell installer downloads Electron, installs the tray app and registers it to start at sign-in.
+The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. The Windows installer is a single `neon-pc-setup.exe` download; the PC does not need Git or Node.js.
 
-1. On the PC, install Node.js 20 or newer and Git for Windows. Sign in to GitHub with access to this private repository, then get the installer files in PowerShell:
+1. In Neon, open **Settings > Devices** and click **Download Neon for Windows**. Run the downloaded installer on the PC. It installs the tray app and bundled node for this Windows user.
+2. In the same Neon screen, choose **Pair a device**, choose Windows and make a code. When the PC app opens, enter Neon's address and the eight-digit code within 10 minutes.
+3. Check that the PC shows as online in **Settings > Devices**. To update later, download and run the newer installer; the saved pairing is reused.
 
-   ```powershell
-   git clone https://github.com/ChrisN-T4D/neon.git
-   Set-Location .\neon\app\devices\agents\node
-   ```
+The installer is offered only after the Neon owner builds it and places `neon-pc-setup.exe` in this install's `downloads/` folder. If the download is absent, the [PC node guide](app/devices/agents/node/README.md) has the source-based installer. The [tray app guide](app/devices/agents/tray/README.md) explains how to build the `.exe`. A Linux PC uses `app/devices/agents/node/install-linux.sh` as described in the node guide.
 
-2. In Neon, open **Settings > Devices > Pair a device**, choose Windows and make a code. Neon displays a **complete PowerShell command with your actual Neon address and one-time code**. Paste that command into the PowerShell window above within 10 minutes. The installer needs `node/` and its sibling `tray/`, both present in the clone.
-3. Check that the PC shows as online in **Settings > Devices**. To update an already paired PC, run these commands from the same `node/` folder; the saved pairing is reused:
-
-   ```powershell
-   git pull
-   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
-   ```
-
-   For the node without the tray app, add `-NodeOnly` to the install command.
-
-See the [PC node guide](app/devices/agents/node/README.md) and [tray app guide](app/devices/agents/tray/README.md). A Linux PC uses `app/devices/agents/node/install-linux.sh`; the [node guide](app/devices/agents/node/README.md) has its command.
+The Windows installer is currently unsigned, so Windows may show an unknown-publisher warning. The **Settings > Devices** download shows its SHA-256 checksum for verification.
 
 ### Android phone: app and gateway
 

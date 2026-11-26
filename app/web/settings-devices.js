@@ -68,14 +68,19 @@
     function showPair(r) {
       const last = r, code = String(r.code ?? '');
       const split = code.slice(0, 4) + ' ' + code.slice(4, 8);
-      // the installer pairs and starts the node in one go (app/devices/agents/node/install-*.{sh,ps1})
+      const packaged = r.platform === 'windows' && r.pcInstaller?.available;
+      // The packaged Windows app asks for these values on first launch; the script remains a fallback when no EXE has been built.
       const cmd = r.platform === 'windows' ? `powershell -ExecutionPolicy Bypass -File install-windows.ps1 -NeonUrl ${location.origin} -Code ${code}` : `sh install-linux.sh ${location.origin} ${code}`;
       pairBox = el('div', { class: 'roles' },
         el('h3', { text: `Pairing code for ${last.name}` }),
+        ...(packaged ? [el('a', { class: 'btn pri', href: r.pcInstaller.url, download: true, text: 'Download Neon for Windows' }),
+          el('p', { class: 'sub', text: 'Run the downloaded installer on the PC. When Neon opens, enter the address and code below.' }),
+          el('div', { class: 'sub', text: 'Neon address' }), el('pre', { class: 'pair-cmd', text: location.origin })] : []),
+        el('div', { class: 'sub', text: 'One-time code' }),
         el('div', { class: 'pair-code', text: split }),
         el('div', { class: 'sub', text: `Valid until ${when(last.expiresAt)}. It works once and is never shown again.` }),
-        el('pre', { class: 'pair-cmd', text: cmd }),
-        el('div', { class: 'sub', text: r.platform === 'windows' ? 'Copy the agents folder (app/devices/agents, with node and tray inside) to the PC first (it needs Node 20 or newer), and run this in its node folder. It pairs the PC and installs Neon as one tray app that runs the node and starts it again at logon (add -NodeOnly for the node without the tray).' : 'Copy the node folder (app/devices/agents/node) to the device first (it needs Node 20 or newer), and run this in that folder. It pairs the device and keeps the node running as a user service.' }),
+        ...(packaged ? [] : [el('pre', { class: 'pair-cmd', text: cmd }),
+          el('div', { class: 'sub', text: r.platform === 'windows' ? 'Downloadable PC installer is not available on this Neon yet. Copy the agents folder (node and tray) from the repo to the PC, then run this command in its node folder.' : 'Copy the node folder (app/devices/agents/node) to the device first (it needs Node 20 or newer), and run this in that folder. It pairs the device and keeps the node running as a user service.' })]),
         el('div', { class: 'roles-actions' }, el('button', { class: 'btn', type: 'button', text: 'Done', onclick: () => { pairBox = null; render(); } })));
     }
 
@@ -119,7 +124,10 @@
           el('tbody', {}, view.devices.map(row)))) : el('p', { class: 'sub', text: 'No devices yet.' }),
         view.pending.length ? el('div', {}, el('h3', { text: 'Waiting to be paired' }), el('ul', {}, view.pending.map((p) => el('li', {}, `${p.name} (${p.platform}), code valid until ${when(p.expiresAt)}`, el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => cancelPending(p.name) }))))) : null,
         pairBox,
-        el('h3', { text: 'Pair a device' }), pairForm(),
+        el('h3', { text: 'Pair a device' }),
+        view.pcInstaller?.available ? el('p', {}, el('a', { class: 'btn pri', href: view.pcInstaller.url, download: true, text: 'Download Neon for Windows' }),
+          el('span', { class: 'sub', text: ` ${Math.round(view.pcInstaller.size / 1048576)} MB · SHA-256: ${view.pcInstaller.sha256}` })) : null,
+        pairForm(),
         view.phone ? [el('h3', { text: 'Pair your phone' }), phoneBox, phoneForm()] : null, status);
     }
     load();

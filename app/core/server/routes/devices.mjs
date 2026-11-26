@@ -15,7 +15,7 @@ export async function pairRoutes({ pairing, json, body }, { req, res, url }) {
   } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300) }); }
 }
 
-export async function devicesRoutes({ pairing, phonePair, nodes, json, body }, { req, res, parts, who }) {
+export async function devicesRoutes({ pairing, phonePair, nodes, pcInstallerStore, json, body }, { req, res, parts, who }) {
   if (!(parts[0] === 'settings' && parts[1] === 'devices')) return NEXT;
   if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });
   if (!nodes) return json(res, 404, { error: 'devices are not set up' });
@@ -27,6 +27,7 @@ export async function devicesRoutes({ pairing, phonePair, nodes, json, body }, {
     }),
     pending: pairing?.pending() ?? [],
     phone: !!phonePair,
+    pcInstaller: pcInstallerStore?.info() ?? { available: false },
   });
   try {
     if (!parts[2] && req.method === 'GET') return json(res, 200, view());

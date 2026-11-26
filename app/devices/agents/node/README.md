@@ -12,16 +12,12 @@ One program, three modes:
 | `sandbox` | Neon's sandbox containers | throwaway workspaces only |
 
 ## Pair a PC or a Linux machine
-1. In Neon: Settings > Devices > Pair a device. Give it a name, pick its platform, and make a code (valid 10 minutes, works once).
-2. Copy this folder to the device (Node 20 or newer must be installed there).
-3. In that folder, run the command Settings shows:
-   - Windows: paste the complete PowerShell command shown by **Settings > Devices**; it contains this Neon's real address and the one-time code.
-     Clone the repository on the PC (or copy the whole `agents` folder) first, and run the command from `app/devices/agents/node` so
-     `../tray` is beside it. Neon installs as ONE tray app, task `NeonTray` at logon, which runs the node and starts it again whenever
-     it stops; see `../tray/README.md`. Add `-NodeOnly` for the hidden `NeonNode` task alone.
-   - Linux: `sh install-linux.sh https://<Neon's address> <code>` (a systemd user service; turn on lingering to keep it running after logout)
-4. The device shows as online in Settings > Devices. To update the node later, copy the new folder and run the installer again without
-   the address and code. To remove a device, use Remove in Settings: its token stops working at once.
+1. In Neon: **Settings > Devices > Pair a device**. Give it a name, pick its platform, and make a code (valid 10 minutes, works once).
+2. On Windows, download `neon-pc-setup.exe` from **Settings > Devices** and run it. Enter Neon's address and the code in the app's pairing window. The installer includes the Electron tray and node; Git and Node.js are not needed on the PC. A newer installer updates an already paired PC without a new code.
+3. On Linux, copy this `node/` folder to the machine (Node 20 or newer is needed), then run the command Settings shows: `sh install-linux.sh https://<Neon's address> <code>`. It installs a systemd user service; turn on lingering to keep it running after logout. For an update, copy the new folder and rerun the installer without the address and code.
+4. The device shows as online in **Settings > Devices**. To remove it, use **Remove** there; its token stops working at once.
+
+If this Neon has no Windows installer download yet, clone the repository on the PC (or copy the whole `agents/` folder), then paste the PowerShell command shown by Settings > Devices from `app/devices/agents/node` so `../tray` is beside it. Add `-NodeOnly` to that command for the hidden node without the tray.
 
 ## The device's own wall
 Whatever Neon asks, the node refuses protected paths (ssh and GPG keys, `.env` files, token and credential files, browser password stores,

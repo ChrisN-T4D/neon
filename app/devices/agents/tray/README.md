@@ -6,9 +6,15 @@ runs the Neon node (`../node/agent.mjs`, the PC link) as its child, with Electro
 shows the link's state, restarts it, and opens its log. Quitting the app stops the link.
 
 ## Install
-The node's installer sets it up: `install-windows.ps1` in `../node` (see its header). It pairs the PC, puts the node in
-`%USERPROFILE%\neon-node`, this app in `%USERPROFILE%\neon-tray` (with `npm install` for Electron), and registers the `NeonTray` task at
-logon in place of the old `NeonNode` task. `-NodeOnly` installs the node alone, as before.
+Download `neon-pc-setup.exe` from Neon **Settings > Devices** and run it. The packaged Electron app carries the node, copies it to
+`%USERPROFILE%\neon-node`, then asks for Neon's address and the one-time code from **Pair a device**. It saves the pairing in
+`%USERPROFILE%\.neon-node\config.json` and starts at Windows sign-in. A later installer updates the app and bundled node without
+re-pairing. On a PC with the older PowerShell install, the packaged app removes the old `NeonTray` or `NeonNode` startup task and stops
+the old tray so only one node connects. To build the installer on Windows, run `npm ci` and `npm run dist:win` in this folder, then put
+`dist/neon-pc-setup.exe` in the Neon server's `downloads/` folder. The installer is not committed to Git.
+
+The older source-based installer is `../node/install-windows.ps1`. It requires Node.js on the PC and the `node` and `tray` folders
+beside each other; `-NodeOnly` installs the hidden node without the tray.
 
 ## Config
 Neon's address comes from the pairing (`%USERPROFILE%\.neon-node\config.json`); the app never copies the device token. An optional

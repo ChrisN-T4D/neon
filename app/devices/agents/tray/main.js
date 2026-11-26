@@ -1,9 +1,10 @@
 // Neon for Windows: ONE app. A tray icon with quick chat, quick note and the full Neon window, and the PC link: this app runs the
 // Neon node (agent.mjs in %USERPROFILE%\neon-node, installed by install-windows.ps1) as its child, with Electron's own Node, and
 // starts it again whenever it stops. Neon's address comes from the pairing (~/.neon-node/config.json); see link.js for tray.json.
-const { app, BrowserWindow, Tray, Menu, globalShortcut, screen, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, screen, shell, nativeImage, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { spawn, spawnSync, execFile } = require('child_process');
 const { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST } = require('./link.js');
 
@@ -13,12 +14,68 @@ const HOME = app.getPath('home');
 const config = readTrayConfig(HOME, fs, process.env);
 const LOG = path.join(HOME, '.neon-node', 'tray.log');
 const log = (m) => { try { fs.appendFileSync(LOG, new Date().toISOString() + ' ' + m + '\n'); } catch {} };
-let tray, chatWin, shellWin, noteWin, quitting = false, iconOn, iconOff;
+let tray, chatWin, shellWin, noteWin, pairWin, quitting = false, iconOn, iconOff;
 const hk = (k) => String(k).replace('CommandOrControl', 'Ctrl');
 
 // ---- the PC link (the Neon node) ------------------------------------------------------------------------------------------
 const AGENT = path.join(config.nodeDir, 'agent.mjs');
 const AGENT_LOG = path.join(HOME, '.neon-node', 'agent.log');
+// The packaged installer carries the node. Keep its code outside the app archive so Electron's Node can execute it;
+// the pairing token stays in ~/.neon-node/config.json and is never copied into the installer.
+function installBundledNode() {
+  if (!app.isPackaged) return;
+  const source = path.join(process.resourcesPath, 'neon-node');
+  if (!fs.existsSync(path.join(source, 'agent.mjs'))) throw new Error('The installer is missing the Neon PC node.');
+  fs.mkdirSync(config.nodeDir, { recursive: true });
+  fs.cpSync(source, config.nodeDir, { recursive: true, force: true });
+}
+function retireLegacyInstall() {
+  if (!app.isPackaged || process.platform !== 'win32' || !config.paired) return;
+  // The source-based installer registered these tasks. The packaged app now owns the same link and signs itself in at logon.
+  for (const name of ['NeonTray', 'NeonNode']) {
+    const found = spawnSync('schtasks.exe', ['/Query', '/TN', name], { windowsHide: true, stdio: 'ignore' });
+    if (found.status !== 0) continue;
+    spawnSync('schtasks.exe', ['/End', '/TN', name], { windowsHide: true, stdio: 'ignore' });
+    const removed = spawnSync('schtasks.exe', ['/Delete', '/TN', name, '/F'], { windowsHide: true, stdio: 'ignore' });
+    if (removed.status !== 0) log(`could not remove old ${name} startup task`);
+  }
+  const oldExe = path.join(HOME, 'neon-tray', 'node_modules', 'electron', 'dist', 'electron.exe');
+  if (fs.existsSync(oldExe)) {
+    const command = 'Get-CimInstance Win32_Process -Filter "name=\'electron.exe\'" | Where-Object { $_.ExecutablePath -eq $env:NEON_LEGACY_TRAY_EXE } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }';
+    spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 20000, env: { ...process.env, NEON_LEGACY_TRAY_EXE: oldExe } });
+  }
+}
+function showPairing() {
+  if (pairWin) { pairWin.show(); pairWin.focus(); return; }
+  pairWin = new BrowserWindow({ width: 540, height: 480, resizable: false, title: 'Connect this PC to Neon',
+    icon: path.join(__dirname, 'icon.png'), backgroundColor: '#14161a', webPreferences: {
+      preload: path.join(__dirname, 'pair-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true,
+    } });
+  pairWin.removeMenu(); pairWin.loadFile(path.join(__dirname, 'pair.html'));
+  pairWin.on('closed', () => { pairWin = null; });
+}
+ipcMain.handle('neon-pair', async (event, address, code) => {
+  if (!pairWin || event.sender !== pairWin.webContents) return { ok: false, error: 'Pairing window is closed.' };
+  try {
+    const url = new URL(String(address).trim());
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
+      throw new Error('Enter the base address of Neon, such as https://neon.example.com.');
+    if (!/^\d{4}[-\s]?\d{4}$/.test(String(code).trim())) throw new Error('Enter the eight-digit code from Settings > Devices.');
+    const privateDir = path.join(HOME, '.neon-node');
+    fs.mkdirSync(privateDir, { recursive: true });
+    if (process.platform === 'win32') {
+      const user = process.env.USERNAME;
+      if (!user) throw new Error('Windows could not identify this user for the pairing file.');
+      const acl = spawnSync('icacls.exe', [privateDir, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`], { windowsHide: true });
+      if (acl.status !== 0) throw new Error('Windows could not protect the pairing file.');
+    }
+    if (!fs.existsSync(AGENT)) throw new Error('The Neon PC node is missing from this installer.');
+    const { pair } = await import(pathToFileURL(AGENT).href);
+    await pair(url.origin, String(code).trim());
+    setTimeout(() => { app.relaunch(); app.quit(); }, 300);
+    return { ok: true };
+  } catch (error) { return { ok: false, error: String(error.message || error).slice(0, 240) }; }
+});
 const link = { proc: null, state: config.node === false ? 'off' : 'starting', detail: '', delay: FIRST, startedAt: 0, restartNow: false, timer: null };
 const agentLog = (s) => { try { fs.appendFileSync(AGENT_LOG, s); } catch {} };
 const stamp = (m) => agentLog(`${new Date().toISOString()} [tray] ${m}\n`);
@@ -45,7 +102,7 @@ function endStrayAgents(done) {
 function startNode() {
   link.timer = null;
   if (config.node === false || link.proc || quitting) return;
-  if (!config.paired) { setLink('unpaired', 'run install-windows.ps1 with -NeonUrl and -Code'); stamp('not starting: this PC is not paired'); return; }
+  if (!config.paired) { setLink('unpaired', 'use Connect this PC in the tray menu'); stamp('not starting: this PC is not paired'); return; }
   if (!fs.existsSync(AGENT)) { setLink('missing', 'no ' + AGENT); stamp('not starting: ' + AGENT + ' is missing'); return; }
   let p;
   try { p = spawn(process.execPath, [AGENT], { cwd: HOME, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); }
@@ -108,6 +165,7 @@ function refreshTray() {
   tray.setToolTip(`Neon. ${label}. Chat ${hk(config.hotkey)}, note ${hk(config.noteHotkey)}`.slice(0, 127));
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: link.detail ? `${label} (${link.detail})` : label, enabled: false },
+    ...(!config.paired ? [{ label: 'Connect this PC to Neon', click: showPairing }] : []),
     { label: 'Restart PC link', enabled: config.node !== false, click: restartNode },
     { label: 'Open PC link log', click: () => shell.openPath(AGENT_LOG) },
     { type: 'separator' },
@@ -170,13 +228,20 @@ function createShellWindow() {
 }
 
 app.whenReady().then(() => {
+  let bundleReady = true;
+  try { installBundledNode(); } catch (error) { bundleReady = false; log(String(error.message || error)); }
+  if (bundleReady) retireLegacyInstall();
+  if (app.isPackaged && process.platform === 'win32' && config.paired && !app.getLoginItemSettings().openAtLogin)
+    app.setLoginItemSettings({ openAtLogin: true });
   try { iconOn = nativeImage.createFromPath(path.join(__dirname, 'icon.png')); } catch { iconOn = nativeImage.createEmpty(); }
   iconOff = dimmed(iconOn);
   tray = new Tray(iconOff);
   tray.on('click', createChatWindow);
   refreshTray();
   log(`started; Neon ${config.url ?? '(not paired)'}; node ${config.node === false ? 'off' : AGENT}`);
-  if (config.node !== false) endStrayAgents(startNode);
+  if (!config.paired && app.isPackaged) showPairing();
+  if (!bundleReady) setLink('missing', 'installer is missing the PC node');
+  else if (config.node !== false) endStrayAgents(startNode);
   if (!globalShortcut.register(config.hotkey, () => { if (chatWin && chatWin.isVisible()) chatWin.hide(); else createChatWindow(); }))
     log('hotkey ' + config.hotkey + ' is taken by another app; set "hotkey" in tray.json');
   if (!globalShortcut.register(config.noteHotkey, toggleNote)) log('note hotkey ' + config.noteHotkey + ' is taken by another app; set "noteHotkey" in tray.json');
