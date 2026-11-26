@@ -144,7 +144,7 @@ const tokenStore = createTokenStore({ file: `${CFG}/saved-tokens.json`, audit })
 
 // ---- add-on: Home Assistant (to-dos, calendar, lights and media through its own MCP server)
 const haCfg = loadHaConfig({ config, tokenStore });
-const ha = haCfg ? new HomeAssistant({ ...haCfg, audit }) : null;
+const ha = haCfg ? new HomeAssistant({ ...haCfg, audit, backupDir: `${CFG}/ha-automation-backups` }) : null;
 const noHa = { todos: [], calendars: [] }; // what Home and the card executor see when the add-on is off
 const goals = createGoalsStore({ dir: DATA }); // Plans and goals: Neon's own store, <data>/goals.json
 const actions = createActions({ ha: ha ?? noHa, goals, audit });
@@ -216,7 +216,7 @@ const phoneSecret = (file, saved) => readSecret(file) || tokenStore.get(saved) |
 const phoneTok = addon('phone') ? phoneSecret('/run/secrets/phone/neon_token', 'phone-neon') : '';
 const phoneCall = (name, args, timeoutMs = 15000) => mcpCall({ url: PHONE_MCP, token: phoneTok, name, args, session: true, timeoutMs });
 if (phoneTok) {
-  const allow = { phone_notify: {}, phone_speak: {}, phone_ring: {}, phone_torch: {}, phone_launch_app: {}, phone_battery: {}, phone_location: {}, phone_send_sms: { tier: 'confirm' },
+  const allow = { phone_notify: {}, phone_speak: {}, phone_ring: {}, phone_torch: {}, phone_launch_app: {}, phone_set_timer: {}, phone_set_alarm: {}, phone_battery: {}, phone_location: {}, phone_send_sms: { tier: 'confirm' },
     phone_read_notifications: { tier: 'confirm', localOnly: true }, phone_clipboard_get: { tier: 'confirm', localOnly: true }, phone_screen_context: { tier: 'confirm', localOnly: true } };
   for (let i = 0; i < 20; i++) { upstreams.phone = await upstream('phone', { url: PHONE_MCP, token: phoneTok, session: true, timeoutMs: 75000 }, allow); if (upstreams.phone.tools.length) break; await new Promise((r) => setTimeout(r, 2000)); }
 }
@@ -398,14 +398,14 @@ const quotas = createQuotas({
 
 
 // "Add to memory" (Settings > Memory): the interview, folder and file import, and pasted notes, all filed through memq's own proposals. Only the local model reads the text.
+// OCR is shared by Memory import and private chat attachment search; the OCR container never receives model or chat credentials.
+const ocrLang = /^[a-z]{3}(\+[a-z]{3})*$/.test(String(config.modules?.memory?.ocrLanguages ?? '')) ? config.modules.memory.ocrLanguages : 'eng';
+const ocrToken = readSecret('/run/secrets/memory/ocr_token') || tokenStore.get('memory-ocr') || '';
+const ocr = ocrToken ? createOcr({ url: config.modules?.memory?.ocrUrl || 'http://ocr:8795', token: ocrToken, languages: ocrLang }) : null;
+if (memory) memory.ocr = ocr;
 if (memory && taskCtx.propose) {
   const wsRoot = DOCKER ? '/home/neon/workspace' : WORKSPACE;
   const folderOf = (rel, folders) => folders.filter((f) => rel === f || rel.startsWith(`${f}/`)).sort((a, b) => b.length - a.length)[0] ?? '';
-  // OCR for scanned PDFs and pictures lives in its own container (the `ocr` service, no secrets, no way out); Neon holds the token they share.
-  const ocrLang = /^[a-z]{3}(\+[a-z]{3})*$/.test(String(config.modules?.memory?.ocrLanguages ?? '')) ? config.modules.memory.ocrLanguages : 'eng';
-  const ocrToken = readSecret('/run/secrets/memory/ocr_token') || tokenStore.get('memory-ocr') || '';
-  const ocr = ocrToken ? createOcr({ url: config.modules?.memory?.ocrUrl || 'http://ocr:8795', token: ocrToken, languages: ocrLang }) : null;
-  memory.ocr = ocr;
   memory.importer = createImporter({
     extract: (name, buf) => extractText(name, buf, { ocr }),    curator: memory.curator, propose: taskCtx.propose, llm: taskCtx.llm, stateFile: `${DATA}/memory-import.json`,
     collect: ({ folders }) => { // the same walls as Index documents: secrets and student data are never read, whatever folder they sit in
@@ -507,7 +507,7 @@ const addonControl = createAddonControl({ signin: moneyMattersSignin, email: goo
     gmail: { configured: () => !!googleSignin.status().configured, accounts: () => emailAccounts.list(), profile: (k) => emailClient.profile(k) },
     moneyMatters: { signedIn: () => existsSync(`${CFG}/oauth/moneymatter.json`), tools: () => catalogs.moneymatter?.tools?.length ?? 0, defaultUrl: () => MM_URL } }),
     maintenance: async () => (maintenance ? maintenance.probe() : { ok: false, detail: 'No address saved yet.' }) } }); // the channel's own /health, the same check Settings > Maintenance shows
-const attachments = new AttachmentStore({ dir: DATA }); // possibly-private until marked otherwise, swept after 14 days
+const attachments = new AttachmentStore({ dir: DATA, ocr }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
 const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
 routing.refresh(); setInterval(() => routing.refresh(), 60e3).unref();
@@ -568,7 +568,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instru
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname });
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups` });
 const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[0]; // upgrade = WebSockets (the terminal)
 // Inside the container this listens on the container's own interface; only Traefik on the compose network reaches it (no port is published).
 for (const h of (process.env.NEON_HOSTS || '0.0.0.0').split(',')) createServer(handler).on('upgrade', upgrade).listen(PORT, h, () => console.log(`neon listening on ${h}:${PORT}`));

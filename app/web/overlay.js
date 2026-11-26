@@ -49,7 +49,7 @@
   const status = el('div', { class: 'neon-status', role: 'status' });
   const note = (t, bad = false) => { status.textContent = t; status.classList.toggle('bad', bad); }; // the one line under the log: hints and errors
   const attach = el('button', { class: 'btn neon-attach', type: 'button', title: 'Attach images or files (you can also drop or paste them)', 'aria-label': 'Attach an image or file', text: '📎' });
-  const picker = el('input', { type: 'file', multiple: '', hidden: '', tabindex: '-1', 'aria-hidden': 'true', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.tex,.bib,.py,.js,.sql' });
+  const picker = el('input', { type: 'file', multiple: '', hidden: '', tabindex: '-1', 'aria-hidden': 'true', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.tex,.bib,.py,.js,.sql' });
   const chips = el('div', { class: 'neon-chips', hidden: '', 'aria-label': 'Attached files' });
   const form = el('form', { class: 'neon-form' }, chips, ta, el('div', { class: 'neon-btns' }, attach, picker, pick, mic, el('span', { class: 'neon-sp' }), stop, send));
   const panel = el('section', { class: 'neon-panel', role: 'dialog', 'aria-label': 'Neon chat', hidden: '' }, grab, mainView.log, status, form);
@@ -423,7 +423,7 @@
     for (const f of files) {
       if (pending.length >= MAX_FILES) { note(`At most ${MAX_FILES} files per message.`, true); break; }
       const name = f.name || (f.type.startsWith('image/') ? 'pasted-image.png' : 'file');
-      const p = { name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : 'text', file: f, student: !f.type.startsWith('image/'), state: 'uploading' };
+      const p = { name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.docx$/i.test(name) ? 'docx' : 'text', file: f, student: !f.type.startsWith('image/'), state: 'uploading' };
       if (p.kind === 'image') p.url = URL.createObjectURL(f);
       pending.push(p); upload(p);
     }

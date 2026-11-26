@@ -1,7 +1,10 @@
 import { bad } from '../util.mjs';
 import { redact } from '../../policy/policy.mjs';
+import { register as homeWrites } from './home-writes.mjs';
 
-export function register({ ha, now, add, log }) {
+export function register(ctx) {
+  const { ha, now, add, log } = ctx;
+  homeWrites(ctx);
   // ---- home (to-dos and calendar), native
   const todos = ha?.todos ?? [];
   if (ha) {

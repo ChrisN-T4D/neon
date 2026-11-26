@@ -11,7 +11,11 @@ import android.view.WindowInsets
 import android.webkit.*
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
+import app.neon.phone.core.NetPolicy
 import app.neon.phone.core.VoiceBridge
 import app.neon.phone.voice.VoiceSession
 import app.neon.phone.net.GatewaySettings
@@ -81,10 +85,7 @@ class HomeActivity : Activity() {
         val gs = GatewaySettings(this)
         val override = gs.shellUrl
         if (override != null && override.isNotBlank()) base = override
-        if (base.isBlank()) { // not paired with a Neon yet, and this build carries no default: pairing tells the app where Neon is
-            android.widget.Toast.makeText(this, "Pair this phone with Neon first", android.widget.Toast.LENGTH_LONG).show()
-            startActivity(Intent(this, MainActivity::class.java)); finish(); return
-        }
+        if (base.isBlank()) { showAddressSetup(gs); return }
 
         root = FrameLayout(this)
         root.setBackgroundColor(0xFF0E1118.toInt())
@@ -230,11 +231,46 @@ class HomeActivity : Activity() {
         errorPanel.addView(row)
         root.addView(errorPanel)
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
-        } else {
-            webView.loadUrl(base)
+        if (savedInstanceState?.let { webView.restoreState(it) } == null) webView.loadUrl(base)
+    }
+
+    /** Text chat needs Neon's web address, but does not need a paired phone gateway. */
+    private fun showAddressSetup(settings: GatewaySettings) {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 48, 32, 32)
+            setBackgroundColor(0xFF0E1118.toInt())
         }
+        panel.addView(TextView(this).apply {
+            text = "Open Neon"
+            textSize = 24f
+            setTextColor(0xFFEEF1F9.toInt())
+        })
+        panel.addView(TextView(this).apply {
+            text = "Enter your Neon address to use text chat. You can pair the phone gateway later for voice and phone actions."
+            setTextColor(0xFF9AA3BD.toInt())
+        })
+        val address = EditText(this).apply {
+            hint = "https://neon.example.com"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+        }
+        panel.addView(address)
+        panel.addView(Button(this).apply {
+            text = "Open text chat"
+            setOnClickListener {
+                val url = NetPolicy.normalizeBase(address.text.toString())
+                if (url == null) { address.error = "Enter an HTTPS address, or a private LAN address"; return@setOnClickListener }
+                settings.shellUrl = url
+                base = url
+                recreate()
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Pair phone gateway"
+            setOnClickListener { startActivity(Intent(this@HomeActivity, MainActivity::class.java)) }
+        })
+        setContentView(panel)
     }
 
     private fun showOffline(msg: String) {
@@ -251,7 +287,7 @@ class HomeActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
+        if (this::webView.isInitialized) webView.saveState(outState)
     }
 
     override fun onPause() {
@@ -272,7 +308,7 @@ class HomeActivity : Activity() {
     override fun onDestroy() {
         VoiceSession.removeListener(voiceListener)
         super.onDestroy()
-        webView.destroy()
+        if (this::webView.isInitialized) webView.destroy()
     }
 
     @Deprecated("Deprecated in Java")

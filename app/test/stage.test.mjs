@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -91,5 +91,22 @@ test('the shell serves /mockups/<name>.html to the signed-in user only, framable
     assert.match(await idx.text(), /id="view-mockup"/);
     const stage = await fetch(`${base}/stage.js`, ui).then((x) => x.text()); assert.match(stage, /\['mockup', 'Mockups'\]/); assert.match(stage, /UI\.cad \? \[\['cad', 'CAD'\]\]/, 'the CAD tab shows only when the CAD module is on'); assert.doesNotMatch(stage, /location\.origin/);
     const toast = await fetch(`${base}/toast.js`, ui).then((x) => x.text()); assert.match(toast, /tab: 'mockup'/); assert.match(toast, /#\/mockup\?name=/);
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test('a mockup Neon wrote into the workspace is served to the signed-in user only, behind a stricter wall; shipped mockups win, symlinks and big files are refused', async () => {
+  const mdir = mkdtempSync(join(tmpdir(), 'mockups-')), outside = join(mkdtempSync(join(tmpdir(), 'outside-')), 'secret.html');
+  writeFileSync(join(mdir, 'rm-timeline.html'), '<!doctype html><title>t</title><style>td{color:red}</style><table><tr><td>Week 1</td></tr></table>');
+  writeFileSync(join(mdir, 'avatar.html'), '<p>IMPOSTOR</p>'); writeFileSync(outside, 'SECRET'); symlinkSync(outside, join(mdir, 'link.html')); writeFileSync(join(mdir, 'big.html'), 'x'.repeat(2_000_001));
+  const srv = createSessionServer({ dir: mkdtempSync(join(tmpdir(), 'mock-')), webDir: new URL('../web', import.meta.url).pathname, mockupsDir: mdir, tokens: { ui: { user: 'owner', kind: 'ui' }, tc: { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${srv.address().port}`, ui = { headers: { authorization: 'Bearer ui' } };
+  try {
+    const r = await fetch(`${base}/mockups/rm-timeline.html`, ui); assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /text\/html/); assert.equal(r.headers.get('x-frame-options'), 'SAMEORIGIN');
+    const csp = r.headers.get('content-security-policy'); assert.match(csp, /^default-src 'none'/); assert.match(csp, /style-src 'unsafe-inline'/); assert.match(csp, /script-src 'unsafe-inline'/); assert.match(csp, /sandbox allow-scripts;/); assert.match(csp, /form-action 'none'/); assert.match(csp, /frame-ancestors 'self'/);
+    assert.doesNotMatch(csp, /allow-same-origin|allow-forms|allow-popups|allow-top-navigation|connect-src|frame-src|script-src 'self'|'self' blob:/, "its own scripts run in an empty origin: no network, no forms, no frames, no popups, never Neon's origin"); assert.match(await r.text(), /Week 1/);
+    assert.equal((await fetch(`${base}/mockups/rm-timeline.html`)).status, 401); assert.equal((await fetch(`${base}/mockups/rm-timeline.html`, { headers: { authorization: 'Bearer tc' } })).status, 403);
+    const av = await fetch(`${base}/mockups/avatar.html`, ui); assert.doesNotMatch(await av.text(), /IMPOSTOR/); assert.match(av.headers.get('content-security-policy'), /script-src 'self'/, 'the shipped avatar keeps its own policy');
+    assert.equal((await fetch(`${base}/mockups/link.html`, ui)).status, 404, 'a symlink is not followed'); assert.equal((await fetch(`${base}/mockups/big.html`, ui)).status, 404);
+    for (const p of ['/mockups/Rm-Timeline.html', '/mockups/rm-timeline.js', '/mockups/..%2Fsecret.html', '/mockups/rm-timeline.html/x']) assert.notEqual((await fetch(`${base}${p}`, ui)).status, 200, p);
   } finally { srv.closeAllConnections(); srv.close(); }
 });

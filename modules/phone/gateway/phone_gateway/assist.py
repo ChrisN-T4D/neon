@@ -22,7 +22,7 @@ SYSTEM = (f"You are {OWNER}'s phone assistant. Answer briefly and plainly; the a
           "You cannot control devices or the phone from this reply; if asked to, say what you would do and that it is not wired yet.")
 CLASSIFY = ('Classify the user message into exactly one route and answer with only JSON like {"route":"chat"}. '
             'Routes: chat = small talk or quick fact; hard = reasoning, writing, code, long explanation; '
-            'home = lights, thermostat, timers, reminders, house devices; phone = act on this phone (ring, flashlight, open app, notify); '
+            'home = lights, thermostat, reminders, house devices; phone = act on this phone (ring, flashlight, timer, alarm, open app, notify); '
             'search = needs fresh web information.')
 
 

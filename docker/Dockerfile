@@ -5,7 +5,7 @@ FROM node:22-bookworm-slim
 ARG NEON_UID=1000
 ARG CLAUDE_CODE_VERSION=2.1.329
 ARG CODEX_VERSION=0.165.0
-ARG OPENCODE_VERSION=1.18.35
+ARG OPENCODE_VERSION=2.4.2
 ARG TTYD_VERSION=1.7.7
 
 # Tools Neon's commands and its sandbox rely on: util-linux (unshare, mount), git, tmux, python and a compiler for sandbox experiments.
@@ -23,7 +23,7 @@ RUN arch="$(uname -m)" && case "$arch" in x86_64) t=x86_64 ;; aarch64) t=aarch64
 # The engine CLIs live in the image (/opt/engines), not in the home volume, so rebuilding the image upgrades them.
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 RUN npm install -g --prefix /opt/engines --no-audit --no-fund \
-      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" "@opencode/cli@${OPENCODE_VERSION}" \
   && npm cache clean --force
 
 # The user Neon runs as. The node image's own uid-1000 user is removed so neon can take the uid of the person who owns ./workspace.

@@ -7,8 +7,8 @@ import { createEngineAgent, PROGRAMS } from '../core/engines/agent.mjs';
 import { makeRemoteSpawn, engineStatus } from '../core/engines/runners/remote-spawn.mjs';
 
 const TOKEN = 'engine-test-token-0123456789';
-async function boot() {
-  const srv = createEngineAgent({ token: TOKEN, log: () => {} });
+async function boot(options = {}) {
+  const srv = createEngineAgent({ token: TOKEN, log: () => {}, ...options });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   return { url: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections(); srv.close(); } };
 }
@@ -54,6 +54,24 @@ test('kill stops the remote process; a missing engines container is an error the
 });
 
 // ---- Codex plan usage, read in the container that holds the Codex sign-in and shared as numbers only
+test('a quiet engine sends heartbeats until it finishes', async () => {
+  const saved = { ...PROGRAMS.codex };
+  PROGRAMS.codex = { bin: '/bin/sh', pre: ['-c', 'sleep 0.12; echo finished'], check: '/bin/sh' };
+  const t = await boot({ heartbeatMs: 20 });
+  try {
+    const r = await fetch(`${t.url}/spawn`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ bin: 'codex', args: [] }),
+    });
+    assert.equal(r.status, 200);
+    const events = (await r.text()).trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(events[0].t, 'start');
+    assert.ok(events.filter((event) => event.t === 'h').length >= 2);
+    assert.deepEqual(events.at(-1), { t: 'x', code: 0, signal: null });
+  } finally { PROGRAMS.codex = saved; t.close(); }
+});
+
 test('GET /usage/codex: needs the token, answers with what the usage source says, and the answer holds no secret', async () => {
   const usage = { plan: 'Plus', session: { pct: 13, resetsAt: '2026-11-08T22:00:00.000Z' }, weekly: { pct: 40 }, windows: [], stale: false, ageSeconds: 4, problems: [] };
   const srv = createEngineAgent({ token: TOKEN, log: () => {}, codexUsage: async () => usage });

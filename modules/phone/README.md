@@ -4,7 +4,7 @@ Your Android phone as one of Neon's devices. The phone gateway (this folder) is 
 one-time code (the phone keeps its key in Android's Keystore), applies the phone's tool tiers and the on-phone tap-to-confirm, and offers
 Neon the phone's tools over MCP. Neon adds its own walls on top (for example: notifications, clipboard and the screen are private-model only).
 
-What it gives Neon: `phone_notify`, `phone_speak`, `phone_ring`, `phone_torch`, `phone_launch_app`, `phone_battery`, `phone_location`,
+What it gives Neon: `phone_notify`, `phone_speak`, `phone_ring`, `phone_torch`, `phone_launch_app`, `phone_set_timer`, `phone_set_alarm`, `phone_battery`, `phone_location`,
 `phone_clipboard_get`, `phone_read_notifications`. Approval cards also appear on the phone as notifications (quick cards can be approved
 from the notification; others open on the phone first), scheduled-job alerts arrive there, and the phone app asks Neon questions in the
 same conversation as the desktop.

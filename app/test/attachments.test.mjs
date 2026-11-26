@@ -97,7 +97,11 @@ test('the private engine gets a possibly-student file; the turn is tagged studen
   assert.equal(pdf.kind, 'pdf'); assert.equal(txt.kind, 'text');
   const r = await t.call('ui-1', 'POST', '/chat/send', { text: 'summarize', runner: 'opencode', attachments: [txt.id, pdf.id, img.id] }); assert.equal(r.status, 202); await t.settle();
   const run = t.log[0]; assert.equal(run.dataClass, 'student');
-  assert.match(run.prompt, /name,score\nAda,97/, 'text file contents are in the prompt'); assert.match(run.prompt, /Hello from the PDF/, 'PDF text is extracted for the model that cannot open files');
+  assert.match(run.prompt, /name,score\nAda,97/, 'text file contents are in the prompt');
+  assert.match(run.prompt, /full document available for search on demand.*attachment_search/s, 'PDFs are searched on demand');
+  const found = await t.attachments.search(pdf.id, 'main', 'Hello from the PDF');
+  assert.match(found.matches[0].text, /Hello from the PDF/);
+  assert.equal(found.matches[0].location, 'PDF page 1');
   assert.match(run.prompt, /"chart\.png".*You cannot see images\. Tell the user plainly/s); assert.equal(run.attachments, undefined, 'the private engine is handed no files, only text');
   const evs = await t.tail('ui-1'), user = evs.find((e) => e.type === 'message' && e.data.role === 'user');
   assert.equal(user.dataClass, 'student'); assert.match(user.data.attachments.find((a) => a.id === img.id).note, /cannot see images/, 'the screen says so too, it is not dropped silently');
@@ -109,11 +113,14 @@ test('the private engine gets a possibly-student file; the turn is tagged studen
   t.close();
 });
 
-test('a PDF with no text layer is reported as unreadable, not silently empty', async () => {
+test('a PDF with no text layer reports that it has no searchable text', async () => {
   const t = await boot();
   const id = (await t.upload('ui-1', 'scan.pdf', makePdf(''))).body.id;
   await t.call('ui-1', 'POST', '/chat/send', { text: 'read it', runner: 'opencode', attachments: [id] }); await t.settle();
-  const user = (await t.tail()).find((e) => e.type === 'message' && e.data.role === 'user'); assert.match(user.data.attachments[0].note, /No readable text/);
+  const user = (await t.tail()).find((e) => e.type === 'message' && e.data.role === 'user');
+  assert.match(t.log[0].prompt, /full document available for search on demand/);
+  assert.equal(user.data.attachments[0].note, undefined);
+  await assert.rejects(() => t.attachments.search(id, 'main', 'read'), /no searchable text|OCR is unavailable/i);
   t.close();
 });
 

@@ -37,7 +37,7 @@ export async function phoneRoutes({ asks, json, body, chatMgr, taps, settleAnswe
             else if (ev.type === 'run.finished') { out.push({ type: 'done' }); finish(); } else if (ev.type === 'run.error') { out.push({ type: 'error', message: String(ev.data?.message ?? 'failed').slice(0, 200) }); finish(); }
           };
           taps.add(tap);
-          let sent; try { sent = await chatMgr.send(text, { user: who.user, runner, voice: true }); } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: e.message }); }
+          let sent; try { sent = await chatMgr.send(text, { user: who.user, runner, voice: true, clientContext: { surface: 'phone-app', os: 'android' } }); } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: e.message }); }
           res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
           if (sent.steered) { taps.delete(tap); res.write(JSON.stringify({ type: 'text', text: 'Neon is already working on something, so I passed that on to it.' }) + '\n' + JSON.stringify({ type: 'done', steered: true }) + '\n'); return res.end(); }
           const timer = setTimeout(() => { out.push({ type: 'error', message: 'Neon took too long' }); finish(); }, 180000);

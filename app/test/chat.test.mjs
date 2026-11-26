@@ -9,11 +9,11 @@ import { makeBrief, fallbackBrief } from '../core/chat/brief.mjs';
 import { EventQueue, makeEmitter } from '../core/engines/runners/types.mjs';
 
 // A scripted runner: replies "echo: <prompt>" with the thread id, records what it was started with.
-function fakeRunnerFactory(log, { steerable = true, hold = false, lateEnd = false } = {}, rid = 'claude-code') {
+function fakeRunnerFactory(log, { steerable = true, hold = false, lateEnd = false, threadless = false } = {}, rid = 'claude-code') {
   return () => ({ id: rid, klass: 'cloud', supportsSteer: steerable,
     start(opts) {
       log.push(opts); const q = new EventQueue(), emit = makeEmitter({ runnerId: rid, klass: 'cloud', session: opts.session, workspace: 'chat' });
-      q.push(emit('run.started', { runner: rid, thread: opts.resume ?? `${rid}-thread-${log.length}` }));
+      q.push(emit('run.started', { runner: rid, ...(!threadless ? { thread: opts.resume ?? `${rid}-thread-${log.length}` } : {}) }));
       q.push(emit('message', { role: 'assistant', text: `echo: ${opts.prompt}` }));
       let done = false; const finish = (reason) => { if (!done) { done = true; q.push(emit('run.finished', { reason })); q.end(); } };
       if (!hold) { if (lateEnd) { q.push(emit('run.finished', { reason: 'done' })); done = true; setTimeout(() => q.end(), 300); } else finish('done'); }
@@ -88,7 +88,7 @@ test('a failing brief falls back to a plain one instead of blocking the chat', a
   t.close();
 });
 
-test('while a run is active, a new message steers it; a non-steerable runner says so; cancel stops it', async () => {
+test('while a run is active, a new message steers it; a non-steerable runner restarts; cancel stops it', async () => {
   const t = await boot({ runner: { hold: true } });
   await t.call('ui-1', 'POST', '/chat/send', { text: 'long job' }); await t.settle();
   assert.equal(t.mgr.status.running, true);
@@ -97,7 +97,10 @@ test('while a run is active, a new message steers it; a non-steerable runner say
   assert.equal(t.mgr.status.running, false); t.close();
   const t2 = await boot({ runner: { hold: true, steerable: false } });
   await t2.call('ui-1', 'POST', '/chat/send', { text: 'job' }); await t2.settle();
-  const busy = await t2.call('ui-1', 'POST', '/chat/send', { text: 'more' }); assert.equal(busy.status, 409); assert.match(busy.body.error, /Stop/); t2.close();
+  const restarted = await t2.call('ui-1', 'POST', '/chat/send', { text: 'more' });
+  assert.equal(restarted.status, 202); assert.equal(t2.log.length, 2);
+  assert.equal(t2.log[1].resume, 'claude-code-thread-1');
+  t2.mgr.cancel(); await t2.settle(); t2.close();
 });
 
 test('chat is for the signed-in user only; empty and oversized messages are rejected', async () => {
@@ -140,6 +143,32 @@ test('while one assistant is answering, picking another stops the first and star
   await t.call('ui-1', 'POST', '/chat/send', { text: 'long', runner: 'claude-code' }); await t.settle();
   const r = await t.call('ui-1', 'POST', '/chat/send', { text: 'hey', runner: 'codex' }); assert.equal(r.status, 202, 'the switch is accepted');
   assert.equal(t.mgr.runner?.id, 'codex', 'the second assistant is the one running now');
+  t.mgr.cancel(); await t.settle(); t.close();
+});
+
+test('a reply to a non-steerable engine interrupts and resumes its thread', async () => {
+  const t = await boot({ runner: { hold: true, steerable: false } });
+  assert.equal((await t.call('ui-1', 'POST', '/chat/send', { text: 'work on this', runner: 'codex' })).status, 202);
+  await t.settle();
+  const r = await t.call('ui-1', 'POST', '/chat/send', { text: 'change direction', runner: 'codex' });
+  assert.equal(r.status, 202, 'the reply is accepted while the engine is running');
+  assert.equal(t.log.length, 2, 'the engine restarts for the new turn');
+  assert.equal(t.log[1].resume, 'codex-thread-1', 'the new turn resumes the same engine thread');
+  assert.match(t.log[1].prompt, /change direction/);
+  const events = (await t.call('ui-1', 'GET', '/sessions/main/tail')).body.events;
+  assert.deepEqual(events.filter((e) => e.type === 'message' && e.data.role === 'user').map((e) => e.data.text), ['work on this', 'change direction']);
+  assert.ok(events.some((e) => e.type === 'run.finished' && e.data.reason === 'cancelled'));
+  t.mgr.cancel(); await t.settle(); t.close();
+});
+
+test('an early correction keeps the interrupted request when no thread exists yet', async () => {
+  const t = await boot({ runner: { hold: true, steerable: false, threadless: true } });
+  assert.equal((await t.call('ui-1', 'POST', '/chat/send', { text: 'original task', runner: 'codex' })).status, 202);
+  await t.settle();
+  assert.equal((await t.call('ui-1', 'POST', '/chat/send', { text: 'new direction', runner: 'codex' })).status, 202);
+  assert.equal(t.log[1].resume, undefined);
+  assert.match(t.log[1].prompt, /original task/);
+  assert.match(t.log[1].prompt, /new direction/);
   t.mgr.cancel(); await t.settle(); t.close();
 });
 

@@ -95,6 +95,15 @@ def test_launch_app_allowed(tmp_path):
     d = p.decide("claude", "phone.launch_app", {"package": "com.spotify.music"})
     assert d.allowed
 
+def test_clock_actions(tmp_path):
+    p = make_policy(tmp_path)
+    assert p.decide("claude", "phone.set_timer", {"seconds": 300}).allowed
+    assert p.decide("claude", "phone.set_alarm", {"hour": 7, "minute": 0, "label": "Wake up"}).allowed
+    for seconds in (0, 86401, 1.5):
+        assert p.decide("claude", "phone.set_timer", {"seconds": seconds}).code == ErrorCode.BAD_ARGS
+    for args in ({"hour": 24, "minute": 0}, {"hour": 7, "minute": 60}, {"hour": 7.5, "minute": 0}, {"hour": 7, "minute": 0, "days": [1]}):
+        assert p.decide("claude", "phone.set_alarm", args).code == ErrorCode.BAD_ARGS
+
 def test_launch_app_bad_args(tmp_path):
     p = make_policy(tmp_path)
     d = p.decide("claude", "phone.launch_app", {"package": "com.spotify.music", "uri": "tel:1"})

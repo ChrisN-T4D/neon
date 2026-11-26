@@ -44,9 +44,9 @@ test('write_file keeps a backup, undo restores it (or removes a file that was ne
   await assert.rejects(() => r.runCommand('pc', 'ls', { classified: classify('ls') }), /unknown device 'pc'/);
 });
 
-function world({ ranWith = [] } = {}) {
+function world({ ranWith = [], nodeOp, more = [] } = {}) {
   const audit = [];
-  const devices = { known: () => ['remote1', 'neon'], runCommand: async (d, c, o) => { ranWith.push({ d, c, o }); return { ok: true, code: 0, output: `ran: ${c}\nHA_TOKEN=abcdefghijklmnopqrstuv` }; }, readFile: async (d, p) => `contents of ${p}`, listDir: async () => 'a\nb', writeFile: async (d, p, c) => ({ undoId: 'u-1', backedUp: true, bytes: c.length }), undoWrite: async () => ({ restored: '/x', from: '/b' }) };
+  const devices = { known: () => ['remote1', 'neon', ...more], runCommand: async (d, c, o) => { ranWith.push({ d, c, o }); return { ok: true, code: 0, output: `ran: ${c}\nHA_TOKEN=abcdefghijklmnopqrstuv` }; }, readFile: async (d, p) => `contents of ${p}`, listDir: async () => 'a\nb', writeFile: async (d, p, c) => ({ undoId: 'u-1', backedUp: true, bytes: c.length }), undoWrite: async () => ({ restored: '/x', from: '/b' }), ...(nodeOp ? { nodeOp } : {}) };
   let gw; const asks = new Asks({ dir: mkdtempSync(join(tmpdir(), 'gwasks-')), executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x', extra: { gateway_call: { followUp: true,
     check: (a) => { if (!['run_command', 'write_file', 'read_file', 'list_dir'].includes(a.tool)) throw Object.assign(new Error('no'), { tool: true }); return { tool: a.tool, args: a.args, caller: a.caller }; }, say: (o) => gw.describe(o.tool, o.args).say, run: (o) => gw.executeApproved(o.tool, o.args, o.caller) } } }) });
   gw = createGateway({ devices, ha: null, upstreams: {}, asks, audit: (e) => audit.push(e), home: '/home/neon' });
@@ -114,6 +114,19 @@ test('write_file: direct (with backup and an undo id) inside non-hidden home fol
   const card = (await w.gw.call('write_file', { device: 'neon', path: '/etc/hosts', content: 'line1\nline2' }, cloud)).ev; assert.equal(card.data.question, 'Write 11 bytes to neon:/etc/hosts'); assert.match(card.data.details[0], /line1 ⏎ line2/);
   w.asks.release('claude-code');
   const undo = await w.gw.call('undo_change', { undoId: 'u-1' }, cloud); assert.match(undo.text, /Restored/);
+});
+
+test('write_file: a PC whose own settings turn file writing off is refused up front, with no approval card, and the message points at the workspace', async () => {
+  const asked = []; const nodeOp = async (d, op) => { asked.push([d, op]); if (d === 'pc') return { settings: { permissions: { readFiles: true, writeFiles: false } }, error: null }; if (d === 'broken') return { settings: { permissions: {} }, error: 'bad json' }; if (d === 'open') return { settings: { permissions: { writeFiles: true } }, error: null }; throw new Error(`unknown operation '${op}'`); };
+  const w = world({ nodeOp, more: ['pc', 'broken', 'open', 'workspace'] }); w.audit.length = 0;
+  const mock = '/home/owner/shell/web/mockups/x.html';
+  await assert.rejects(() => w.gw.call('write_file', { device: 'pc', path: mock, content: '<p>x</p>' }, cloud), (e) => /turn off "Write files"/.test(e.message) && /No approval card can change that/.test(e.message) && /workspace:\/home\/neon\/workspace\/mockups\//.test(e.message));
+  await assert.rejects(() => w.gw.call('write_file', { device: 'broken', path: mock, content: 'x' }, cloud), /settings file is broken/);
+  assert.equal(w.asks.open().length, 0, 'no card was raised'); assert.ok(!w.audit.some((e) => e.tool === 'write_file' && e.outcome === 'asked'), 'nothing was logged as asked');
+  // a PC that allows writing, a device with no settings (a container), and one that does not answer all go on to the normal card
+  for (const d of ['open', 'workspace']) { w.asks.release('claude-code'); const r = await w.gw.call('write_file', { device: d, path: '/etc/hosts', content: 'x' }, cloud); assert.ok(r.ev, `${d}: the normal card`); }
+  // a safe write is not asked about at all (the node itself would report the refusal)
+  asked.length = 0; w.asks.release('claude-code'); await w.gw.call('write_file', { device: 'neon', path: '/home/neon/projects/x/notes.md', content: 'hi' }, cloud); assert.deepEqual(asked, []);
 });
 
 test('upstream tools are re-exported under one name for every assistant, with the credential held by the gateway and output redacted', async () => {

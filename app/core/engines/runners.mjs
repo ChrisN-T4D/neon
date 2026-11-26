@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'n
 import { spawnSync } from 'node:child_process';
 import { ClaudeRunner } from './runners/claude.mjs';
 import { CodexRunner } from './runners/codex.mjs';
+import { CodexAppRunner } from './runners/codex-app.mjs';
 import { OpenCodeRunner } from './runners/opencode.mjs';
+import { OpenCodeV2Runner } from './runners/opencode-v2.mjs';
 import { DirectLocalRunner, createThreadStore } from './runners/direct-local.mjs';
 
 const SANDBOX = new URL('./runners/sandbox.sh', import.meta.url).pathname;
@@ -87,9 +89,9 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
       return {
         'direct-local': direct,
         'claude-code': claude,
-        codex: remote((launch) => new CodexRunner({ launch }), (_bin, args, { files = [] }) => ({ bin: 'codex', args, env: { CODEX_HOME: codexHome, LANG: 'C.UTF-8' },
+        codex: remote((launch) => new CodexAppRunner({ launch }), (_bin, args, { files = [] }) => ({ bin: 'codex', args, env: { CODEX_HOME: codexHome, LANG: 'C.UTF-8' },
           files: [{ path: `${codexHome}/config.toml`, b64: b64(codexToml), keep: true }, ...files.map((f) => ({ path: f }))] })),
-        opencode: remote((launch) => new OpenCodeRunner({ launch, model: ocDefault }), (_bin, args) => ({ bin: 'opencode', args,
+        opencode: remote((launch) => new OpenCodeV2Runner({ launch, model: ocDefault }), (_bin, args) => ({ bin: 'opencode-bridge', args,
           env: { OPENCODE_CONFIG: ocConfig, XDG_CONFIG_HOME: `${ocHome}/config`, XDG_CACHE_HOME: `${ocHome}/cache`, LANG: 'C.UTF-8' }, files: [{ path: ocConfig, b64: b64(ocJson), keep: true }] })),
       };
     }

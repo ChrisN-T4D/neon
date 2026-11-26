@@ -1,3 +1,24 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const configVersion = (config) => createHash('sha256').update(JSON.stringify(config)).digest('hex');
+const validateAutomationId = (id) => { if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(id)) throw new Error('id must be a configuration id (letters, digits, underscore or hyphen), not an entity id'); };
+export function validateAutomationSave({ id, config, expected_version }) {
+  validateAutomationId(id);
+  if (!config || typeof config !== 'object' || Array.isArray(config) || JSON.stringify(config).length > 60000) throw new Error('config must be a complete automation object up to 60000 characters');
+  if (typeof config.alias !== 'string' || !config.alias.trim()) throw new Error('config.alias is required');
+  if (config.id != null && config.id !== id) throw new Error('config.id must match id');
+  if (!config.use_blueprint && (!Array.isArray(config.triggers ?? config.trigger) || !Array.isArray(config.actions ?? config.action))) throw new Error('config needs triggers and actions arrays, or use_blueprint');
+  if (expected_version !== null && (typeof expected_version !== 'string' || !/^[a-f0-9]{64}$/.test(expected_version))) throw new Error('expected_version must come from ha_automation_editor; null only creates a new automation');
+}
+export function validateClimate({ entity, hvac_mode, temperature, target_temp_low, target_temp_high }) {
+  if (typeof entity !== 'string' || !/^climate\.[a-z0-9_]+$/.test(entity)) throw new Error('Give one climate.* entity');
+  if (hvac_mode != null && !['off', 'heat', 'cool', 'heat_cool', 'auto', 'dry', 'fan_only'].includes(hvac_mode)) throw new Error('Invalid HVAC mode');
+  if (temperature == null && target_temp_low == null && target_temp_high == null && hvac_mode == null) throw new Error('Give hvac_mode or a temperature');
+  for (const v of [temperature, target_temp_low, target_temp_high]) if (v != null && (typeof v !== 'number' || !Number.isFinite(v))) throw new Error('Temperatures must be finite numbers in Home Assistant configured units');
+  if ((target_temp_low == null) !== (target_temp_high == null) || (target_temp_low != null && (temperature != null || target_temp_low > target_temp_high))) throw new Error('Give either temperature or an ordered target_temp_low/high pair');
+}
 
 // Home Assistant client for the shell server (REST). Reads feed the Home "Upcoming" card; writes are explicit,
 // need a named actor, and are reported to `audit` BEFORE the request is sent. Never logs the token.
@@ -20,14 +41,15 @@ export const DEFAULTS = {
 const toMs = (v) => (v == null ? null : Date.parse(v.length === 10 ? `${v}T12:00:00` : v));
 
 export class HomeAssistant {
-  constructor({ base, token, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket, audit = () => {}, todos = DEFAULTS.todos, calendars = DEFAULTS.calendars, reminders = null }) {
+  constructor({ base, token, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket, audit = () => {}, todos = DEFAULTS.todos, calendars = DEFAULTS.calendars, reminders = null, backupDir = null }) {
     this.reminders = reminders && /^[a-z0-9_]{1,60}$/.test(reminders.script) ? reminders : null;
-    Object.assign(this, { base, fetchImpl, WebSocketImpl, audit, todos, calendars }); this.#token = token;
+    Object.assign(this, { base, fetchImpl, WebSocketImpl, audit, todos, calendars, backupDir }); this.#token = token;
   }
   #token;
+  #saving = new Set();
   async #req(method, path, body) {
     const r = await this.fetchImpl(this.base + path, { method, headers: { authorization: `Bearer ${typeof this.#token === 'function' ? this.#token() : this.#token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!r.ok) throw new Error(`Home Assistant ${method} ${path.split('?')[0]} failed: ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error(`Home Assistant ${method} ${path.split('?')[0]} failed: ${r.status}`), { status: r.status });
     const t = await r.text(); return t ? JSON.parse(t) : null;
   }
 
@@ -106,6 +128,57 @@ export class HomeAssistant {
   }
 
   // ---- writes (explicit; actor required; audited first)
+  async editorAutomation(id) {
+    validateAutomationId(id);
+    try {
+      const config = await this.#req('GET', `/api/config/automation/config/${encodeURIComponent(id)}`);
+      return { id, editable: true, version: configVersion(config), config };
+    } catch (e) {
+      if (e.status !== 404) throw e;
+      const all = await this.#req('GET', '/api/states');
+      const existing = all.find((x) => x.entity_id?.startsWith('automation.') && x.attributes?.id === id);
+      return { id, editable: !existing, version: null, config: null, source: existing ? 'package_or_include' : 'new', entity: existing?.entity_id ?? null };
+    }
+  }
+  async saveAutomation(actor, { id, config, expected_version }) {
+    if (this.#saving.has(id)) throw new Error('Another save of this automation is in progress; read it again before retrying');
+    this.#saving.add(id);
+    try { return await this.#saveAutomation(actor, { id, config, expected_version }); }
+    finally { this.#saving.delete(id); }
+  }
+  async #saveAutomation(actor, { id, config, expected_version }) {
+    validateAutomationSave({ id, config, expected_version });
+    if (!actor) throw new Error('Home Assistant writes need a named actor');
+    if (!this.backupDir) throw new Error('Automation backup directory is not configured');
+    const before = await this.editorAutomation(id);
+    if (!before.editable) throw new Error('This automation is defined in a package/include. Create a replacement under a NEW id and disable the old automation with ha_automation_enabled; do not shadow its id.');
+    if (before.version !== expected_version) throw new Error('Automation changed or id already exists. Read ha_automation_editor again and review before retrying.');
+    mkdirSync(this.backupDir, { recursive: true, mode: 0o700 });
+    const backup = `${Date.now()}-${randomUUID()}.json`;
+    writeFileSync(join(this.backupDir, backup), JSON.stringify({ id, before: before.config, after: config, at: new Date().toISOString() }, null, 2), { mode: 0o600, flag: 'wx' });
+    await this.#write('automation.save', actor, id, `/api/config/automation/config/${encodeURIComponent(id)}`, { ...config, id });
+    const saved = await this.editorAutomation(id);
+    if (!saved.config) throw new Error('Home Assistant accepted the write but read-back found no saved configuration; inspect before retrying');
+    return { id, saved: true, version: saved.version, backup, note: 'Saved through Home Assistant and read back. Check ha_automations for loaded state; enabled does not mean actions have run.' };
+  }
+  async setAutomationEnabled(actor, entity, enabled) {
+    if (typeof entity !== 'string' || !/^automation\.[a-z0-9_]+$/.test(entity) || typeof enabled !== 'boolean') throw new Error('Give one automation.* entity and enabled boolean');
+    await this.entity(entity);
+    await this.#write('automation.enabled', actor, entity, `/api/services/automation/turn_${enabled ? 'on' : 'off'}`, { entity_id: entity, ...(!enabled ? { stop_actions: true } : {}) });
+    return this.entity(entity);
+  }
+  async setClimate(actor, { entity, hvac_mode, temperature, target_temp_low, target_temp_high }) {
+    validateClimate({ entity, hvac_mode, temperature, target_temp_low, target_temp_high });
+    const before = await this.entity(entity), attr = before.attributes ?? {};
+    if (hvac_mode != null && !attr.hvac_modes?.includes(hvac_mode)) throw new Error('That HVAC mode is not supported by this thermostat');
+    for (const value of [temperature, target_temp_low, target_temp_high].filter((x) => x != null)) {
+      if ((Number.isFinite(attr.min_temp) && value < attr.min_temp) || (Number.isFinite(attr.max_temp) && value > attr.max_temp)) throw new Error('Temperature is outside this thermostat range');
+    }
+    const data = { entity_id: entity, ...(hvac_mode != null ? { hvac_mode } : {}), ...(temperature != null ? { temperature } : {}), ...(target_temp_low != null ? { target_temp_low, target_temp_high } : {}) };
+    const service = temperature != null || target_temp_low != null ? 'set_temperature' : 'set_hvac_mode';
+    await this.#write(`climate.${service}`, actor, entity, `/api/services/climate/${service}`, data);
+    return this.entity(entity);
+  }
   async #write(op, actor, target, path, body) {
     if (!actor || typeof actor !== 'string') throw new Error('Home Assistant writes need a named actor');
     this.audit({ at: new Date().toISOString(), actor, op, target });

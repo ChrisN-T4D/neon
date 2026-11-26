@@ -21,7 +21,8 @@ const MODULES = process.env.NEON_ENGINE_MODULES || '/opt/engines/lib/node_module
 export const PROGRAMS = {
   claude: { bin: `${MODULES}/@anthropic-ai/claude-code/cli.js`, pre: [], check: '/opt/engines/bin/claude' },
   codex: { bin: process.execPath, pre: [`${MODULES}/@openai/codex/bin/codex.js`], check: `${MODULES}/@openai/codex/bin/codex.js` },
-  opencode: { bin: `${MODULES}/opencode-ai/bin/opencode.exe`, pre: [], check: `${MODULES}/opencode-ai/bin/opencode.exe` },
+  opencode: { bin: '/opt/engines/bin/opencode', pre: [], check: '/opt/engines/bin/opencode' },
+  'opencode-bridge': { bin: process.execPath, pre: ['/opt/neon/app/core/engines/bridge/opencode-v2.mjs'], check: '/opt/neon/app/core/engines/bridge/opencode-v2.mjs' },
 };
 export const LOGIN_ENGINES = ['claude', 'codex', 'opencode'];
 const ENV_KEYS = /^(CODEX_HOME|OPENCODE_CONFIG|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|LANG|NO_COLOR|TERM)$/;
@@ -76,7 +77,7 @@ export function createLoginController({ spawnImpl = spawn, log = () => {}, timeo
   return { start, get, cancel, events };
 }
 
-export function createEngineAgent({ token, log = console.log, loginOptions = {}, codexUsage = codexUsageSource() }) {
+export function createEngineAgent({ token, log = console.log, loginOptions = {}, codexUsage = codexUsageSource(), heartbeatMs = 15000 }) {
   const want = sha(token); const procs = new Map(); const logins = createLoginController({ log, ...loginOptions });
   const authed = (req) => { const got = sha(String(req.headers.authorization ?? '').replace(/^Bearer /, '')); return timingSafeEqual(got, want); };
   const body = (req, max = 64e6) => new Promise((resolve, reject) => { const c = []; let n = 0; req.on('data', (d) => { n += d.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else c.push(d); }); req.on('end', () => resolve(Buffer.concat(c))); req.on('error', reject); });
@@ -121,13 +122,16 @@ export function createEngineAgent({ token, log = console.log, loginOptions = {},
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
         const send = (o) => { try { res.write(`${JSON.stringify(o)}\n`); } catch {} };
         send({ t: 'start', id });
+        // Keep long, silent model calls from losing the HTTP stream between chunks.
+        const heartbeat = setInterval(() => send({ t: 'h' }), heartbeatMs);
+        heartbeat.unref();
         child.stdout.on('data', (d) => send({ t: 'o', d: d.toString('base64') })); child.stderr.on('data', (d) => send({ t: 'e', d: d.toString('base64') }));
         child.stdin?.on('error', () => {});
         const killAll = (sig = 'SIGKILL') => { try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} } };
         let closed = false;
         child.on('error', (e) => { send({ t: 'x', code: 127, signal: null, error: e.message }); });
-        child.on('close', (code, signal) => { closed = true; procs.delete(id); for (const p of temp) rmSync(p, { force: true }); send({ t: 'x', code, signal }); res.end(); });
-        res.on('close', () => { if (!closed) killAll(); }); // Neon went away: the run ends with it
+        child.on('close', (code, signal) => { closed = true; clearInterval(heartbeat); procs.delete(id); for (const p of temp) rmSync(p, { force: true }); send({ t: 'x', code, signal }); res.end(); });
+        res.on('close', () => { clearInterval(heartbeat); if (!closed) killAll(); }); // Neon went away: the run ends with it
         return;
       }
       if (req.method === 'POST' && parts[0] === 'stdin' && parts[1]) {

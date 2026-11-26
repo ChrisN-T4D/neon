@@ -12,15 +12,17 @@ object Tools {
     const val RING = "phone.ring"
     const val TORCH = "phone.torch"
     const val LAUNCH_APP = "phone.launch_app"
+    const val SET_TIMER = "phone.set_timer"
+    const val SET_ALARM = "phone.set_alarm"
     const val BATTERY = "phone.battery"
 
     /** Tools this build can execute (advertised in `hello.capabilities`). */
     const val READ_NOTIFICATIONS = "phone.read_notifications"
-    val implemented: List<String> = listOf(NOTIFY, SPEAK, RING, TORCH, LAUNCH_APP, BATTERY, READ_NOTIFICATIONS)
+    val implemented: List<String> = listOf(NOTIFY, SPEAK, RING, TORCH, LAUNCH_APP, SET_TIMER, SET_ALARM, BATTERY, READ_NOTIFICATIONS)
 
     /** Minimum tier enforced by the app regardless of what the gateway says. */
     private val floor = mapOf(
-        NOTIFY to "auto", SPEAK to "auto", RING to "auto", TORCH to "auto", LAUNCH_APP to "auto", BATTERY to "auto",
+        NOTIFY to "auto", SPEAK to "auto", RING to "auto", TORCH to "auto", LAUNCH_APP to "auto", SET_TIMER to "auto", SET_ALARM to "auto", BATTERY to "auto",
         "phone.location" to "auto", "phone.clipboard_get" to "confirm", "phone.read_notifications" to "confirm",
         "phone.send_sms" to "confirm", "phone.screen_context" to "confirm",
     )
@@ -79,6 +81,24 @@ object Tools {
                     hasP -> args.get("package").let { if (it is String && PACKAGE.matches(it) && it.length <= 255) null else "'package' is not a valid package name" }
                     else -> str("uri", 2000, true) ?: if (uriScheme(args.getString("uri")) in ALLOWED_URI_SCHEMES) null
                         else "uri scheme not allowed (allowed: ${ALLOWED_URI_SCHEMES.sorted().joinToString()})"
+                }
+            }
+            Tools.SET_TIMER -> extra(setOf("seconds", "label")) ?: run {
+                val seconds = args.opt("seconds")
+                when {
+                    seconds !is Int && seconds !is Long -> "'seconds' must be an integer"
+                    (seconds as Number).toLong() !in 1..86400 -> "'seconds' must be 1-86400"
+                    else -> str("label", 100, false)
+                }
+            }
+            Tools.SET_ALARM -> extra(setOf("hour", "minute", "label")) ?: run {
+                val hour = args.opt("hour"); val minute = args.opt("minute")
+                when {
+                    hour !is Int && hour !is Long -> "'hour' must be an integer"
+                    (hour as Number).toLong() !in 0..23 -> "'hour' must be 0-23"
+                    minute !is Int && minute !is Long -> "'minute' must be an integer"
+                    (minute as Number).toLong() !in 0..59 -> "'minute' must be 0-59"
+                    else -> str("label", 100, false)
                 }
             }
             Tools.BATTERY -> extra(emptySet())

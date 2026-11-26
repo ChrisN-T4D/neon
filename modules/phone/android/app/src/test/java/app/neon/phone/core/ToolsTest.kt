@@ -48,6 +48,17 @@ class ToolsTest {
             assertNotNull(bad, v(Tools.LAUNCH_APP, JSONObject().put("uri", bad).toString()))
     }
 
+    @Test fun clockActions() {
+        assertTrue(Tools.isImplemented(Tools.SET_TIMER))
+        assertTrue(Tools.isImplemented(Tools.SET_ALARM))
+        assertNull(v(Tools.SET_TIMER, """{"seconds":300,"label":"Tea"}"""))
+        assertNull(v(Tools.SET_ALARM, """{"hour":7,"minute":0,"label":"Wake up"}"""))
+        for (bad in listOf("{}", """{"seconds":0}""", """{"seconds":86401}""", """{"seconds":1.5}""", """{"seconds":300,"extra":true}"""))
+            assertNotNull(bad, v(Tools.SET_TIMER, bad))
+        for (bad in listOf("{}", """{"hour":7}""", """{"hour":24,"minute":0}""", """{"hour":7,"minute":60}""", """{"hour":7.5,"minute":0}""", """{"hour":7,"minute":0,"days":[1]}"""))
+            assertNotNull(bad, v(Tools.SET_ALARM, bad))
+    }
+
     @Test fun denyList() {
         assertTrue(Tools.isDeniedPackage("com.x8bit.bitwarden"))
         assertTrue(Tools.isDeniedPackage("com.android.settings"))

@@ -48,6 +48,15 @@ export function register({ devices, asks, home, credentials, elevation, autoRevi
     withStudentCard('read_file', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'read_file', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.readFile(a.device, n); log(caller, 'read_file', 'read', `${a.device}:${n}`, 'ok'); return { text: isCredentialRegistry(n) ? t : redact(t) }; }));
   add('list_dir', 'List a folder on a device.', { device: dev, path: { type: 'string' } }, ['device', 'path'],
     withStudentCard('list_dir', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'list_dir', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.listDir(a.device, n); log(caller, 'list_dir', 'read', `${a.device}:${n}`, 'ok'); return { text: redact(t) }; }));
+  // A paired PC has its own settings and refuses what they turn off, whatever a card says. Ask it first, so no one approves a write that cannot happen. Any trouble asking (a container
+  // device has no settings, the PC is offline) means: go on as before and let the write report its own error.
+  const writeOff = async (d) => {
+    let r; try { r = await devices.nodeOp?.(d, 'settings_get', {}, 8000); } catch { return null; }
+    if (!r || typeof r !== 'object') return null;
+    if (r.error) return `${d}'s own settings file is broken (${String(r.error).slice(0, 120)}), so it allows nothing until that is fixed on that machine. No approval card can change that.`;
+    if (r.settings?.permissions?.writeFiles === false) return `${d}'s own settings turn off "Write files", and only the owner can switch that on, in the Neon node settings on that machine. No approval card can change that, so do not ask for one. The workspace device can write: put the file under workspace:/home/neon/workspace (a design mockup goes in workspace:/home/neon/workspace/mockups/<name>.html, then open_workspace with workspace mockup and that name).`;
+    return null;
+  };
   add('write_file', 'Write a text file on a device. Inside the user\'s non-hidden home folders this runs directly and keeps a backup (use undo_change with the returned id to restore it). Anywhere else (system folders, dot-folders, services, config) it becomes an approval card, and so does anything that would later run as code: this workbench repo (the shell, node agent, workbench), package.json, Makefile, conftest.py and shell scripts.',
     { device: dev, path: { type: 'string' }, content: { type: 'string' }, reason: { type: 'string' } }, ['device', 'path', 'content'],
     async (a, caller) => {
@@ -55,7 +64,7 @@ export function register({ devices, asks, home, credentials, elevation, autoRevi
       devices.known().includes(a.device) || bad(`unknown device '${a.device}'`);
       if (typeof a.content !== 'string' || a.content.length > 1_000_000) bad('content must be text under 1 MB');
       const safe = infoOf(a.device, n).safeWrite;
-      if ((!safe && !elevation?.active('unattended')) || caller.forceAsk) { if (a.content.length > 100000) bad('that location needs approval and the content is over 100 KB; write a smaller file or ask the user'); const r = await approve(caller, 'write_file', { device: a.device, path: n, content: a.content, reason: a.reason }, null); log(caller, 'write_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
+      if ((!safe && !elevation?.active('unattended')) || caller.forceAsk) { const off = await writeOff(a.device); if (off) bad(off); if (a.content.length > 100000) bad('that location needs approval and the content is over 100 KB; write a smaller file or ask the user'); const r = await approve(caller, 'write_file', { device: a.device, path: n, content: a.content, reason: a.reason }, null); log(caller, 'write_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
       const w = await devices.writeFile(a.device, n, a.content, { by: caller.user }); log(caller, 'write_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
       return { text: `Wrote ${w.bytes} bytes to ${a.device}:${n}. ${w.backedUp ? 'The previous version is backed up.' : 'It is a new file.'} To undo: undo_change with id ${w.undoId}.` };
     });

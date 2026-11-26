@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
+import android.provider.AlarmClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
@@ -51,6 +52,8 @@ class Executors(context: Context, private val scope: CoroutineScope) {
         Tools.RING -> ring(args)
         Tools.TORCH -> torch(args.getString("state"))
         Tools.LAUNCH_APP -> launch(args)
+        Tools.SET_TIMER -> setTimer(args)
+        Tools.SET_ALARM -> setAlarm(args)
         Tools.BATTERY -> battery()
         Tools.READ_NOTIFICATIONS -> readNotifications(args)
         else -> throw ToolError("unsupported", "tool $tool is not implemented")
@@ -149,6 +152,32 @@ class Executors(context: Context, private val scope: CoroutineScope) {
         try { cm.setTorchMode(id, want) } catch (e: Exception) { throw ToolError("internal", "could not switch the torch: ${e.message}") }
         torchOn = want
         return JSONObject().put("state", if (want) "on" else "off")
+    }
+
+    // ---- Clock app -----------------------------------------------------------------------------
+    private fun setTimer(a: JSONObject): JSONObject {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, a.getInt("seconds"))
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (a.has("label")) intent.putExtra(AlarmClock.EXTRA_MESSAGE, a.getString("label"))
+        try { ctx.startActivity(intent) }
+        catch (e: android.content.ActivityNotFoundException) { throw ToolError("unsupported", "no Clock app can start a timer") }
+        catch (e: SecurityException) { throw ToolError("permission_missing", "Clock app refused timer access") }
+        return JSONObject().put("started", true)
+    }
+
+    private fun setAlarm(a: JSONObject): JSONObject {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, a.getInt("hour"))
+            .putExtra(AlarmClock.EXTRA_MINUTES, a.getInt("minute"))
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (a.has("label")) intent.putExtra(AlarmClock.EXTRA_MESSAGE, a.getString("label"))
+        try { ctx.startActivity(intent) }
+        catch (e: android.content.ActivityNotFoundException) { throw ToolError("unsupported", "no Clock app can set an alarm") }
+        catch (e: SecurityException) { throw ToolError("permission_missing", "Clock app refused alarm access") }
+        return JSONObject().put("set", true)
     }
 
     // ---- launch_app ----------------------------------------------------------------------------
