@@ -29,7 +29,7 @@ These are companion installs for a running Neon server. Pair each device in **Se
 
 ### Windows PC: tray app and node
 
-The PC install gives you the Neon tray app (quick chat and the full window) and a node that lets Neon work on that PC. Install Node.js 20 or newer on the PC, then copy the whole [`app/devices/agents/`](app/devices/agents/) folder there so `node/` and `tray/` remain beside each other. In Neon, open **Settings > Devices > Pair a device**, choose Windows, and make a code. From the copied `node/` folder, run the command Neon shows in PowerShell:
+The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. The repository does not currently ship a standalone Neon `.exe` or `.msi`: the PowerShell installer downloads Electron, installs the tray app and registers it to start at sign-in. Install Node.js 20 or newer on the PC, then copy the whole [`app/devices/agents/`](app/devices/agents/) folder there so `node/` and `tray/` remain beside each other. In Neon, open **Settings > Devices > Pair a device**, choose Windows, and make a code. From the copied `node/` folder, run the command Neon shows in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install-windows.ps1 -NeonUrl https://<Neon's address> -Code <code>
