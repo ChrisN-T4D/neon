@@ -29,9 +29,9 @@ These are companion installs for a running Neon server. Pair each device in **Se
 
 ### Windows PC: tray app and node
 
-The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. The Windows installer is a single `neon-pc-setup.exe` download; the PC does not need Git or Node.js.
+The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. Download the Windows installer, [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.11/neon-pc-setup.exe), from the GitHub Release. The PC does not need Git or Node.js.
 
-1. In Neon, open **Settings > Devices** and click **Download Neon for Windows**. Run the downloaded installer on the PC. It installs the tray app and bundled node for this Windows user.
+1. Download and run [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.11/neon-pc-setup.exe) on the PC, or download it from **Settings > Devices** in your running Neon. It installs the tray app and bundled node for this Windows user.
 2. In the same Neon screen, choose **Pair a device**, choose Windows and make a code. When the PC app opens, enter Neon's address and the eight-digit code within 10 minutes.
 3. Check that the PC shows as online in **Settings > Devices**. To update later, download and run the newer installer; the saved pairing is reused.
 
