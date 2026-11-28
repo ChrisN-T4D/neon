@@ -39,4 +39,44 @@ const grow = (delay) => Math.min(delay * 2, MAX);
 
 const allowed = (origins, url) => { try { return origins.includes(new URL(url).origin); } catch { return false; } };
 
-module.exports = { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST, MAX };
+// ---- the sign-in server (Authelia) ----
+// Every Neon install has its own sign-in server, so the app carries none: it asks Neon where it sends a signed-out person (reading, not
+// following, the redirect), shows that to the person, and keeps it in tray.json's extraOrigins only once they agree.
+const SIGNIN_PROBES = ['/auth/login?next=%2F', '/']; // Neon's own sign-in start, then its front page (a proxy in front may redirect)
+
+// The sign-in server a redirect from Neon points at, as an origin; null when it stays on Neon's origin or is not HTTPS (Authelia needs HTTPS).
+function signInOriginFrom(neonUrl, location) {
+  if (!location) return null;
+  try {
+    const t = new URL(String(location), neonUrl), n = new URL(neonUrl);
+    return t.protocol === 'https:' && !t.username && !t.password && t.origin !== n.origin ? t.origin : null;
+  } catch { return null; }
+}
+
+// What the person typed as the sign-in server, as an HTTPS origin; null when it is not one.
+function signInOrigin(input) {
+  const s = String(input ?? '').trim(); if (!s) return null;
+  try { const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : 'https://' + s); return u.protocol === 'https:' && !u.username && !u.password && u.hostname ? u.origin : null; } catch { return null; }
+}
+
+// Asks Neon where it signs people in. fetchImpl is fetch (or a fake in tests). Null when Neon names no other server or cannot be reached.
+async function findSignIn(neonUrl, fetchImpl, timeoutMs = 6000) {
+  for (const p of SIGNIN_PROBES) {
+    try {
+      const r = await fetchImpl(new URL(p, neonUrl).href, { redirect: 'manual', headers: { accept: 'text/html' }, signal: AbortSignal.timeout(timeoutMs) });
+      try { await r.body?.cancel?.(); } catch {}
+      if (r.status >= 300 && r.status < 400) { const o = signInOriginFrom(neonUrl, r.headers.get('location')); if (o) return o; }
+    } catch { /* unreachable, refused or an untrusted certificate: try the next path */ }
+  }
+  return null;
+}
+
+// tray.json with this origin added to extraOrigins, every other setting kept; the same object when it is already there.
+function withExtraOrigin(trayJson, origin) {
+  const t = trayJson && typeof trayJson === 'object' && !Array.isArray(trayJson) ? trayJson : {};
+  const list = Array.isArray(t.extraOrigins) ? t.extraOrigins : [];
+  if (list.some((o) => { try { return new URL(o).origin === origin; } catch { return false; } })) return t;
+  return { ...t, extraOrigins: [...list, origin] };
+}
+
+module.exports = { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST, MAX, signInOriginFrom, signInOrigin, findSignIn, withExtraOrigin };

@@ -47,3 +47,56 @@ test('windows load only the exact allowed origins', () => {
   assert.ok(!allowed(o, 'http://neon.example.com/'));
   assert.ok(!allowed(o, 'garbage'));
 });
+
+// ---- the sign-in server: looked up from Neon, never built in ----
+const { signInOriginFrom, signInOrigin, findSignIn, withExtraOrigin } = require('../devices/agents/tray/link.js');
+
+test('a redirect from Neon to another HTTPS host names the sign-in server; one that stays on Neon or is plain HTTP does not', () => {
+  const neon = 'https://neon.example.com';
+  assert.equal(signInOriginFrom(neon, 'https://auth.example.com/api/oidc/authorization?client_id=neon'), 'https://auth.example.com');
+  assert.equal(signInOriginFrom(neon, '/auth/login?next=%2F'), null);
+  assert.equal(signInOriginFrom(neon, 'https://neon.example.com/x'), null);
+  assert.equal(signInOriginFrom(neon, 'http://auth.example.com/'), null);
+  assert.equal(signInOriginFrom(neon, 'https://u:p@auth.example.com/'), null);
+  assert.equal(signInOriginFrom(neon, null), null);
+});
+
+test('a typed sign-in server becomes an HTTPS origin, or nothing', () => {
+  assert.equal(signInOrigin('auth.example.com'), 'https://auth.example.com');
+  assert.equal(signInOrigin(' https://auth.example.com/login?rd=x '), 'https://auth.example.com');
+  assert.equal(signInOrigin('https://auth.example.com:8443/'), 'https://auth.example.com:8443');
+  assert.equal(signInOrigin('http://auth.example.com'), null);
+  assert.equal(signInOrigin('ftp://auth.example.com'), null);
+  assert.equal(signInOrigin(''), null);
+  assert.equal(signInOrigin(undefined), null);
+});
+
+test('findSignIn reads (does not follow) Neon\'s sign-in redirect, falls back to the front page, and gives up quietly', async () => {
+  const calls = [];
+  const fake = (routes) => async (url, opts) => {
+    calls.push({ url, redirect: opts.redirect });
+    const r = routes[new URL(url).pathname];
+    if (r instanceof Error) throw r;
+    return { status: r?.status ?? 404, headers: { get: (h) => (h === 'location' ? r?.location ?? null : null) }, body: null };
+  };
+  assert.equal(await findSignIn('https://neon.example.com', fake({ '/auth/login': { status: 302, location: 'https://auth.example.com/api/oidc/authorization?x=1' } })), 'https://auth.example.com');
+  assert.deepEqual(calls[0], { url: 'https://neon.example.com/auth/login?next=%2F', redirect: 'manual' });
+  // a proxy in front (forward auth) redirects the front page instead
+  assert.equal(await findSignIn('https://neon.example.com', fake({ '/': { status: 302, location: 'https://login.example.org/?rd=x' } })), 'https://login.example.org');
+  // no other server, or Neon cannot be reached
+  assert.equal(await findSignIn('https://neon.example.com', fake({ '/auth/login': { status: 302, location: '/' }, '/': { status: 200 } })), null);
+  assert.equal(await findSignIn('https://neon.example.com', fake({ '/auth/login': new Error('self-signed certificate'), '/': new Error('ECONNREFUSED') })), null);
+});
+
+test('the confirmed sign-in server is added to tray.json\'s extraOrigins once, keeping every other setting', () => {
+  const t = { hotkey: 'Ctrl+Q', extraOrigins: ['https://other.example.com'] };
+  const n = withExtraOrigin(t, 'https://auth.example.com');
+  assert.deepEqual(n, { hotkey: 'Ctrl+Q', extraOrigins: ['https://other.example.com', 'https://auth.example.com'] });
+  assert.equal(withExtraOrigin(n, 'https://auth.example.com'), n);
+  assert.deepEqual(withExtraOrigin(null, 'https://auth.example.com'), { extraOrigins: ['https://auth.example.com'] });
+  assert.deepEqual(withExtraOrigin([], 'https://auth.example.com'), { extraOrigins: ['https://auth.example.com'] });
+  // what readTrayConfig then allows in the windows
+  const c = readTrayConfig(HOME, fakeFs({ 'config.json': JSON.stringify({ url: 'https://neon.example.com', name: 'pc' }), 'tray.json': JSON.stringify(n) }));
+  assert.ok(allowed(c.allowedOrigins, 'https://auth.example.com/api/oidc/authorization'));
+  assert.ok(!allowed(c.allowedOrigins, 'https://auth.someone-else.com/'));
+});

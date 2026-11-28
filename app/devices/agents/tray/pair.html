@@ -12,6 +12,7 @@
   button { margin-top: 24px; padding: 10px 20px; border: 0; border-radius: 6px; background: #66b6ff; color: #101820; font: inherit; font-weight: 700; cursor: pointer; }
   button:disabled { opacity: .5; cursor: wait; }
   #status { min-height: 24px; }
+  .hint { margin: 6px 0 0; font-size: 13px; }
 </style>
 <h1>Connect this PC to Neon</h1>
 <p>On Neon, open <strong>Settings → Devices → Pair a device</strong>, choose Windows, and make a code. Enter the address you use to open Neon and the eight-digit code. The code works once and expires after 10 minutes.</p>
@@ -20,15 +21,36 @@
   <input id="url" type="url" placeholder="https://neon.example.com" required autocomplete="url">
   <label for="code">Pairing code</label>
   <input id="code" inputmode="numeric" placeholder="1234 5678" required maxlength="9" autocomplete="off">
+  <label for="signin">Sign-in server (Authelia)</label>
+  <input id="signin" type="url" placeholder="https://auth.example.com" autocomplete="off">
+  <p class="hint" id="signin-hint">Filled in from your Neon address. Check it is your own sign-in page; Neon's windows open only it and Neon.</p>
   <button id="submit">Connect this PC</button>
 </form>
 <p id="status" role="status" aria-live="polite"></p>
 <script>
   const form = document.getElementById('pair'), status = document.getElementById('status'), button = document.getElementById('submit');
+  const urlIn = document.getElementById('url'), signIn = document.getElementById('signin'), hint = document.getElementById('signin-hint');
+  let checkedFor = null, found = null; // the Neon address whose sign-in server was looked up, and what that filled in
+  async function lookUp() {
+    const address = urlIn.value.trim(); if (!address || address === checkedFor) return;
+    const typed = signIn.value.trim(); if (typed && typed !== found) return; // the person's own entry wins
+    checkedFor = address; hint.textContent = 'Asking Neon where it signs you in…';
+    const { origin } = await window.neonPair.findSignIn(address);
+    if (urlIn.value.trim() !== address) return; // changed meanwhile
+    found = origin; signIn.value = origin || '';
+    hint.textContent = origin ? `Neon signs you in at ${origin}. If that is your own sign-in page, keep it; if not, correct it.`
+      : 'Neon did not name another sign-in server. Leave it empty if you sign in on Neon\'s own address, or enter it.';
+  }
+  urlIn.addEventListener('change', lookUp);
   form.addEventListener('submit', async (event) => {
-    event.preventDefault(); button.disabled = true; status.textContent = 'Connecting…';
+    event.preventDefault();
+    if (urlIn.value.trim() !== checkedFor && (!signIn.value.trim() || signIn.value.trim() === found)) {
+      button.disabled = true; await lookUp(); button.disabled = false;
+      status.textContent = 'Check the sign-in server, then press Connect this PC again.'; return;
+    }
+    button.disabled = true; status.textContent = 'Connecting…';
     try {
-      const result = await window.neonPair.pair(document.getElementById('url').value.trim(), document.getElementById('code').value.trim());
+      const result = await window.neonPair.pair(urlIn.value.trim(), document.getElementById('code').value.trim(), signIn.value.trim());
       if (!result.ok) throw new Error(result.error);
       status.textContent = 'Connected. Neon is starting the PC link…';
     } catch (error) { status.textContent = error.message || 'Could not connect. Check the address and code.'; button.disabled = false; }

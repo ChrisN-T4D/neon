@@ -1,12 +1,12 @@
 // Neon for Windows: ONE app. A tray icon with quick chat, quick note and the full Neon window, and the PC link: this app runs the
 // Neon node (agent.mjs in %USERPROFILE%\neon-node, installed by install-windows.ps1) as its child, with Electron's own Node, and
 // starts it again whenever it stops. Neon's address comes from the pairing (~/.neon-node/config.json); see link.js for tray.json.
-const { app, BrowserWindow, Tray, Menu, globalShortcut, screen, shell, nativeImage, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, globalShortcut, screen, shell, nativeImage, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { spawn, spawnSync, execFile } = require('child_process');
-const { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST } = require('./link.js');
+const { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST, signInOrigin, findSignIn, withExtraOrigin } = require('./link.js');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
@@ -16,6 +16,36 @@ const LOG = path.join(HOME, '.neon-node', 'tray.log');
 const log = (m) => { try { fs.appendFileSync(LOG, new Date().toISOString() + ' ' + m + '\n'); } catch {} };
 let tray, chatWin, shellWin, noteWin, pairWin, quitting = false, iconOn, iconOff;
 const hk = (k) => String(k).replace('CommandOrControl', 'Ctrl');
+
+// ---- the sign-in server (Authelia): asked for, never built in ----
+// Kept in tray.json's extraOrigins once the person agrees, so its pages load inside Neon's windows (every other site opens in the browser).
+const TRAY_JSON = path.join(HOME, '.neon-node', 'tray.json');
+let signInGuess = null; // where Neon sends people to sign in, looked up at start; nothing is saved until the person agrees
+function saveSignIn(origin) {
+  let cur = {};
+  if (fs.existsSync(TRAY_JSON)) {
+    try { cur = JSON.parse(fs.readFileSync(TRAY_JSON, 'utf8')); } catch { log('tray.json is not valid JSON; sign-in server not saved'); return false; }
+  }
+  const next = withExtraOrigin(cur, origin);
+  if (next !== cur) fs.writeFileSync(TRAY_JSON, JSON.stringify(next, null, 2) + '\n');
+  if (!config.allowedOrigins.includes(origin)) config.allowedOrigins.push(origin);
+  log('sign-in server allowed in the windows: ' + origin);
+  return true;
+}
+let askingSignIn = false;
+async function askSignIn(win, url, origin) {
+  if (askingSignIn) return;
+  askingSignIn = true;
+  try {
+    const host = new URL(origin).host, neonHost = config.url ? new URL(config.url).host : 'Neon';
+    const { response } = await dialog.showMessageBox(win, { type: 'question', buttons: ['Use it', 'Open in browser', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+      title: 'Sign-in server', message: `Sign in at ${host}?`,
+      detail: `Neon is sending you to ${origin} to sign in. Use it inside Neon's windows only if it is the sign-in page (Authelia) of your own Neon at ${neonHost}. It is saved in tray.json (extraOrigins).` });
+    if (response === 0) { if (saveSignIn(origin) && !win.isDestroyed()) win.loadURL(url); }
+    else if (response === 1) shell.openExternal(url);
+  } catch (error) { log('sign-in question failed: ' + (error.message || error)); }
+  finally { askingSignIn = false; }
+}
 
 // ---- the PC link (the Neon node) ------------------------------------------------------------------------------------------
 const AGENT = path.join(config.nodeDir, 'agent.mjs');
@@ -47,20 +77,30 @@ function retireLegacyInstall() {
 }
 function showPairing() {
   if (pairWin) { pairWin.show(); pairWin.focus(); return; }
-  pairWin = new BrowserWindow({ width: 540, height: 480, resizable: false, title: 'Connect this PC to Neon',
+  pairWin = new BrowserWindow({ width: 540, height: 640, resizable: false, title: 'Connect this PC to Neon',
     icon: path.join(__dirname, 'icon.png'), backgroundColor: '#14161a', webPreferences: {
       preload: path.join(__dirname, 'pair-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true,
     } });
   pairWin.removeMenu(); pairWin.loadFile(path.join(__dirname, 'pair.html'));
   pairWin.on('closed', () => { pairWin = null; });
 }
-ipcMain.handle('neon-pair', async (event, address, code) => {
+// The pairing window asks Neon where it signs people in, and shows the answer for the person to keep or correct.
+ipcMain.handle('neon-find-signin', async (event, address) => {
+  if (!pairWin || event.sender !== pairWin.webContents) return { origin: null };
+  let url; try { url = new URL(String(address).trim()); } catch { return { origin: null }; }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return { origin: null };
+  return { origin: await findSignIn(url.origin, fetch) };
+});
+ipcMain.handle('neon-pair', async (event, address, code, signIn) => {
   if (!pairWin || event.sender !== pairWin.webContents) return { ok: false, error: 'Pairing window is closed.' };
   try {
     const url = new URL(String(address).trim());
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
       throw new Error('Enter the base address of Neon, such as https://neon.example.com.');
     if (!/^\d{4}[-\s]?\d{4}$/.test(String(code).trim())) throw new Error('Enter the eight-digit code from Settings > Devices.');
+    const typedSignIn = String(signIn ?? '').trim(), signInAt = typedSignIn ? signInOrigin(typedSignIn) : null;
+    if (typedSignIn && (!signInAt || signInAt === url.origin))
+      throw new Error('Enter the sign-in server as an HTTPS address other than Neon\'s, such as https://auth.example.com, or leave it empty.');
     const privateDir = path.join(HOME, '.neon-node');
     fs.mkdirSync(privateDir, { recursive: true });
     if (process.platform === 'win32') {
@@ -72,6 +112,7 @@ ipcMain.handle('neon-pair', async (event, address, code) => {
     if (!fs.existsSync(AGENT)) throw new Error('The Neon PC node is missing from this installer.');
     const { pair } = await import(pathToFileURL(AGENT).href);
     await pair(url.origin, String(code).trim());
+    if (signInAt) saveSignIn(signInAt);
     setTimeout(() => { app.relaunch(); app.quit(); }, 300);
     return { ok: true };
   } catch (error) { return { ok: false, error: String(error.message || error).slice(0, 240) }; }
@@ -179,8 +220,18 @@ function refreshTray() {
 
 // ---- windows onto Neon: only Neon's own origin (and any extraOrigins) load inside; every other link opens in the browser ----
 const WEB_PREFS = { partition: 'persist:neon', contextIsolation: true, nodeIntegration: false, sandbox: true };
+// A sign-in page Neon redirected to loads without passing here (Electron does not fence server redirects), but its next step is a page
+// navigation. When that goes to Neon's sign-in server (looked up at start, or the very page now on screen), ask instead of opening a browser.
 function fence(win) {
-  win.webContents.on('will-navigate', (e, url) => { if (!allowed(config.allowedOrigins, url)) { e.preventDefault(); shell.openExternal(url); } });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (allowed(config.allowedOrigins, url)) return;
+    e.preventDefault();
+    let to = null, here = null;
+    try { to = new URL(url).origin; } catch {}
+    try { here = new URL(win.webContents.getURL()).origin; } catch {}
+    if (to && url.startsWith('https:') && (to === signInGuess || to === here)) askSignIn(win, url, to);
+    else shell.openExternal(url);
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (!allowed(config.allowedOrigins, url)) shell.openExternal(url); return { action: 'deny' }; });
 }
 
@@ -240,6 +291,7 @@ app.whenReady().then(() => {
   refreshTray();
   log(`started; Neon ${config.url ?? '(not paired)'}; node ${config.node === false ? 'off' : AGENT}`);
   if (!config.paired && app.isPackaged) showPairing();
+  if (config.url) findSignIn(config.url, fetch).then((o) => { signInGuess = o; if (o) log('Neon signs people in at ' + o + (config.allowedOrigins.includes(o) ? ' (allowed)' : ' (asked on first use)')); }).catch(() => {});
   if (!bundleReady) setLink('missing', 'installer is missing the PC node');
   else if (config.node !== false) endStrayAgents(startNode);
   if (!globalShortcut.register(config.hotkey, () => { if (chatWin && chatWin.isVisible()) chatWin.hide(); else createChatWindow(); }))

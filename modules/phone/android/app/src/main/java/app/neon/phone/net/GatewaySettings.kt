@@ -12,6 +12,8 @@ class GatewaySettings(context: Context) {
     var deviceName: String? get() = p.getString("device_name", null); set(v) = p.edit().putString("device_name", v).apply()
     /** Where the app's Home web view loads the Neon shell from (null = the default in HomeActivity). */
     var shellUrl: String? get() = p.getString("shell_url", null); set(v) = p.edit().putString("shell_url", v).apply()
+    /** The sign-in server (Authelia) the person confirmed for that Neon, as an HTTPS origin; its pages may open inside the app. Null = not confirmed yet. */
+    var signInUrl: String? get() = p.getString("sign_in_url", null); set(v) = p.edit().putString("sign_in_url", v).apply()
     /** User wants the connection kept up (service started on app open). */
     var enabled: Boolean get() = p.getBoolean("enabled", false); set(v) = p.edit().putBoolean("enabled", v).apply()
 

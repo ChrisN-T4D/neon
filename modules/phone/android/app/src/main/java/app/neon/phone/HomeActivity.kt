@@ -16,7 +16,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import app.neon.phone.core.NetPolicy
+import app.neon.phone.core.SignIn
 import app.neon.phone.core.VoiceBridge
+import app.neon.phone.net.SignInProbe
 import app.neon.phone.voice.VoiceSession
 import app.neon.phone.net.GatewaySettings
 import app.neon.phone.sheet.AssistActivity
@@ -39,6 +41,8 @@ class HomeActivity : Activity() {
     private val FILE_REQ = 4711
     private var errorShowing = false // the error page's own load must not hide its Retry/Settings buttons
     private var baseHost = ""
+    private var signInHost: String? = null // the confirmed sign-in server (Authelia) for this Neon; its pages open inside the app
+    private var askingSignIn = false
     private val MIC_REQ = 4712
     private var micAsked = false // the permission prompt is up: a second NeonVoice.start() meanwhile must not stack another
     private val voiceListener = VoiceSession.Listener { state, level -> pushVoice(state, level) }
@@ -84,8 +88,9 @@ class HomeActivity : Activity() {
         super.onCreate(savedInstanceState)
         val gs = GatewaySettings(this)
         val override = gs.shellUrl
-        if (override != null && override.isNotBlank()) base = override
+        if (override != null) base = override.trim() // blank = the person chose "Change Neon server": ask again, even over a build's default
         if (base.isBlank()) { showAddressSetup(gs); return }
+        signInHost = SignIn.host(gs.signInUrl)
 
         root = FrameLayout(this)
         root.setBackgroundColor(0xFF0E1118.toInt())
@@ -174,11 +179,10 @@ class HomeActivity : Activity() {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val uri = request.url
-                if (uri.scheme == "https") {
-                    if (uri.host == baseHost || (TRUSTED_SUFFIX.isNotEmpty() && uri.host?.endsWith(TRUSTED_SUFFIX) == true)) {
-                        return false
-                    }
-                }
+                if (uri.scheme == "https" && SignIn.inApp(uri.host, baseHost, signInHost, TRUSTED_SUFFIX)) return false
+                if (uri.scheme == "http" && base.startsWith("http://") && uri.host == baseHost) return false // a LAN Neon without HTTPS
+                // Neon sending the whole page somewhere else is its sign-in (Authelia). Which server that is differs per install, so ask once.
+                if (uri.scheme == "https" && request.isForMainFrame && request.isRedirect) { askSignIn(uri); return true }
                 if (uri.scheme == "http" || uri.scheme == "https") {
                     startActivity(Intent(Intent.ACTION_VIEW, uri))
                     return true
@@ -234,38 +238,89 @@ class HomeActivity : Activity() {
         if (savedInstanceState?.let { webView.restoreState(it) } == null) webView.loadUrl(base)
     }
 
-    /** Text chat needs Neon's web address, but does not need a paired phone gateway. */
+    /** Neon is sending the page to a server the person has not confirmed: ask whether it is their own sign-in page before it opens in the app. */
+    private fun askSignIn(uri: Uri) {
+        val origin = SignIn.normalize(uri.toString()) ?: return
+        if (askingSignIn || isFinishing) return
+        askingSignIn = true
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Sign in at ${uri.host}?")
+            .setMessage("Neon is sending you to $origin to sign in.\n\nUse it only if it is the sign-in page (Authelia) of your own Neon at $baseHost. You can change it later in Settings > Change Neon server.")
+            .setPositiveButton("Use it") { _, _ ->
+                GatewaySettings(this).signInUrl = origin
+                signInHost = SignIn.host(origin)
+                errorShowing = false; hideOffline()
+                webView.loadUrl(base) // starts the sign-in again, now allowed to stay in the app
+            }
+            .setNeutralButton("Open in browser") { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+            .setNegativeButton("Cancel") { _, _ ->
+                errorShowing = true
+                showOffline("Neon needs you to sign in at $origin. Tap Retry to be asked again, or Settings to change the Neon server.")
+            }
+            .setOnDismissListener { askingSignIn = false }
+            .show()
+    }
+
+    /** Text chat needs Neon's web address and its sign-in server, but does not need a paired phone gateway. */
     private fun showAddressSetup(settings: GatewaySettings) {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 48, 32, 32)
             setBackgroundColor(0xFF0E1118.toInt())
         }
-        panel.addView(TextView(this).apply {
-            text = "Open Neon"
-            textSize = 24f
-            setTextColor(0xFFEEF1F9.toInt())
-        })
-        panel.addView(TextView(this).apply {
-            text = "Enter your Neon address to use text chat. You can pair the phone gateway later for voice and phone actions."
-            setTextColor(0xFF9AA3BD.toInt())
-        })
+        fun label(t: String, size: Float = 14f, color: Int = 0xFF9AA3BD.toInt()) = TextView(this).apply { text = t; textSize = size; setTextColor(color) }
+        panel.addView(label("Open Neon", 24f, 0xFFEEF1F9.toInt()))
+        panel.addView(label("Enter your Neon address to use text chat. You can pair the phone gateway later for voice and phone actions."))
+        panel.addView(label("Neon address", 14f, 0xFFEEF1F9.toInt()).apply { setPadding(0, 24, 0, 0) })
         val address = EditText(this).apply {
             hint = "https://neon.example.com"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine(true)
         }
         panel.addView(address)
-        panel.addView(Button(this).apply {
+        panel.addView(label("Sign-in server (Authelia)", 14f, 0xFFEEF1F9.toInt()).apply { setPadding(0, 16, 0, 0) })
+        val signIn = EditText(this).apply {
+            hint = "https://auth.example.com"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+        }
+        panel.addView(signIn)
+        val note = label("Leave it empty and the app asks your Neon where it signs you in, then shows you before using it.")
+        panel.addView(note)
+        var checkedFor: String? = null // the Neon address whose sign-in server was looked up
+        var found: String? = null      // what that lookup filled in
+        lateinit var open: Button
+        open = Button(this).apply {
             text = "Open text chat"
             setOnClickListener {
                 val url = NetPolicy.normalizeBase(address.text.toString())
                 if (url == null) { address.error = "Enter an HTTPS address, or a private LAN address"; return@setOnClickListener }
+                val typed = signIn.text.toString().trim()
+                // Look it up when the box is empty, or still holds what a lookup for a different Neon address filled in.
+                if (checkedFor != url && (typed.isEmpty() || typed == found)) {
+                    open.isEnabled = false
+                    note.text = "Asking Neon where it signs you in…"
+                    Thread {
+                        val f = SignInProbe.find(url)
+                        runOnUiThread {
+                            if (isFinishing) return@runOnUiThread
+                            checkedFor = url; found = f; open.isEnabled = true
+                            signIn.setText(f ?: "")
+                            note.text = if (f != null) "Neon signs you in at $f. If that is your own sign-in page, tap Open text chat. If not, correct it first."
+                                else "Neon did not name another sign-in server. Leave it empty if you sign in on Neon's own address, or enter it. Tap Open text chat."
+                        }
+                    }.start()
+                    return@setOnClickListener
+                }
+                val si = if (typed.isEmpty()) null else SignIn.normalize(typed)
+                if (typed.isNotEmpty() && si == null) { signIn.error = "Enter the HTTPS address of your sign-in page, such as https://auth.example.com"; return@setOnClickListener }
                 settings.shellUrl = url
+                settings.signInUrl = si
                 base = url
                 recreate()
             }
-        })
+        }
+        panel.addView(open)
         panel.addView(Button(this).apply {
             text = "Pair phone gateway"
             setOnClickListener { startActivity(Intent(this@HomeActivity, MainActivity::class.java)) }

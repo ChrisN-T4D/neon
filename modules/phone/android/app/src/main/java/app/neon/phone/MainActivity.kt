@@ -107,7 +107,17 @@ private fun Screen() {
             Text("Phone Assistant", style = MaterialTheme.typography.headlineSmall)
         }
 
-        Text("Gateway", style = MaterialTheme.typography.titleMedium)
+        Text("Neon server", style = MaterialTheme.typography.titleMedium)
+        @Suppress("UNUSED_EXPRESSION") tick
+        val shell = settings.shellUrl ?: HomeActivity.DEFAULT_URL
+        Text("Neon: ${shell.ifBlank { "not set yet" }}", fontSize = 12.sp)
+        Text("Sign-in server: ${settings.signInUrl ?: "not confirmed yet (the app asks at your first sign-in)"}", fontSize = 12.sp)
+        OutlinedButton(onClick = {
+            settings.shellUrl = ""; settings.signInUrl = null // blank = ask again on the Neon screen
+            ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        }) { Text("Change Neon server") }
+
+        Text("Gateway", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
         if (!paired) {
             OutlinedTextField(url, { url = it }, label = { Text("Gateway URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(
@@ -126,7 +136,7 @@ private fun Screen() {
                         val p = PairClient.pair(base, code, name.trim().ifEmpty { Build.MODEL })
                         settings.baseUrl = base; settings.deviceId = p.deviceId; settings.deviceName = name.trim()
                         // Neon's address and the backup routes come from the gateway, so the app carries no install's addresses
-                        p.neonUrl?.let { settings.shellUrl = it }
+                        p.neonUrl?.let { if (it != settings.shellUrl) { settings.shellUrl = it; settings.signInUrl = null } } // another Neon: its sign-in server is asked again
                         if (p.fallbackUrls.isNotEmpty()) settings.fallbackUrls = p.fallbackUrls
                         paired = true; code = ""; msg = "Paired"
                         connect()

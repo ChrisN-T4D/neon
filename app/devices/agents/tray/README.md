@@ -20,7 +20,9 @@ beside each other; `-NodeOnly` installs the hidden node without the tray.
 Neon's address comes from the pairing (`%USERPROFILE%\.neon-node\config.json`); the app never copies the device token. An optional
 `tray.json` beside it can set `hotkey`, `noteHotkey`, `"node": false` (windows only, no link), `nodeDir`, `url`, and `extraOrigins`
 (another origin allowed inside the windows, such as a sign-in page). The windows load only those exact origins; any other link opens
-in the browser.
+in the browser. The sign-in server (Authelia) is never built in: pairing asks Neon where it signs people in (its `/auth/login` redirect,
+read, not followed), shows it in the pairing window to keep or correct, and adds it to `extraOrigins`. An already paired PC looks it up at
+start and asks (Use it / Open in browser) the first time a sign-in page tries to continue in the window.
 
 ## Files
 - `main.js`: the tray, the windows, and running the node.

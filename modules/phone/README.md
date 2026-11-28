@@ -23,7 +23,7 @@ Traefik sends only `/pair` and `/device` on the phone address to the gateway; Ne
 - Spoken answers: an ElevenLabs key file at `/data/config/elevenlabs.key` in the gateway's volume. Without it the app uses the phone's own voice.
 
 ## The app
-In Neon the Phone add-on's card (Settings > Add-ons > Set up) offers the app for download, with a link you can copy and send to yourself, the side-loading steps, a place to enter a gateway you already run, and a Test connection button. Neon serves the file `neon-phone.apk` from the `downloads/` folder of the install (mounted at `/run/neon-apk`); put the APK you build there.
+In Neon the Phone add-on's card (Settings > Add-ons > Set up) offers the app for download, with a link you can copy and send to yourself, the side-loading steps, a place to enter a gateway you already run, and a Test connection button. Neon serves the file `neon-phone.apk` from the `downloads/` folder of the install (mounted at `/run/neon-apk`); put the APK you build there. The app carries no install's addresses (build without `NEON_APP_ENV`; `build.sh`/`release.sh` say which they did): on first start it asks for Neon's address, looks up Neon's sign-in server (its `/auth/login` redirect) and shows it to keep or correct, and a sign-in page from any other server is asked about before it opens in the app. Settings > Change Neon server asks again.
 
 The Android app's source is in `android/` (Kotlin, package `app.neon.phone`). Build it with `android/build.sh` (Docker, no Android Studio
 needed; the APK lands in `android/app/build/outputs/apk/debug/`), install it on the phone, and pair it from Settings > Devices. Pairing gives

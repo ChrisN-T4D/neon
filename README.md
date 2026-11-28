@@ -32,7 +32,7 @@ These are companion installs for a running Neon server. Pair each device in **Se
 The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. Download the Windows installer, [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.11/neon-pc-setup.exe), from the GitHub Release. The PC does not need Git or Node.js.
 
 1. Download and run [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.11/neon-pc-setup.exe) on the PC, or download it from **Settings > Devices** in your running Neon. It installs the tray app and bundled node for this Windows user.
-2. In the same Neon screen, choose **Pair a device**, choose Windows and make a code. When the PC app opens, enter Neon's address and the eight-digit code within 10 minutes.
+2. In the same Neon screen, choose **Pair a device**, choose Windows and make a code. When the PC app opens, enter Neon's address and the eight-digit code within 10 minutes. The app then asks that Neon where it signs you in and fills in the **Sign-in server (Authelia)** box; check it is yours (correct it if not) and connect. Only Neon and that sign-in server open inside the app's windows. A PC paired with an older installer asks the first time Neon sends it to sign in.
 3. Check that the PC shows as online in **Settings > Devices**. To update later, download and run the newer installer; the saved pairing is reused.
 
 The installer is offered only after the Neon owner builds it and places `neon-pc-setup.exe` in this install's `downloads/` folder. If the download is absent, the [PC node guide](app/devices/agents/node/README.md) has the source-based installer. The [tray app guide](app/devices/agents/tray/README.md) explains how to build the `.exe`. A Linux PC uses `app/devices/agents/node/install-linux.sh` as described in the node guide.
@@ -41,13 +41,13 @@ The Windows installer is currently unsigned, so Windows may show an unknown-publ
 
 ### Android phone: app and gateway
 
-The latest Android app is **Neon phone 0.9.10** (`app.neon.phone`): download [`neon-phone-0.9.10.apk`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.10/neon-phone-0.9.10.apk) from the [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.10) (SHA-256 `47674ab1dd02339e719b6f8623be062539f23d1c966cc1a1286c03a09582e5fa`). If the phone has the older Neon 0.9.0, uninstall it first: that APK was signed with a different key, so Android cannot update it in place.
+The latest Android app is **Neon phone 0.9.12** (`app.neon.phone`): download [`neon-phone-0.9.12.apk`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.12/neon-phone-0.9.12.apk) from the [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.12) (SHA-256 `a53477f62103edbe1dd3b30483cac192389e5339f4217e94d6e2dd436e82c105`). It carries no install's addresses: on first start it asks for your Neon address, asks that Neon where it signs you in (your Authelia), and shows that for you to keep or correct; only those two open inside the app. **Settings > Change Neon server** asks again. It updates 0.9.10 in place. If the phone has the older Neon 0.9.0, uninstall it first: that APK was signed with a different key, so Android cannot update it in place.
 
 Switch on the **Phone** module in setup or `./neon addons`, give its gateway a host name the phone can reach, and run `./neon up`. In **Settings > Add-ons > Phone**, download the Android app and install the APK on the phone. If the card says the APK is missing, put the release APK in this install's `downloads/` folder:
 
 ```sh
 mkdir -p downloads
-gh release download v0.9.10 -R ChrisN-T4D/neon -p neon-phone-0.9.10.apk -O downloads/neon-phone.apk
+gh release download v0.9.12 -R ChrisN-T4D/neon -p neon-phone-0.9.12.apk -O downloads/neon-phone.apk
 ```
 
 (Or download it in a browser signed in to GitHub and save it there as `neon-phone.apk`.) The card picks the file up at once; press **Check again**. To build the app yourself instead, run `./modules/phone/android/build.sh` and copy the APK it makes to `downloads/neon-phone.apk`.
