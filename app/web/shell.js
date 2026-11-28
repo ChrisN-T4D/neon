@@ -204,11 +204,19 @@
     const badge = mk('span', { class: 'phone-radial-badge', 'aria-hidden': 'true', text: '🎙' });
     const hint = mk('span', { class: 'phone-radial-hint', text: 'Hold to talk' });
     key.append(ring, face, badge, hint);
+    const chevron = (d) => `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const prevBtn = mk('button', { class: 'phone-radial-step prev', type: 'button', 'aria-label': 'Show earlier workbenches' });
+    const nextBtn = mk('button', { class: 'phone-radial-step next', type: 'button', 'aria-label': 'Show more workbenches' });
+    prevBtn.innerHTML = chevron('M10 3 5 8l5 5'); nextBtn.innerHTML = chevron('M6 3l5 5-5 5');
 
     let open = false, held = false, pointerId = null, cancelled = false, holdTimer = null;
     let voiceActive = false, errorTimer = null;
     const states = ['idle', 'listening', 'thinking', 'speaking', 'error'];
-    const setOpen = (value) => { open = value; radial.classList.toggle('fan-open', value); document.documentElement.classList.toggle('phone-fan-open', value); };
+    const setOpen = (value) => {
+      if (!value) endGesture();
+      layout({ stagger: true, instant: true });
+      open = value; radial.classList.toggle('fan-open', value); document.documentElement.classList.toggle('phone-fan-open', value);
+    };
     const currentName = () => route().name;
     const updateFan = () => fan.querySelectorAll('.phone-radial-item').forEach((item) => {
       const on = item.dataset.view === currentName(); item.classList.toggle('on', on);
@@ -228,19 +236,145 @@
     };
     window.neonVoiceState = setVoiceState;
 
-    workbenches.forEach(([view, icon, label], index) => {
-      const item = mk('a', { class: 'phone-radial-item', href: `#/${view}`, 'data-view': view, 'aria-label': label });
+    // The workbench wheel. Six slots fit on the arc above the dome. With more workbenches the arc
+    // turns like a wheel: swipe around it, or use the arrows beside the dome, and the ones past the
+    // ends come round. Holding an item lifts it so it can be dragged to another slot. The order,
+    // including where the wheel was left, is remembered on this phone.
+    const STEP = 30, SLOTS = 6, RADIUS = 128, ORDER_KEY = 'neon-radial-order';
+    const items = new Map();
+    workbenches.forEach(([view, icon, label]) => {
+      const item = mk('a', { class: 'phone-radial-item', href: `#/${view}`, 'data-view': view, 'aria-label': label, draggable: 'false' });
       item.append(mk('span', { class: 'phone-radial-icon', 'aria-hidden': 'true', text: icon }), mk('span', { text: label }));
-      const angle = (165 - index * 30) * Math.PI / 180;
-      item.style.setProperty('--x', `${(Math.cos(angle) * 128).toFixed(1)}px`);
-      item.style.setProperty('--y', `${(-Math.sin(angle) * 128).toFixed(1)}px`);
-      item.style.transitionDelay = `${index * 25}ms`;
       item.addEventListener('click', () => setOpen(false));
+      items.set(view, item);
       fan.append(item);
     });
-    radial.append(scrim, fan, key);
+    let order = [...items.keys()];
+    try {
+      const saved = JSON.parse(localStorage.getItem(ORDER_KEY) || '[]');
+      if (Array.isArray(saved)) order = [...saved.filter((v) => items.has(v)), ...order.filter((v) => !saved.includes(v))];
+    } catch {}
+    const saveOrder = () => { try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch {} };
+    const turned = (list, k) => { const n = list.length, m = ((k % n) + n) % n; return [...list.slice(m), ...list.slice(0, m)]; };
+    const isWheel = order.length > SLOTS;
+    const start = isWheel ? 165 : 90 + (order.length - 1) * STEP / 2; // fewer items sit centred over the dome
+    let rot = 0, lifted = null, gesture = null, swallowClick = false, swallowTimer = null;
+    // Slot position of the item at order index i: 0 is the left end, SLOTS - 1 the right end. On the
+    // wheel the positions wrap so the hidden items wait just past the two ends, below the arc.
+    const slotOf = (i) => {
+      const s = i - rot;
+      if (!isWheel) return s;
+      const n = order.length, lo = (SLOTS - 1) / 2 - n / 2;
+      return ((s - lo) % n + n) % n + lo;
+    };
+    const pastEnd = (s) => isWheel ? Math.max(0, -s, s - (SLOTS - 1)) : 0;
+    const put = (item, s) => {
+      const a = (start - s * STEP) * Math.PI / 180, fade = Math.min(1, pastEnd(s) / 0.75);
+      item.style.setProperty('--x', `${(Math.cos(a) * RADIUS).toFixed(1)}px`);
+      item.style.setProperty('--y', `${(-Math.sin(a) * RADIUS).toFixed(1)}px`);
+      item.style.setProperty('--o', (1 - fade).toFixed(2));
+      item.style.setProperty('--s', (1 - fade * 0.35).toFixed(2));
+      const off = fade >= 1;
+      item.classList.toggle('off', off);
+      if (off) { item.setAttribute('tabindex', '-1'); item.setAttribute('aria-hidden', 'true'); }
+      else { item.removeAttribute('tabindex'); item.removeAttribute('aria-hidden'); }
+      item._slot = s;
+    };
+    function layout({ stagger = false, instant = false } = {}) {
+      order.forEach((view, i) => {
+        const item = items.get(view), s = slotOf(i), prev = item._slot;
+        item.style.transitionDelay = stagger ? `${Math.max(0, Math.round(s)) * 25}ms` : '0ms';
+        if (item === lifted) return;
+        if (instant || !open || prev === undefined || Math.abs(s - prev) <= 1.5) return put(item, s);
+        // It went round the back of the wheel: slide in from the end it now sits at, or out past the end it was at.
+        if (pastEnd(s) < 1) {
+          item.style.transition = 'none';
+          put(item, s < (SLOTS - 1) / 2 ? s - 1 : s + 1);
+          void item.offsetWidth;
+          item.style.transition = '';
+          put(item, s);
+        } else if (pastEnd(prev) < 1) put(item, prev < (SLOTS - 1) / 2 ? -1 : SLOTS);
+        else put(item, s);
+      });
+    }
+    const turn = (k) => { order = turned(order, k); layout(); saveOrder(); };
+    prevBtn.addEventListener('click', () => turn(-1));
+    nextBtn.addEventListener('click', () => turn(1));
+
+    // Turning and reordering. Angles are measured around the arc's centre, so a drag that follows the
+    // arc moves the items under the finger; a straight sideways swipe works too.
+    const centre = () => { const b = key.getBoundingClientRect(); return [b.left + b.width / 2, b.bottom - 14]; };
+    const angleAt = (x, y) => { const [cx, cy] = centre(); const a = Math.atan2(cy - y, x - cx) * 180 / Math.PI; return a < -90 ? a + 360 : a; };
+    const lift = (item) => {
+      if (!gesture || gesture.mode !== 'press') return;
+      gesture.mode = 'lift'; lifted = item;
+      item.classList.add('lifted'); radial.classList.add('reordering');
+      if (typeof navigator.vibrate === 'function') navigator.vibrate(15);
+    };
+    function endGesture(event) {
+      const g = gesture;
+      if (!g || (event && event.pointerId !== g.id)) return;
+      gesture = null; clearTimeout(g.hold);
+      if (g.mode === 'turn') {
+        radial.classList.remove('turning');
+        const k = Math.round(rot); rot = 0; order = turned(order, k);
+        layout(); saveOrder();
+      } else if (g.mode === 'lift') {
+        const item = lifted; lifted = null;
+        item.classList.remove('lifted'); radial.classList.remove('reordering');
+        item._slot = undefined; // it is under the finger, not in a slot: settle it straight from there
+        layout(); saveOrder();
+      }
+      if (g.mode !== 'press') { // a drag never also counts as a tap on what it started or ended on
+        swallowClick = true; clearTimeout(swallowTimer);
+        swallowTimer = setTimeout(() => { swallowClick = false; }, 400);
+      }
+    }
+    radial.addEventListener('click', (event) => {
+      if (!swallowClick) return;
+      swallowClick = false; event.preventDefault(); event.stopPropagation();
+    }, true);
+    radial.addEventListener('pointerdown', (event) => {
+      const surface = event.target.closest?.('.phone-radial-item, .phone-radial-scrim');
+      if (!open || !surface) return;
+      endGesture(); swallowClick = false;
+      const item = surface.classList.contains('phone-radial-item') ? surface : null;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, a: angleAt(event.clientX, event.clientY), mode: 'press', hold: null };
+      try { surface.setPointerCapture(event.pointerId); } catch {}
+      if (item) gesture.hold = setTimeout(() => lift(item), 450);
+    });
+    radial.addEventListener('pointermove', (event) => {
+      const g = gesture;
+      if (!g || event.pointerId !== g.id) return;
+      const x = event.clientX, y = event.clientY;
+      if (g.mode === 'press') {
+        if (Math.hypot(x - g.x, y - g.y) < 10) return;
+        clearTimeout(g.hold);
+        g.mode = isWheel ? 'turn' : 'slid';
+        if (isWheel) radial.classList.add('turning');
+      }
+      if (g.mode === 'turn') {
+        const a = angleAt(x, y), d = ((a - g.a + 540) % 360) - 180;
+        g.a = a; rot += d / STEP;
+        layout({ instant: true });
+      } else if (g.mode === 'lift') {
+        const [cx, cy] = centre();
+        lifted.style.setProperty('--x', `${(x - cx).toFixed(1)}px`);
+        lifted.style.setProperty('--y', `${(y - cy).toFixed(1)}px`);
+        const want = Math.max(0, Math.min(Math.min(order.length, SLOTS) - 1, Math.round((start - angleAt(x, y)) / STEP)));
+        const at = order.indexOf(lifted.dataset.view);
+        if (want !== at) { order.splice(at, 1); order.splice(want, 0, lifted.dataset.view); layout(); }
+      }
+    });
+    radial.addEventListener('pointerup', endGesture);
+    radial.addEventListener('pointercancel', endGesture);
+    fan.addEventListener('contextmenu', (event) => event.preventDefault());
+
+    radial.classList.toggle('wheel', isWheel);
+    radial.append(scrim, fan, prevBtn, nextBtn, key);
     document.body.append(radial);
     document.documentElement.classList.add('radial-phone-ready');
+    layout({ instant: true });
     updateFan();
     addEventListener('hashchange', updateFan);
 

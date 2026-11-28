@@ -328,12 +328,23 @@ body.bare .tabs { display: none; }
   .radial-phone-ready .tabs{display:none}
   .phone-radial{display:block;position:fixed;left:0;right:0;bottom:var(--sab);height:0;z-index:40;pointer-events:none}
   .phone-radial-scrim{position:fixed;inset:0;width:100%;height:100%;border:0;background:#05080dcc;opacity:0;pointer-events:none;transition:opacity .2s}
-  .phone-radial.fan-open .phone-radial-scrim{opacity:1;pointer-events:auto}
+  .phone-radial.fan-open .phone-radial-scrim{opacity:1;pointer-events:auto;touch-action:none}
   .phone-radial-fan{position:absolute;left:0;right:0;bottom:0;height:0;z-index:2;pointer-events:none}
-  .phone-radial-item{position:absolute;left:calc(50% - 29px);bottom:-15px;width:58px;height:58px;border-radius:50%;border:1px solid #4a5d86;background:#1d2840;color:#cfe0ff;display:grid;place-items:center;align-content:center;font:inherit;font-size:8px;line-height:1.1;text-align:center;text-decoration:none;opacity:0;transform:translate(0,0) scale(.2);transition:transform .28s cubic-bezier(.2,.9,.25,1.2),opacity .18s;pointer-events:none}
+  .phone-radial-item{position:absolute;left:calc(50% - 29px);bottom:-15px;width:58px;height:58px;border-radius:50%;border:1px solid #4a5d86;background:#1d2840;color:#cfe0ff;display:grid;place-items:center;align-content:center;font:inherit;font-size:8px;line-height:1.1;text-align:center;text-decoration:none;opacity:0;transform:translate(0,0) scale(.2);transition:transform .28s cubic-bezier(.2,.9,.25,1.2),opacity .18s;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
   .phone-radial-item .phone-radial-icon{font-size:19px;line-height:1}
-  .phone-radial.fan-open .phone-radial-item{opacity:1;transform:translate(var(--x),var(--y)) scale(1);pointer-events:auto}
+  .phone-radial.fan-open .phone-radial-item{opacity:var(--o,1);transform:translate(var(--x),var(--y)) scale(var(--s,1));pointer-events:auto}
+  .phone-radial.fan-open .phone-radial-item.off{pointer-events:none}
   .phone-radial-item.on{border-color:#89f3ff;background:#25405a;color:#fff;box-shadow:0 0 12px #5fe8ff66}
+  /* The wheel: items follow the finger while it turns, then settle into slots. */
+  .phone-radial.turning .phone-radial-item{transition:none}
+  .phone-radial-item.lifted{z-index:4;transition:box-shadow .15s;border-color:#89f3ff;box-shadow:0 0 0 2px #89f3ff88,0 8px 22px #000a}
+  .phone-radial.fan-open .phone-radial-item.lifted{transform:translate(var(--x),var(--y)) scale(1.14)}
+  .phone-radial.reordering .phone-radial-item:not(.lifted){border-style:dashed}
+  .phone-radial-step{display:none}
+  .phone-radial.wheel .phone-radial-step{position:absolute;bottom:4px;width:32px;height:32px;border-radius:50%;border:1px solid #4a5d86;background:#1d2840;color:#cfe0ff;display:grid;place-items:center;padding:0;z-index:3;opacity:0;pointer-events:none;transition:opacity .18s}
+  .phone-radial-step.prev{left:calc(50% - 96px)}
+  .phone-radial-step.next{left:calc(50% + 64px)}
+  .phone-radial.wheel.fan-open .phone-radial-step{opacity:1;pointer-events:auto}
   /* The shell is a non-interactive positioning layer; restore hit testing on the dome itself. */
   .phone-radial-key{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:116px;height:62px;border:0;border-radius:0;padding:0;background:transparent;color:var(--fg);z-index:3;cursor:pointer;pointer-events:auto;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
   .phone-radial-key::after{content:"";position:absolute;left:0;right:0;bottom:0;height:62px;border-radius:116px 116px 0 0/62px 62px 0 0;background:linear-gradient(165deg,#8fa9ff,#5369da 70%);box-shadow:0 -5px 18px #4a67d880,inset 0 1px 0 #ffffff55;z-index:0}
