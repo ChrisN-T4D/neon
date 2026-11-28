@@ -41,13 +41,16 @@ The Windows installer is currently unsigned, so Windows may show an unknown-publ
 
 ### Android phone: app and gateway
 
-Switch on the **Phone** module in setup or `./neon addons`, give its gateway a host name the phone can reach, and run `./neon up`. In **Settings > Add-ons > Phone**, download the Android app and install the APK on the phone. If the card says the APK is missing, build it on the Neon server and add it to this install:
+The latest Android app is **Neon phone 0.9.10** (`app.neon.phone`): download [`neon-phone-0.9.10.apk`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.10/neon-phone-0.9.10.apk) from the [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.10) (SHA-256 `47674ab1dd02339e719b6f8623be062539f23d1c966cc1a1286c03a09582e5fa`). If the phone has the older Neon 0.9.0, uninstall it first: that APK was signed with a different key, so Android cannot update it in place.
+
+Switch on the **Phone** module in setup or `./neon addons`, give its gateway a host name the phone can reach, and run `./neon up`. In **Settings > Add-ons > Phone**, download the Android app and install the APK on the phone. If the card says the APK is missing, put the release APK in this install's `downloads/` folder:
 
 ```sh
-./modules/phone/android/build.sh
 mkdir -p downloads
-cp modules/phone/android/app/build/outputs/apk/debug/app-debug.apk downloads/neon-phone.apk
+gh release download v0.9.10 -R ChrisN-T4D/neon -p neon-phone-0.9.10.apk -O downloads/neon-phone.apk
 ```
+
+(Or download it in a browser signed in to GitHub and save it there as `neon-phone.apk`.) The card picks the file up at once; press **Check again**. To build the app yourself instead, run `./modules/phone/android/build.sh` and copy the APK it makes to `downloads/neon-phone.apk`.
 
 Then open **Settings > Devices > Pair your phone > Make a phone code**. In the app, enter the gateway address and code shown there within five minutes. The app can open text chat with Neon's web address before phone gateway pairing; pairing enables voice, phone actions and approval notifications. See the [phone guide](modules/phone/README.md).
 
