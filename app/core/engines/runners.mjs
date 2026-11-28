@@ -75,8 +75,10 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
     const ocHome = `${dataDir}/opencode-home`; for (const d of ['', '/data', '/config', '/cache']) mkdirSync(`${ocHome}${d}`, { recursive: true });
     const ocCfg = { $schema: 'https://opencode.ai/config.json', ...(ocDefault ? { model: ocDefault } : {}), provider: ocProviders, autoupdate: false, share: 'disabled',
       mcp: { shell: { type: 'remote', url: shellMcp.url, headers: shellHeaders('opencode'), enabled: true } },
-      permission: { bash: 'deny', edit: 'deny', webfetch: 'deny' },
-      tools: Object.fromEntries(['bash', 'edit', 'write', 'read', 'grep', 'glob', 'list', 'patch', 'webfetch', 'websearch', 'task', 'todowrite', 'todoread', 'skill'].map((t) => [t, false])) };
+      // `question` is OpenCode's own question form: it waits for an answer in OpenCode's UI, which Neon does not show, so a turn that used it
+      // hung with the question unseen (2026-11-27). Off, the model asks with the gateway's ask_user card like every other engine.
+      permission: { bash: 'deny', edit: 'deny', webfetch: 'deny', question: 'deny' },
+      tools: Object.fromEntries(['bash', 'edit', 'write', 'read', 'grep', 'glob', 'list', 'patch', 'webfetch', 'websearch', 'task', 'todowrite', 'todoread', 'skill', 'question'].map((t) => [t, false])) };
     writeFileSync(ocConfig, JSON.stringify(ocCfg), { mode: 0o600 });
     const ocLaunch = (_bin, args) => ({
       bin: 'sh', args: [SANDBOX, '--cwd', workdir, '--ro', NODE_MODULES, '--rw', ocHome, '--rw', workdir, ...(existsSync(ocAuth) ? ['--map', ocAuth, `${ocHome}/data/opencode/auth.json`] : []), '--', bins.opencode, ...args],

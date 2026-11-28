@@ -54,6 +54,7 @@ test('every assistant has exactly one MCP server, the gateway, with its own tool
   assert.deepEqual([...codex.matchAll(/^\[mcp_servers\.(\w+)\]/gm)].map((m) => m[1]), ['shell']); assert.match(codex, /Bearer T-CODEX/); assert.ok(!/T-CLAUDE|T-OPENCODE/.test(codex));
   for (const t of toolNames) assert.match(codex, new RegExp(`\\[mcp_servers\\.shell\\.tools\\.${t}\\]`));
   assert.deepEqual(Object.keys(oc.mcp), ['shell']); assert.equal(oc.mcp.shell.headers.Authorization, 'Bearer T-OPENCODE'); assert.equal(oc.tools.bash, false);
+  assert.equal(oc.tools.question, false); assert.equal(oc.permission.question, 'deny'); // OpenCode's own question form hangs unseen in Neon: ask_user instead
   assert.ok(![JSON.stringify(claude), codex, JSON.stringify(oc)].some((x) => /UP-REGISTRY|UP-BOARD/.test(x)), 'no upstream credential in any CLI config');
   assert.deepEqual(r.claudeTools, ['mcp__shell']);
   assert.throws(() => buildChatRunners({ home, dataDir, cwd: join(dataDir, 'cwd'), cfgDir }), /gateway/, 'there is no way to build the assistants without the gateway');
