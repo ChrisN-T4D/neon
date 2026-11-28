@@ -108,24 +108,83 @@
     }
 
     // The phone pairs with its own gateway (modules/phone), which keeps the phone's key; Neon only asks the gateway for a one-time code.
-    let phoneBox = null;
-    async function pairPhone(name) {
+    // Inside the Neon phone app (0.9.14 and newer) this page pairs the phone in one tap: the code and every gateway address go straight to
+    // the app (window.NeonApp.pairGateway), which tries them in turn and answers through window.neonPairResult. Elsewhere it shows the code
+    // with steps that match the app's own screens.
+    const inApp = () => typeof window.NeonApp?.pairGateway === 'function';
+    const appInfo = () => { try { return JSON.parse(window.NeonApp?.appInfo?.() || '{}'); } catch { return {}; } };
+    const cleanName = (v) => String(v ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 31).replace(/-+$/, '') || 'phone';
+    const tailnet = (u) => { try { const h = new URL(u).hostname, p = h.split('.').map(Number); return h.endsWith('.ts.net') || (p.length === 4 && p[0] === 100 && p[1] >= 64 && p[1] <= 127); } catch { return false; } };
+    const copyBtn = (text) => el('button', { class: 'btn', type: 'button', text: 'Copy', onclick: async (e) => { try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select it and copy'; } } });
+    let phoneBox = null, phoneTick = null, phoneFormEl = null;
+    const closeBox = () => { phoneBox = null; clearInterval(phoneTick); render(); };
+
+    async function pairThisPhone(name) {
+      say('Making a code and pairing this phone…');
+      try {
+        const { phone: p } = await api('/settings/devices/phone-pair', send('POST', { name }));
+        const urls = [p.url, ...(p.fallback_urls ?? [])].filter(Boolean);
+        if (!urls.length) throw new Error('the phone gateway has no address set (PHONE_GATEWAY_PUBLIC_URL)');
+        phoneBox = el('div', { class: 'roles' }, el('h3', { text: `Pairing this phone as "${p.name}"…` }), el('p', { class: 'sub', text: `Trying ${urls.join(', then ')}.` }));
+        render();
+        window.neonPairResult = (r) => {
+          window.neonPairResult = null;
+          phoneBox = el('div', { class: 'roles' },
+            r?.ok ? [el('h3', { text: 'This phone is paired' }), el('p', { class: 'sub', text: r.message }),
+              el('p', { class: 'sub', text: 'Last step: in Phone app & pairing, allow notifications (approval cards), battery, display over other apps and the microphone.' }),
+              el('div', { class: 'roles-actions' }, el('button', { class: 'btn pri', type: 'button', text: 'Open Phone app & pairing', onclick: () => window.NeonApp.openSettings() }),
+                el('button', { class: 'btn', type: 'button', text: 'Done', onclick: closeBox }))]
+            : [el('div', { class: 'warnbar', role: 'alert', text: r?.message || 'Pairing failed.' }),
+              el('div', { class: 'roles-actions' }, el('button', { class: 'btn pri', type: 'button', text: 'Try again', onclick: () => pairThisPhone(name) }),
+                el('button', { class: 'btn', type: 'button', text: 'Close', onclick: closeBox }))]);
+          phoneFormEl = null; render(); say(r?.ok ? 'Paired.' : 'Pairing did not work; the reason is above.', !r?.ok); load();
+        };
+        window.NeonApp.pairGateway(JSON.stringify({ urls, code: p.code, name: p.name }));
+      } catch (e) { say(`Could not pair: ${e.message}`, true); }
+    }
+
+    async function makePhoneCode(name) {
       say('Asking the phone gateway for a code…');
       try {
         const { phone: p } = await api('/settings/devices/phone-pair', send('POST', { name }));
-        const code = String(p.code ?? '');
+        const code = String(p.code ?? ''), addr = p.url || '', backup = (p.fallback_urls ?? []).filter((u) => u !== addr);
+        const until = Date.now() + (p.expires_in_s ?? 300) * 1000, left = el('strong');
+        const tick = () => { const sec = Math.max(0, Math.round((until - Date.now()) / 1000)); left.textContent = sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')} left` : 'expired: make a new code'; if (!sec) clearInterval(phoneTick); };
+        clearInterval(phoneTick); tick(); phoneTick = setInterval(() => (left.isConnected ? tick() : clearInterval(phoneTick)), 1000);
         phoneBox = el('div', { class: 'roles' },
           el('h3', { text: `Pair the phone "${p.name}"` }),
-          el('p', { class: 'sub', text: 'In the Neon app on the phone, open Pair and enter these two things within 5 minutes:' }),
-          el('div', { class: 'sub', text: 'Gateway address' }), el('pre', { class: 'pair-cmd', text: p.url || '(the phone address is not set: run ./neon setup)' }),
-          el('div', { class: 'sub', text: 'Code (works once)' }), el('div', { class: 'pair-code', text: `${code.slice(0, 4)} ${code.slice(4)}` }),
-          el('div', { class: 'roles-actions' }, el('button', { class: 'btn', type: 'button', text: 'Done', onclick: () => { phoneBox = null; render(); } })));
+          el('p', { class: 'sub' }, el('strong', { text: 'Easiest: ' }), 'on the phone, open the Neon app, tap ⚙ > Neon settings > Devices there and tap ', el('strong', { text: 'Pair this phone' }), '. Nothing to type, and this code is not needed.'),
+          el('p', { class: 'sub', text: 'Or type it, on the phone:' }),
+          el('ol', { class: 'sub' },
+            tailnet(addr) ? el('li', {}, 'Turn ', el('strong', { text: 'Tailscale on' }), ' (this address is a Tailscale one).', backup.length ? ` At home on Wi-Fi you can use ${backup[0]} instead.` : '') : null,
+            el('li', {}, 'In the Neon app tap ', el('strong', { text: '⚙' }), ' at the top, then ', el('strong', { text: 'Phone app & pairing' }), '.'),
+            el('li', {}, 'Under ', el('strong', { text: 'Phone gateway' }), ', enter the address and code below and tap ', el('strong', { text: 'Pair' }), '.'),
+            el('li', {}, 'When it says Paired, allow notifications, then use the buttons there for battery, display over other apps and the microphone.')),
+          el('div', { class: 'sub', text: addr.startsWith('http://') ? 'Gateway address (exactly this: it starts with http://, not https://)' : 'Gateway address' }),
+          el('div', { class: 'roles-actions' }, el('pre', { class: 'pair-cmd', text: addr || '(the gateway has no address set: PHONE_GATEWAY_PUBLIC_URL)' }), addr ? copyBtn(addr) : null),
+          el('div', { class: 'sub', text: 'Pairing code (works once)' }), el('div', { class: 'pair-code', text: `${code.slice(0, 4)} ${code.slice(4)}` }),
+          el('div', { class: 'sub' }, left),
+          el('div', { class: 'roles-actions' }, el('button', { class: 'btn', type: 'button', text: 'Done', onclick: closeBox })));
         render(); say('Code made. It is valid for 5 minutes.');
       } catch (e) { say(`Could not make a phone code: ${e.message}`, true); }
     }
+
+    // Made once and kept, so the 15-second refresh does not wipe a name being typed.
     function phoneForm() {
-      const name = el('input', { class: 'roles-in', type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Phone name', placeholder: 'name, e.g. my-phone', maxlength: '31', value: 'phone' });
-      return el('div', { class: 'roles-actions' }, name, el('button', { class: 'btn pri', type: 'button', text: 'Make a phone code', onclick: () => pairPhone(name.value.trim().toLowerCase() || 'phone') }));
+      if (phoneFormEl) return phoneFormEl;
+      const here = inApp(), info = here ? appInfo() : {};
+      const name = el('input', { class: 'roles-in', type: 'text', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Phone name', maxlength: '31', value: cleanName(info.paired && info.deviceName ? info.deviceName : 'phone') });
+      const hint = el('div', { class: 'sub' });
+      const showName = () => { hint.textContent = `It will be called "${cleanName(name.value)}".`; };
+      name.addEventListener('input', showName); showName();
+      phoneFormEl = here
+        ? el('div', {},
+          el('p', { class: 'sub', text: info.paired ? `This phone is paired as "${info.deviceName}" with ${info.gateway}. Pairing again replaces that.` : 'This phone is not paired with the phone gateway yet. One tap does it:' }),
+          el('div', { class: 'roles-actions' }, name, el('button', { class: 'btn pri', type: 'button', text: 'Pair this phone', onclick: () => pairThisPhone(cleanName(name.value)) })), hint)
+        : el('div', {},
+          el('p', { class: 'sub', text: 'Easiest: open this page inside the Neon app on the phone and tap Pair this phone there. From here, make a code and enter it in the app within 5 minutes.' }),
+          el('div', { class: 'roles-actions' }, name, el('button', { class: 'btn pri', type: 'button', text: 'Make a phone code', onclick: () => makePhoneCode(cleanName(name.value)) })), hint);
+      return phoneFormEl;
     }
 
     function pairForm() {

@@ -446,7 +446,7 @@
     // Admin elevation lives here on the phone (the header has no room for it); it opens the same dialog as the desktop Admin button, and is listed
     // only when that button is (elevation.js hides it when the server does not offer elevation to this sign-in).
     const admin = menuButton('Admin elevation', () => document.getElementById('elev-btn')?.click());
-    menu.append(menuButton('App settings', () => window.NeonApp.openSettings()), menuButton('Gateway settings', () => window.neonSettings?.open()), admin, reload);
+    menu.append(menuButton('Phone app & pairing', () => window.NeonApp.openSettings()), menuButton('Neon settings', () => window.neonSettings?.open()), admin, reload);
     gear.addEventListener('click', () => { const elev = document.getElementById('elev-btn'); admin.hidden = !elev || elev.hidden; menu.hidden = !menu.hidden; });
     const top = document.querySelector('.top');
     document.addEventListener('click', (event) => { if (!top?.contains(event.target)) menu.hidden = true; });

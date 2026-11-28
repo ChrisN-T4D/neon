@@ -40,12 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import app.neon.phone.core.NetPolicy
 import app.neon.phone.core.Routes
 import app.neon.phone.net.Conn
 import app.neon.phone.net.ConnLog
@@ -53,6 +53,7 @@ import app.neon.phone.net.ConnState
 import app.neon.phone.net.GatewayService
 import app.neon.phone.net.GatewaySettings
 import app.neon.phone.net.PairClient
+import app.neon.phone.net.Pairing
 import app.neon.phone.spike.SpikeLog
 import kotlinx.coroutines.launch
 
@@ -120,35 +121,36 @@ private fun Screen() {
             ctx.startActivity(Intent(ctx, HomeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         }) { Text("Change Neon server") }
 
-        Text("Gateway", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+        Text("Phone gateway", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp))
+        Text("Pairing with your Neon's phone gateway adds voice, phone actions and approval notifications. Text chat works without it.", fontSize = 12.sp)
         if (!paired) {
-            OutlinedTextField(url, { url = it }, label = { Text("Gateway URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Text("Easiest: go back to Neon in this app, tap ⚙ > Neon settings > Devices and tap Pair this phone. Nothing to type.", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("Or pair by hand: in Neon (here or on a computer) open Settings > Devices > Pair your phone > Make a phone code, then enter what it shows within 5 minutes:", fontSize = 12.sp)
+            OutlinedTextField(url, { url = it.trim() }, label = { Text("Gateway address") }, placeholder = { Text("http://100.101.102.103:11410") },
+                supportingText = { Text("Exactly as Neon shows it. A Tailscale address (100.x) needs Tailscale on; a 192.168.x one needs your home Wi-Fi.") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
             OutlinedTextField(
-                code, { code = it.filter(Char::isDigit).take(8) }, label = { Text("8-digit pairing code") },
+                code, { code = it.filter(Char::isDigit).take(8) }, label = { Text("Pairing code (8 digits)") },
                 modifier = Modifier.fillMaxWidth(), singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
-            OutlinedTextField(name, { name = it }, label = { Text("Device name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            OutlinedTextField(name, { name = it }, label = { Text("Name for this phone") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             Button(onClick = {
-                val base = NetPolicy.normalizeBase(url)
-                if (base == null) { msg = "URL must be https, or http to a LAN/Tailscale address"; return@Button }
+                if (url.isBlank()) { msg = "Enter the gateway address Neon shows"; return@Button }
                 if (code.length != 8) { msg = "Enter the 8-digit code"; return@Button }
                 msg = "Pairing..."
+                val inputs = listOf(url); val who = name.trim().ifEmpty { Build.MODEL }
                 scope.launch {
                     try {
-                        val p = PairClient.pair(base, code, name.trim().ifEmpty { Build.MODEL })
-                        settings.baseUrl = base; settings.deviceId = p.deviceId; settings.deviceName = name.trim()
-                        // Neon's address and the backup routes come from the gateway, so the app carries no install's addresses
-                        p.neonUrl?.let { if (it != settings.shellUrl) { settings.shellUrl = it; settings.signInUrl = null } } // another Neon: its sign-in server is asked again
-                        if (p.fallbackUrls.isNotEmpty()) settings.fallbackUrls = p.fallbackUrls
-                        paired = true; code = ""; msg = "Paired"
+                        val (worked, p) = PairClient.pairAny(inputs, code, who)
+                        Pairing.save(ctx, worked, p, who, inputs) // the gateway's backup routes too, so the app carries no install's addresses
+                        paired = true; code = ""; msg = "Paired. Now allow the items below (notifications, battery, display over other apps, microphone)."
                         connect()
                     } catch (e: Exception) {
                         msg = if (e is IllegalStateException) e.message ?: "Pairing failed" else "Pairing failed: ${e.javaClass.simpleName}"
                     }
                 }
             }) { Text("Pair") }
-            Text("Get the gateway address and the code in Neon: Settings > Devices > Pair your phone", fontSize = 12.sp)
         } else {
             Text("Paired as ${settings.deviceName} (${settings.deviceId?.take(8)}) at ${settings.baseUrl}")
             Text("Status: ${conn.state}${if (conn.detail.isNotEmpty()) " - ${conn.detail}" else ""}")

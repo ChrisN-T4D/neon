@@ -28,9 +28,9 @@ test('phone app consolidates live engine and Chat/Stage controls into the compac
 });
 
 test('phone settings keeps app settings, gateway settings, and reload behind one touch target', () => {
-  assert.match(shell, /menuButton\('App settings'/);
-  assert.match(shell, /menuButton\('Gateway settings'/);
-  assert.match(shell, /menu\.append\(menuButton\('App settings'.*reload\)/s);
+  assert.match(shell, /menuButton\('Phone app & pairing'/);
+  assert.match(shell, /menuButton\('Neon settings'/);
+  assert.match(shell, /menu\.append\(menuButton\('Phone app & pairing'.*reload\)/s);
 });
 
 test('phone chat puts the composer controls beside the dome and shares the send/stop slot', () => {

@@ -43,7 +43,10 @@ class HomeActivity : Activity() {
     private var baseHost = ""
     private var signInHost: String? = null // the confirmed sign-in server (Authelia) for this Neon; its pages open inside the app
     private var askingSignIn = false
+    @Volatile private var pageTrusted = false // Neon's own page is showing (updated on the UI thread; the bridge threads read it)
+    private var pairingFromPage = false
     private val MIC_REQ = 4712
+    private val NOTIF_REQ = 4713
     private var micAsked = false // the permission prompt is up: a second NeonVoice.start() meanwhile must not stack another
     private val voiceListener = VoiceSession.Listener { state, level -> pushVoice(state, level) }
 
@@ -147,6 +150,18 @@ class HomeActivity : Activity() {
                     startActivity(Intent(this@HomeActivity, MainActivity::class.java))
                 }
             }
+            /** Neon's Settings > Devices "Pair this phone": {urls: [the gateway's addresses, in order], code, name}. The result comes back through
+             *  window.neonPairResult({ok, message}). Only Neon's own page may ask. */
+            @android.webkit.JavascriptInterface
+            fun pairGateway(json: String) { runOnUiThread { pairFromPage(json) } }
+            /** What Neon's page shows about this app: its version and whether (and as what) it is paired. Nothing for any other page. */
+            @android.webkit.JavascriptInterface
+            fun appInfo(): String {
+                if (!pageTrusted) return "{}"
+                val g = GatewaySettings(this@HomeActivity)
+                return org.json.JSONObject().put("version", BuildConfig.VERSION_NAME).put("model", android.os.Build.MODEL)
+                    .put("paired", g.paired).put("deviceName", g.deviceName ?: "").put("gateway", g.baseUrl ?: "").toString()
+            }
         }, "NeonApp")
 
         // Hands-free voice conversation, driven by the page (the dome's press-and-hold). The session itself lives in VoiceSession + VoiceService,
@@ -195,9 +210,11 @@ class HomeActivity : Activity() {
                 showOffline(error.description?.toString() ?: "Unknown error")
             }
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                pageTrusted = false
                 if (url.startsWith("http")) errorShowing = false
             }
             override fun onPageFinished(view: WebView, url: String) {
+                pageTrusted = trustedPage()
                 if (!errorShowing) hideOffline()
                 pushVoice(VoiceSession.state, VoiceSession.level) // a new page (another workbench) starts blank: tell it where a running conversation is
             }
@@ -236,6 +253,37 @@ class HomeActivity : Activity() {
         root.addView(errorPanel)
 
         if (savedInstanceState?.let { webView.restoreState(it) } == null) webView.loadUrl(base)
+    }
+
+    /** Pairs this phone with the gateway Neon's page names (the one-tap "Pair this phone"): tries each address in turn, saves the pairing, (re)starts
+     *  the connection and tells the page how it went. */
+    private fun pairFromPage(json: String) {
+        if (!trustedPage() || pairingFromPage) return
+        val j = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return replyPair(false, "The app could not read Neon's request.")
+        val urls = j.optJSONArray("urls")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+        val code = j.optString("code").filter(Char::isDigit)
+        val name = j.optString("name").ifBlank { android.os.Build.MODEL }
+        if (code.length != 8 || urls.isEmpty()) return replyPair(false, "Neon did not send a pairing code and gateway address.")
+        pairingFromPage = true
+        Thread {
+            val r = runCatching { kotlinx.coroutines.runBlocking { app.neon.phone.net.PairClient.pairAny(urls, code, name) } }
+            runOnUiThread {
+                pairingFromPage = false
+                r.onSuccess { (worked, p) ->
+                    app.neon.phone.net.Pairing.save(this, worked, p, name, urls)
+                    app.neon.phone.net.GatewayService.stop(this); app.neon.phone.net.GatewayService.start(this) // a new pairing replaces any old connection
+                    if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIF_REQ) // approval cards arrive as notifications
+                    replyPair(true, "Paired as \"$name\" through ${app.neon.phone.core.Routes.label(worked)} ($worked).")
+                }.onFailure { e -> replyPair(false, if (e is IllegalStateException) e.message ?: "Pairing failed" else "Pairing failed: ${e.javaClass.simpleName}") }
+            }
+        }.start()
+    }
+
+    private fun replyPair(ok: Boolean, message: String) {
+        if (!this::webView.isInitialized || !trustedPage()) return
+        val js = org.json.JSONObject().put("ok", ok).put("message", message).toString()
+        webView.evaluateJavascript("window.neonPairResult && window.neonPairResult($js)", null)
     }
 
     /** Neon is sending the page to a server the person has not confirmed: ask whether it is their own sign-in page before it opens in the app. */

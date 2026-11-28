@@ -41,6 +41,11 @@ class BearerMiddleware:
         await self.app(scope, receive, send)
 
 
+def _fallbacks() -> list[str]:
+    """The backup routes to this gateway (PHONE_GATEWAY_FALLBACK_URLS, comma separated), tried after its main address."""
+    return [u.strip() for u in os.environ.get("PHONE_GATEWAY_FALLBACK_URLS", "").split(",") if u.strip()]
+
+
 def create_app(gw: Gateway, allowed_hosts: list[str]):
     # Neon makes phone pairing codes from Settings > Devices through this route. It needs the admin token (a file setup made, compared
     # in constant time); without that file the route does not exist. The payload carries the public addresses the app should use.
@@ -61,7 +66,9 @@ def create_app(gw: Gateway, allowed_hosts: list[str]):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
             return JSONResponse({"error": "phone name: lowercase letters, digits and hyphens"}, status_code=400)
         code = gw.store.create_pairing(name)
-        return JSONResponse({"url": os.environ.get("PHONE_GATEWAY_PUBLIC_URL", ""), "neon_url": os.environ.get("NEON_PUBLIC_URL", ""), "code": code, "name": name, "expires_in_s": 300})
+        # the backup routes too, so a phone that pairs from Neon's page can try each one (Tailscale off at home: the LAN address still works)
+        return JSONResponse({"url": os.environ.get("PHONE_GATEWAY_PUBLIC_URL", ""), "fallback_urls": _fallbacks(), "neon_url": os.environ.get("NEON_PUBLIC_URL", ""),
+                             "code": code, "name": name, "expires_in_s": 300})
 
     async def pair(request: Request) -> JSONResponse:
         source = request.client.host if request.client else "unknown"
@@ -80,8 +87,7 @@ def create_app(gw: Gateway, allowed_hosts: list[str]):
             status = 429 if "too many" in str(e) else 403
             return JSONResponse({"error": "pairing refused"}, status_code=status)  # no detail for a probe
         # Where Neon is and the backup routes to this gateway, so the app carries no install's addresses (it stores both at pairing).
-        fallbacks = [u.strip() for u in os.environ.get("PHONE_GATEWAY_FALLBACK_URLS", "").split(",") if u.strip()]
-        return JSONResponse({"device_id": dev.device_id, "neon_url": os.environ.get("NEON_PUBLIC_URL", ""), "fallback_urls": fallbacks})
+        return JSONResponse({"device_id": dev.device_id, "neon_url": os.environ.get("NEON_PUBLIC_URL", ""), "fallback_urls": _fallbacks()})
 
     async def device(ws: WebSocket) -> None:
         src = ws.client.host if ws.client else "unknown"

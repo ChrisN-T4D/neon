@@ -1,6 +1,6 @@
 {
   "name": "neon",
-  "version": "0.9.13",
+  "version": "0.9.14",
   "private": true,
   "description": "Neon: one assistant over Claude Code, Codex and OpenCode, with a gateway that walls off secrets and private data.",
   "type": "module",

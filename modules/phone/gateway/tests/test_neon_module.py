@@ -33,6 +33,7 @@ async def _serve(tmp_path, monkeypatch, admin: str | None):
 
 
 async def test_admin_pair_needs_the_admin_token_and_returns_a_usable_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("PHONE_GATEWAY_FALLBACK_URLS", "http://192.168.1.20:11410, http://100.64.0.10:11410")
     srv, task, port, store = await _serve(tmp_path, monkeypatch, "admin-secret-token-123")
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as c:
@@ -45,6 +46,7 @@ async def test_admin_pair_needs_the_admin_token_and_returns_a_usable_code(tmp_pa
             assert r.status_code == 200
             j = r.json()
             assert j["url"] == "https://phone.example.test" and j["neon_url"] == "https://neon.example.test" and j["name"] == "my-phone"
+            assert j["fallback_urls"] == ["http://192.168.1.20:11410", "http://100.64.0.10:11410"]  # Neon hands every route to the app
             assert len(j["code"]) == 8 and j["code"].isdigit()
             assert str(j["code"]) not in (tmp_path / "d.db").read_bytes().decode("latin-1")  # only the code's hash is stored
     finally:

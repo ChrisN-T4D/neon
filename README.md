@@ -27,13 +27,13 @@ With self-signed certificates (the default) the browser warns once per host name
 
 These are companion installs for a running Neon server. Pair each device in **Settings > Devices**; the Linux server setup above does not install them automatically.
 
-**One version for everything.** Neon (the web app and server), the phone app and its gateway, and the PC tray and node all share one version: this is **0.9.13**, and its [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.13) carries the phone APK and the PC installer built from the same commit. **Settings > Devices** shows Neon's version next to every PC's, the phone gateway's and each connected phone's, and marks any that differ; the PC tray says so too and offers the download. Install the apps from the release with the same number as your Neon. See [Updating](#updating).
+**One version for everything.** Neon (the web app and server), the phone app and its gateway, and the PC tray and node all share one version: this is **0.9.14**, and its [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.14) carries the phone APK and the PC installer built from the same commit. **Settings > Devices** shows Neon's version next to every PC's, the phone gateway's and each connected phone's, and marks any that differ; the PC tray says so too and offers the download. Install the apps from the release with the same number as your Neon. See [Updating](#updating).
 
 ### Windows PC: tray app and node
 
-The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. Download the Windows installer, [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.13/neon-pc-setup.exe) (0.9.13), from the GitHub Release. The PC does not need Git or Node.js.
+The PC's visible app is an **Electron tray app** (quick chat and the full window); it runs the Neon node as its child process so Neon can work on that PC. Download the Windows installer, [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.14/neon-pc-setup.exe) (0.9.14), from the GitHub Release. The PC does not need Git or Node.js.
 
-1. Download and run [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.13/neon-pc-setup.exe) on the PC, or download it from **Settings > Devices** in your running Neon. It installs the tray app and bundled node for this Windows user.
+1. Download and run [`neon-pc-setup.exe`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.14/neon-pc-setup.exe) on the PC, or download it from **Settings > Devices** in your running Neon. It installs the tray app and bundled node for this Windows user.
 2. In the same Neon screen, choose **Pair a device**, choose Windows and make a code. When the PC app opens, enter Neon's address and the eight-digit code within 10 minutes. The app then asks that Neon where it signs you in and fills in the **Sign-in server (Authelia)** box; check it is yours (correct it if not) and connect. Only Neon and that sign-in server open inside the app's windows. A PC paired with an older installer asks the first time Neon sends it to sign in.
 3. Check that the PC shows as online in **Settings > Devices**, with the same version as Neon. When Neon is newer, the tray menu says **Update available** and downloads the installer; run it, and the saved pairing is reused.
 
@@ -43,18 +43,23 @@ The Windows installer is currently unsigned, so Windows may show an unknown-publ
 
 ### Android phone: app and gateway
 
-The latest Android app is **Neon phone 0.9.13** (`app.neon.phone`): download [`neon-phone-0.9.13.apk`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.13/neon-phone-0.9.13.apk) from the [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.13) (SHA-256 `cb3650da16c7c9a4a55eee175886b84d6c08e4b1bbb9f936acd4bf704932d9f5`). It carries no install's addresses: on first start it asks for your Neon address, asks that Neon where it signs you in (your Authelia), and shows that for you to keep or correct; only those two open inside the app. **Settings > Change Neon server** asks again. It updates 0.9.10 and 0.9.12 in place, keeping the pairing; its settings screen shows its version. If the phone has the older Neon 0.9.0, uninstall it first: that APK was signed with a different key, so Android cannot update it in place.
+The latest Android app is **Neon phone 0.9.14** (`app.neon.phone`): download [`neon-phone-0.9.14.apk`](https://github.com/ChrisN-T4D/neon/releases/download/v0.9.14/neon-phone-0.9.14.apk) from the [GitHub Release](https://github.com/ChrisN-T4D/neon/releases/tag/v0.9.14) (SHA-256 `cdfb93edc3870b39463b6d63f52dc74eeab8a14ee3eb15d801dd73287042d8b6`). It carries no install's addresses: on first start it asks for your Neon address, asks that Neon where it signs you in (your Authelia), and shows that for you to keep or correct; only those two open inside the app. **Settings > Change Neon server** asks again. It updates 0.9.10, 0.9.12 and 0.9.13 in place, keeping the pairing; its settings screen shows its version. If the phone has the older Neon 0.9.0, uninstall it first: that APK was signed with a different key, so Android cannot update it in place.
 
 Switch on the **Phone** module in setup or `./neon addons`, give its gateway a host name the phone can reach, and run `./neon up`. In **Settings > Add-ons > Phone**, download the Android app and install the APK on the phone. If the card says the APK is missing, put the release APK in this install's `downloads/` folder:
 
 ```sh
 mkdir -p downloads
-gh release download v0.9.13 -R ChrisN-T4D/neon -p neon-phone-0.9.13.apk -O downloads/neon-phone.apk
+gh release download v0.9.14 -R ChrisN-T4D/neon -p neon-phone-0.9.14.apk -O downloads/neon-phone.apk
 ```
 
 (Or download it in a browser signed in to GitHub and save it there as `neon-phone.apk`.) The card picks the file up at once; press **Check again**. To build the app yourself instead, run `./modules/phone/android/build.sh` and copy the APK it makes to `downloads/neon-phone.apk`.
 
-Then open **Settings > Devices > Pair your phone > Make a phone code**. In the app, enter the gateway address and code shown there within five minutes. The app can open text chat with Neon's web address before phone gateway pairing; pairing enables voice, phone actions and approval notifications. See the [phone guide](modules/phone/README.md).
+Then pair the phone with the gateway (text chat works without it; pairing adds voice, phone actions and approval notifications):
+
+- **Easiest, on the phone:** in the Neon app tap **⚙ > Neon settings > Devices** and **Pair this phone**. Neon makes the code and hands it, with every gateway address, to the app, which tries each one (Tailscale, then the home Wi-Fi address) and shows on that page whether it worked. Then allow notifications, battery, display over other apps and the microphone in **⚙ > Phone app & pairing**.
+- **By hand, from a computer:** **Settings > Devices > Pair your phone > Make a phone code** shows the gateway address, the code and a 5-minute countdown. In the app tap **⚙ > Phone app & pairing**, enter both under **Phone gateway** and tap **Pair**. A Tailscale address (100.x) needs Tailscale on the phone; the address starts with `http://` (if `https://` is typed by mistake for a home or Tailscale address, the app tries `http://` itself). Any name is made to fit (lowercase letters, digits, hyphens).
+
+Errors say what to do: a code that is wrong, expired or used says to make a new one; an unreachable gateway says to turn on Tailscale or join the home Wi-Fi. See the [phone guide](modules/phone/README.md).
 
 ## Add-ons and modules
 

@@ -16,6 +16,9 @@ export async function pairRoutes({ pairing, json, body }, { req, res, url }) {
   } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300) }); }
 }
 
+// The gateway takes lowercase letters, digits and hyphens (1-31, starting with a letter or digit): make any name fit instead of refusing it.
+export const phoneName = (raw) => String(raw ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 31).replace(/-+$/, '') || 'phone';
+
 export async function devicesRoutes({ pairing, phonePair, phoneStatus, nodes, pcInstallerStore, apkStore, json, body }, { req, res, parts, who }) {
   if (!(parts[0] === 'settings' && parts[1] === 'devices')) return NEXT;
   if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });
@@ -48,7 +51,7 @@ export async function devicesRoutes({ pairing, phonePair, phoneStatus, nodes, pc
     }
     if (parts[2] === 'phone-pair' && req.method === 'POST') { // the phone pairs with its own gateway (modules/phone); Neon only asks it for a code
       if (!phonePair) return json(res, 404, { error: 'the Phone module is off' });
-      const b = await body(req, 2000); return json(res, 200, { phone: await phonePair(String(b?.name ?? 'phone').trim().toLowerCase()) });
+      const b = await body(req, 2000); return json(res, 200, { phone: await phonePair(phoneName(b?.name)) });
     }
     if (parts[2] === 'pending' && parts[3] && req.method === 'DELETE') { pairing?.cancel(decodeURIComponent(parts[3])); return json(res, 200, view()); }
     if (parts[2] && !parts[3] && req.method === 'DELETE') { // remove a paired device: its token stops working and its connection drops
