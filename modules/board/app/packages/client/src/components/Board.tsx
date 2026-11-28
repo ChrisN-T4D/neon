@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 interface BoardProps {
   tasks: Task[];
   groups?: TaskGroupWithChildren[];
+  visibleGroupChildIds?: (group: TaskGroupWithChildren) => string[];
   getTasksByColumn: (columnId: ColumnId) => Task[];
   onMoveTask: (taskId: string, targetColumn: ColumnId) => void;
   onTaskClick: (task: Task) => void;
@@ -55,6 +56,7 @@ const kanbanCollision: CollisionDetection = (args) => {
 export function Board({
   tasks,
   groups = [],
+  visibleGroupChildIds,
   getTasksByColumn,
   onMoveTask,
   onTaskClick,
@@ -264,6 +266,7 @@ export function Board({
                   <TaskGroupCard
                     key={g.id}
                     group={g}
+                    visibleChildIds={visibleGroupChildIds?.(g)}
                     onClickGroup={onClickGroup ?? (() => {})}
                     onRunGroup={onRunGroup ?? (() => {})}
                     onStopGroup={onStopGroup ?? (() => {})}

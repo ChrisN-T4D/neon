@@ -10,6 +10,7 @@ import { useDebounce } from '@/hooks/useDebounce';
 import { useTaskGroups } from '@/hooks/useTaskGroups';
 import { PRIORITY_WEIGHT } from '@/lib/priority-config';
 import { slugify } from '@/lib/utils';
+import { NeonGoalLinksProvider, useGoalLinks } from '@/lib/neon-goals';
 import { SK_SORT_BY, SK_SORT_DIR, SK_FILTER_AGENTS, SK_FILTER_STATUSES } from '@/lib/storage-keys';
 import { Header } from '@/components/Header';
 import type { StatusFilter } from '@/components/FilterChips';
@@ -86,6 +87,16 @@ function BoardPage({
   const [activeStatuses, setActiveStatuses] = useState<StatusFilter[]>(
     () => { try { return JSON.parse(localStorage.getItem(SK_FILTER_STATUSES) || '[]'); } catch { return []; } }
   );
+  const allGoalLinks = useGoalLinks();
+  const goalLinks = useMemo(() => allGoalLinks.filter((link) => link.projectId === project.id), [allGoalLinks, project.id]);
+  const [selectedGoal, setSelectedGoal] = useState('all');
+  const goalOptions = useMemo(() => [...new Map(goalLinks.map((link) => [link.goalId, link.goalTitle])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1])), [goalLinks]);
+  const goalCardIds = useMemo(() => new Set(goalLinks.filter((link) => selectedGoal === 'unlinked' || link.goalId === selectedGoal).map((link) => link.cardId)), [goalLinks, selectedGoal]);
+  const matchesGoal = useCallback((cardId: string) => selectedGoal === 'all' || (selectedGoal === 'unlinked' ? !goalCardIds.has(cardId) : goalCardIds.has(cardId)), [selectedGoal, goalCardIds]);
+  useEffect(() => {
+    if (selectedGoal !== 'all' && selectedGoal !== 'unlinked' && !goalOptions.some(([id]) => id === selectedGoal)) setSelectedGoal('all');
+  }, [selectedGoal, goalOptions]);
 
   // Debounce search query
   const debouncedSearchQuery = useDebounce(searchQuery, 300);
@@ -174,8 +185,15 @@ function BoardPage({
       result = result.filter((t) => matchingStatuses.includes(t.agentStatus));
     }
 
+    if (selectedGoal !== 'all') result = result.filter((t) => matchesGoal(t.id));
+
     return result;
-  }, [tasks, debouncedSearchQuery, activeAgentTypes, activeStatuses]);
+  }, [tasks, debouncedSearchQuery, activeAgentTypes, activeStatuses, selectedGoal, matchesGoal]);
+
+  const filteredGroups = useMemo(() => {
+    if (selectedGoal === 'all') return groups;
+    return groups.filter((group) => group.children.some((child) => matchesGoal(child.id)));
+  }, [groups, selectedGoal, matchesGoal]);
 
   // Sort comparator
   const sortTasks = useCallback((a: Task, b: Task): number => {
@@ -398,10 +416,24 @@ function BoardPage({
         onNewGroup={handleOpenGroupDialog}
       />
 
+      {goalLinks.length > 0 && (
+        <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-2 text-xs lg:px-6">
+          <label htmlFor="board-goal-filter" className="shrink-0 font-medium text-muted-foreground">Goal</label>
+          <select id="board-goal-filter" value={selectedGoal} onChange={(event) => setSelectedGoal(event.target.value)}
+            className="min-w-0 max-w-sm rounded-md border border-border bg-background px-2 py-1.5 text-foreground"
+            aria-label="Filter cards by goal">
+            <option value="all">All cards</option>
+            {goalOptions.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            <option value="unlinked">Unlinked work</option>
+          </select>
+        </div>
+      )}
+
       <main className="flex-1 overflow-hidden">
         <Board
           tasks={filteredTasks}
-          groups={groups}
+          groups={filteredGroups}
+          visibleGroupChildIds={selectedGoal === 'all' ? undefined : (group) => group.children.filter((child) => matchesGoal(child.id)).map((child) => child.id)}
           getTasksByColumn={getFilteredTasksByColumn}
           onMoveTask={moveTask}
           onTaskClick={handleTaskClick}
@@ -604,12 +636,14 @@ export function App() {
   }
 
   return (
-    <BoardPage
-      project={selectedProject}
-      theme={theme}
-      toggleTheme={toggleTheme}
-      onBackToProjects={() => navigate('/projects')}
-      initialTaskId={route.view === 'board' ? route.taskId : undefined}
-    />
+    <NeonGoalLinksProvider>
+      <BoardPage
+        project={selectedProject}
+        theme={theme}
+        toggleTheme={toggleTheme}
+        onBackToProjects={() => navigate('/projects')}
+        initialTaskId={route.view === 'board' ? route.taskId : undefined}
+      />
+    </NeonGoalLinksProvider>
   );
 }

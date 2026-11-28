@@ -19,7 +19,18 @@ case "${NEON_ROLE:-server}" in
     sh /usr/local/bin/neon-link-instructions
     exec node "$APP/bin/serve.mjs" ;;
   engines)
-    mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode"
+    mkdir -p "$HOME/.codex" "$HOME/.config/opencode" "$HOME/.local/share/opencode" "$HOME/.qwen" "$HOME/.gemini/config"
+    # agy (Antigravity) keeps its sign-in in the Secret Service over D-Bus, and a container has neither: start a private session bus at a FIXED
+    # address (so `./neon login agy`, a docker exec, finds it too) and gnome-keyring, unlocked with a random password kept in this volume.
+    # The sign-in is therefore as safe as Codex's auth.json next to it: owner-only files in the engines home, which holds nothing else.
+    if command -v dbus-daemon >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1; then
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/neon-dbus/bus XDG_RUNTIME_DIR=/tmp/neon-dbus
+      mkdir -p -m 700 /tmp/neon-dbus && rm -f /tmp/neon-dbus/bus
+      dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile >/dev/null
+      kp="$HOME/.config/neon-keyring/pass"
+      if [ ! -s "$kp" ]; then mkdir -p -m 700 "$HOME/.config/neon-keyring"; (umask 077; head -c 24 /dev/urandom | base64 > "$kp"); fi
+      gnome-keyring-daemon --replace --unlock --components=secrets --daemonize < "$kp" >/dev/null 2>&1 || echo "engines: the keyring did not start, so agy cannot keep a sign-in" >&2
+    fi
     sh /usr/local/bin/neon-link-instructions
     exec node "$APP/core/engines/agent.mjs" ;;
   workspace)

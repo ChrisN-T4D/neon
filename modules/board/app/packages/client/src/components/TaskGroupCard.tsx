@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 
 interface TaskGroupCardProps {
   group: TaskGroupWithChildren;
+  visibleChildIds?: string[];
   onClickGroup: (group: TaskGroupWithChildren) => void;
   onRunGroup: (id: string) => void;
   onStopGroup: (id: string) => void;
@@ -15,8 +16,9 @@ interface TaskGroupCardProps {
   onEditGroup?: (group: TaskGroupWithChildren) => void;
 }
 
-export function TaskGroupCard({ group, onClickGroup, onRunGroup, onStopGroup, onDeleteGroup, onEditGroup }: TaskGroupCardProps) {
+export function TaskGroupCard({ group, visibleChildIds, onClickGroup, onRunGroup, onStopGroup, onDeleteGroup, onEditGroup }: TaskGroupCardProps) {
   const status = useMemo(() => computeGroupStatus(group.children), [group.children]);
+  const visibleChildren = visibleChildIds ? group.children.filter((child) => visibleChildIds.includes(child.id)) : group.children;
   const isRunning = status.executing > 0 || status.planning > 0;
   const pct = status.total > 0 ? ((status.completed / status.total) * 100) : 0;
   const priorityInfo = PRIORITY_DISPLAY[group.priority];
@@ -126,9 +128,10 @@ export function TaskGroupCard({ group, onClickGroup, onRunGroup, onStopGroup, on
       </div>
 
       {/* Child task cards */}
-      {group.children.length > 0 && (
+      {visibleChildren.length > 0 && (
         <div className="mt-2 border-t border-zinc-700/50 pt-2 space-y-1.5">
-          {group.children.map((child) => {
+          {visibleChildIds && <span className="text-[10px] text-zinc-400">{visibleChildren.length} of {group.children.length} cards shown</span>}
+          {visibleChildren.map((child) => {
             const agentDisplay = AGENT_DISPLAY[child.agentType as keyof typeof AGENT_DISPLAY];
             const priorityInfo = PRIORITY_DISPLAY[child.priority];
             return (

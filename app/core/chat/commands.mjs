@@ -21,7 +21,7 @@ export const CLAUDE_UNUSABLE = new Set(['init', 'review', 'security-review', 'pr
   'help', 'hooks', 'ide', 'install-github-app', 'login', 'logout', 'mcp', 'memory', 'model', 'permissions', 'resume', 'status', 'statusline', 'terminal-setup', 'upgrade', 'vim']);
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/; // plugin commands look like plugin:name
-const ENGINES = new Set(['claude-code', 'opencode', 'codex']);
+const ENGINES = new Set(['claude-code', 'opencode', 'codex', 'qwen', 'agy']);
 
 // One engine's raw list -> the commands that work from the chat, sorted, de-duplicated, never shadowing a Neon command.
 export function usableCommands(engine, raw) {

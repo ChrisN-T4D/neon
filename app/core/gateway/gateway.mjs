@@ -105,7 +105,11 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
     async call(name, args, caller) { const t = tools.get(name); if (!t) bad(`unknown tool '${name}'`); const p = asks?.checkPaused?.(caller); if (p) bad(pausedText(p.kind));
       // A tool the user marked "always ask" (Settings > Gateway rules) shows a card before it runs, whatever its own rules say. The shell's own clock is exempt.
       // Tools with walls of their own (secrets, student data) check those FIRST and then ask instead of running, so a refused call never raises a card; every other tool just asks.
-      if (t.localOnly && caller.class !== "local") { log(caller, name, "refused", "", "refused:personal"); bad("refused: " + name + " reads personal data (phone or PC screen), which only the private (local) model may see. Switch to Private mode."); }
+      if (t.localOnly && caller.class !== "local") {
+        // a catalog (Codebase Memory, REA) is Private-mode-only by choice; a phone or PC-screen tool because it reads personal data
+        if (t.fromCatalog) { log(caller, name, "refused", "", "refused:private"); bad(`refused: ${name} is available in Private mode only.`); }
+        log(caller, name, "refused", "", "refused:personal"); bad("refused: " + name + " reads personal data (phone or PC screen), which only the private (local) model may see. Switch to Private mode.");
+      }
       if (asks && caller?.user !== 'scheduler' && getExtraRules().toolAsk.includes(name)) {
         if (['run_command', 'read_file', 'list_dir', 'write_file'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
         return askFirst(caller, name, args ?? {}, trunc(JSON.stringify(args ?? {}), 160));

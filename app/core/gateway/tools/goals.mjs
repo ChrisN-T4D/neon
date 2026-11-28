@@ -1,10 +1,12 @@
 import { sendObjective, HORIZONS } from '../../home/goals-store.mjs';
+import { createPlansBoard } from '../../home/plans-board.mjs';
+import { mcpCall } from '../../home/mcp.mjs';
 
 // Plans and goals (core/home/goals-store.mjs): Neon's own store, shown on Home's Plans and goals card.
 // Every tool runs directly and is audited; the store checks every input. Sending an objective to the to-dos needs Home Assistant.
-export function register({ goals, ha, add, log }) {
+export function register({ goals, ha, upstreams, upToken, add, log }) {
   if (!goals) return;
-  const showObj = (o) => `  - ${o.id} | ${o.done ? '[done] ' : ''}${o.text}${o.todo ? ` (to-do ${o.todo.entity})` : ''}`;
+  const showObj = (o) => `  - ${o.id} | ${o.done ? '[done] ' : ''}${o.text}${o.todo ? ` (to-do ${o.todo.entity})` : ''}${o.cards?.length ? ` | Board cards: ${o.cards.map((c) => `${c.projectId}/${c.cardId}`).join(', ')}` : ''}`;
   const showGoal = (g) => [`${g.id} | ${g.title} | ${g.status}${g.horizon ? ` | ${g.horizon}` : ''}${g.why ? ` | why: ${g.why}` : ''} | ${g.objectives.filter((o) => o.done).length} of ${g.objectives.length} done`, ...g.objectives.map(showObj)].join('\n');
   const goal = { type: 'string', description: 'Goal id (from goals_list)' }, objective = { type: 'string', description: 'Objective id (from goals_list)' };
 
@@ -29,6 +31,19 @@ export function register({ goals, ha, add, log }) {
 
   add('objective_remove', 'Remove an objective from a goal (its to-do, if any, stays on the list). Runs directly (audited).', { goal, objective }, ['goal', 'objective'],
     async (a, caller) => { goals.removeObjective(a.goal, a.objective); log(caller, 'objective_remove', 'safe', `${a.goal}/${a.objective}`, 'ok'); return { text: 'Removed.' }; });
+
+  if (upstreams?.board?.tools?.length) {
+    const cfg = upstreams.board;
+    const plans = createPlansBoard({ store: goals, board: async (name, args) => mcpCall({ url: cfg.url, token: await upToken(cfg, name), name, args, timeoutMs: 20000 }) });
+    const projectId = { type: 'string', description: 'Exact project ID from board_projects' };
+    const cardId = { type: 'string', description: 'Exact card ID from board_list_cards' };
+    add('objective_link_card', 'Link an existing Board card to one objective by exact project and card IDs. The Board card remains the source of its status. Runs directly (audited).',
+      { goal, objective, projectId, cardId }, ['goal', 'objective', 'projectId', 'cardId'],
+      async (a, caller) => { const r = await plans.link(a, caller.user); log(caller, 'objective_link_card', 'safe', `${a.goal}/${a.objective}/${a.projectId}/${a.cardId}`, 'ok'); return { text: showObj(r.objective).trim() }; });
+    add('objective_unlink_card', 'Unlink a Board card from an objective; the Board card itself stays. Runs directly (audited).',
+      { goal, objective, projectId, cardId }, ['goal', 'objective', 'projectId', 'cardId'],
+      async (a, caller) => { const r = plans.unlink(a, caller.user); log(caller, 'objective_unlink_card', 'safe', `${a.goal}/${a.objective}/${a.projectId}/${a.cardId}`, 'ok'); return { text: showObj(r.objective).trim() }; });
+  }
 
   if (ha?.todos?.length) {
     add('objective_send', `Put an objective on a to-do list and link it, so checking the to-do off marks the objective done. entity: one of ${ha.todos.join(', ')} (default ${ha.todos[0]}). Runs directly (audited).`,

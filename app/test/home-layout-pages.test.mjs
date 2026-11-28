@@ -50,3 +50,23 @@ test('pages.mjs serves /home-cards.js', async () => {
     rmSync(dir, { recursive: true });
   }
 });
+
+test('Plans view assets are served to signed-in users', async () => {
+  const { pagesRoutes } = await import('../core/server/routes/pages.mjs');
+  const html = readFileSync(join(webDir, 'index.html'), 'utf8');
+  for (const [path, type] of [['/plans.js', 'javascript'], ['/plans.css', 'css']]) {
+    assert.ok(html.includes(path), `${path} must be loaded by the page`);
+    let response;
+    await pagesRoutes(
+      { webDir, oidc: null },
+      {
+        req: { method: 'GET', headers: {} },
+        res: { writeHead: (status, headers) => { response = { status, headers }; }, end: () => {} },
+        url: new URL(`http://x${path}`),
+        who: { user: 'owner', kind: 'ui' },
+      },
+    );
+    assert.equal(response?.status, 200, `${path} should be served`);
+    assert.match(response.headers['content-type'], new RegExp(type));
+  }
+});

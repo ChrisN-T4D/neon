@@ -2,6 +2,10 @@ import { connect } from 'node:net';
 import { existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { createLoginController } from './agent.mjs';
 import { engineAvailability, localAvailability } from './availability.mjs';
+import { OPENROUTER_BASE_URL, OPENROUTER_KEY, OPENROUTER_MODEL } from './qwen-provider.mjs';
+
+// Sign-ins this panel cannot drive: the CLI opens its own browser flow in a terminal, so the card names the host command instead of a button.
+const MANUAL_SIGN_IN = { qwen: './neon login qwen (or use Connect OpenRouter below)', agy: './neon login agy' };
 
 export function createEngineControl({ engines = null, home, localModel = null, config = null, configFile = null, addons = {}, board = true, maintenance = false, helperSocket = process.env.NEON_HELPER_SOCKET || '/run/neon-helper/compose.sock', fetchImpl = fetch, agentTimeoutMs = 5000, helperTimeouts = {}, seenFile = null, probeTimeoutMs = 3000 } = {}) {
   let localReady = false;
@@ -43,12 +47,15 @@ export function createEngineControl({ engines = null, home, localModel = null, c
     const e = r ? await r.json().catch(() => null) : null;
     const claudeInstalled = existsSync('/opt/engines/bin/claude') || existsSync('/usr/local/bin/claude') || existsSync('/usr/bin/claude');
     const claudeSignedIn = existsSync(`${home}/.claude/.credentials.json`) || !!process.env.ANTHROPIC_API_KEY || !!process.env.CLAUDE_CODE_OAUTH_TOKEN;
-    const enginesView = { codex: { installed: false, loggedIn: false, ...(e?.codex ?? {}) }, opencode: { installed: false, signedIn: false, ...(e?.opencode ?? {}) } };
+    const enginesView = { codex: { installed: false, loggedIn: false, ...(e?.codex ?? {}) }, opencode: { installed: false, signedIn: false, ...(e?.opencode ?? {}) },
+      qwen: { installed: false, loggedIn: false, ...(e?.qwen ?? {}) }, agy: { installed: false, loggedIn: false, ...(e?.agy ?? {}) } };
+    // A local provider needs no sign-in: the OpenCode row is about the CLI and a model, not about someone's account.
+    enginesView.opencode.local = !!(localModel?.baseUrl && localModel?.model);
     // Claude is the shell's local runner; its credentials must never be read from the engines container.
     enginesView.claude = { installed: claudeInstalled, loggedIn: claudeSignedIn, signedIn: claudeSignedIn };
     const seen = readSeen(), before = seen.size;
-    for (const id of ['claude', 'codex', 'opencode']) {
-      enginesView[id].availability = engineAvailability(id, enginesView[id], { seen: seen.has(id), agentMissing: !engines, agentDown: !!engines && !e });
+    for (const id of ['claude', 'codex', 'opencode', 'qwen', 'agy']) {
+      enginesView[id].availability = engineAvailability(id, enginesView[id], { seen: seen.has(id), agentMissing: !engines, agentDown: !!engines && !e, manualSignIn: MANUAL_SIGN_IN[id] ?? null });
       if (enginesView[id].availability.state === 'available') seen.add(id);
     }
     if (seenFile && seen.size !== before) { try { writeFileSync(seenFile, `${JSON.stringify({ seen: [...seen] })}\n`, { mode: 0o600 }); } catch {} }
@@ -79,8 +86,39 @@ export function createEngineControl({ engines = null, home, localModel = null, c
     config.localModel = { ...(config.localModel ?? {}), baseUrl, model, apiKey }; Object.assign(localModel ?? {}, config.localModel); localReady = false;
     return { ok: true, baseUrl, model, hasKey: !!apiKey, applies: 'after restart (runner config is loaded at startup)' };
   };
+  // ---- Qwen on OpenRouter (Settings > Engines > Qwen). The model list is OpenRouter's public one (no key), kept an hour: the free models
+  // that can call tools (Neon's tools are all it works with), then OpenRouter's Qwen models, which need credits. Prices are per million tokens.
+  let orModels = { at: 0, list: null };
+  const perM = (x) => Math.round(Number(x || 0) * 1e6 * 100) / 100;
+  const openRouterModels = async () => {
+    if (orModels.list && Date.now() - orModels.at < 3600e3) return orModels.list;
+    const r = await fetchImpl(`${OPENROUTER_BASE_URL}/models`, { signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`OpenRouter's model list answered HTTP ${r.status}`);
+    const all = ((await r.json()).data ?? []).filter((m) => typeof m?.id === 'string' && OPENROUTER_MODEL.test(m.id) && (m.supported_parameters ?? []).includes('tools'));
+    const row = (m) => ({ id: m.id, name: String(m.name ?? m.id).slice(0, 120), context: m.context_length ?? null, free: /:free$/.test(m.id), in: perM(m.pricing?.prompt), out: perM(m.pricing?.completion) });
+    const free = all.filter((m) => /:free$/.test(m.id)).map(row).sort((a, b) => a.name.localeCompare(b.name));
+    const qwen = all.filter((m) => /^qwen\//.test(m.id) && !/:free$/.test(m.id)).map(row).sort((a, b) => a.in - b.in || a.name.localeCompare(b.name));
+    orModels = { at: Date.now(), list: [...free, ...qwen] }; return orModels.list;
+  };
+  const connectQwenOpenRouter = async (value) => {
+    const apiKey = String(value?.apiKey ?? '').trim(), model = String(value?.model ?? '').trim(), keepKey = !apiKey; // no key: change the model, keep the saved key
+    if (!keepKey && !OPENROUTER_KEY.test(apiKey)) throw new Error('That does not look like an OpenRouter key (they start with sk-or-).');
+    if (!OPENROUTER_MODEL.test(model)) throw new Error('Pick a model.');
+    if (!engines) throw new Error('Qwen runs in the engines container, which is not part of this install.');
+    let name; try { name = (await openRouterModels()).find((m) => m.id === model)?.name; } catch {}
+    if (keepKey) { const a = await agent('/qwen/openrouter', 'PUT', { model, name, keepKey: true }); if (!a) throw new Error('No OpenRouter key is saved yet; paste one.'); return { ok: true, ...(await a.json()) }; }
+    // Check the key with OpenRouter first, so a typo fails here and not in the middle of a chat.
+    let r; try { r = await fetchImpl(`${OPENROUTER_BASE_URL}/key`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) }); }
+    catch { throw new Error('Could not reach openrouter.ai to check the key.'); }
+    if (r.status === 401 || r.status === 403) throw new Error('OpenRouter did not accept that key. Copy it again from openrouter.ai/keys.');
+    if (!r.ok) throw new Error(`OpenRouter answered HTTP ${r.status} when checking the key.`);
+    const a = await agent('/qwen/openrouter', 'PUT', { apiKey, model, name });
+    if (!a) throw new Error('The engines container did not save it (is it running?).');
+    return { ok: true, ...(await a.json()) };
+  };
+  const disconnectQwenOpenRouter = async () => { const a = await agent('/qwen/openrouter', 'DELETE'); if (!a) throw new Error('The engines container did not answer.'); return { ok: true, ...(await a.json()) }; };
   const localEvents = (id) => ({ body: (async function* () { for await (const event of localLogin.events(id)) yield `${JSON.stringify(event)}\n`; })() });
-  return { status, testLocal, saveLocalModel,
+  return { status, testLocal, saveLocalModel, openRouterModels, connectQwenOpenRouter, disconnectQwenOpenRouter,
     startLogin: async (value) => value?.engine === 'claude' ? localLogin.start(value) : (await agent('/login/start', 'POST', value))?.json() ?? null,
     cancelLogin: async (id) => localLogin.get(id) ? { cancelled: localLogin.cancel(id) } : (await agent(`/login/cancel/${encodeURIComponent(id)}`, 'POST', {}))?.json() ?? null,
     events: (id) => localLogin.get(id) ? localEvents(id) : agent(`/login/events/${encodeURIComponent(id)}`), helper,

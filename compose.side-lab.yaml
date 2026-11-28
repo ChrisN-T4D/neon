@@ -3,3 +3,12 @@ services:
   neon:
     volumes:
       - ./side-config:/run/neon:ro
+
+  # The lab's one memory vault is this stack's bundled vault (2026-11-27: gpuhost's ~/cursor-memory was retired into it). Claude Code, Codex and OpenCode
+  # on this host reach the same memq (proposals, bearer = secrets/memory/mcp_token) and qmd (search) on loopback only.
+  memq:
+    ports: ["127.0.0.1:8951:8951"]
+  qmd:
+    ports: ["127.0.0.1:8995:8995"]
+    environment:
+      QMD_ALLOWED_HOSTS: qmd:8995,qmd,127.0.0.1:8995,localhost:8995

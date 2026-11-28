@@ -82,7 +82,7 @@ test('the tracked defaults are valid and seed orchestrator, a local helper with 
   for (const r of d.config.roles) { assert.ok(r.description, r.name); if (r.name !== HELPER) assert.ok(r.jobs.length, r.name); }
   assert.deepEqual(d.config.defaults, { chat: { engine: 'auto', model: '' }, card: { engine: 'auto', model: '' } });
   // Codex suggestions supplied by the user from a Google result on 2026-11-09 (screenshot), not verified against the installed Codex CLI.
-  assert.deepEqual(d.config.knownModels, { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: [], opencode: [] });
+  assert.deepEqual(d.config.knownModels, { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: [], opencode: [], qwen: [], agy: [] });
 });
 
 test('a job maps to the right role, engine and model', () => {

@@ -7,13 +7,14 @@
 //   POST /spawn {bin, args, env, cwd, files:[{path, b64, keep}], stdin}   -> NDJSON stream: {t:"start",id} {t:"o"|"e",d:base64} {t:"x",code,signal}
 //   POST /stdin/<id>  raw body (header x-end: 1 closes stdin)      POST /kill/<id> {signal}
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, chmodSync, symlinkSync, lstatSync } from 'node:fs';
 import { dirname, normalize } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { codexUsageSource } from '../home/codex-usage.mjs';
+import { connectOpenRouter, disconnectOpenRouter, openRouterState } from './qwen-provider.mjs';
 
 const HOME = homedir();
 const MODULES = process.env.NEON_ENGINE_MODULES || '/opt/engines/lib/node_modules';
@@ -22,18 +23,43 @@ export const PROGRAMS = {
   claude: { bin: `${MODULES}/@anthropic-ai/claude-code/cli.js`, pre: [], check: '/opt/engines/bin/claude' },
   codex: { bin: process.execPath, pre: [`${MODULES}/@openai/codex/bin/codex.js`], check: `${MODULES}/@openai/codex/bin/codex.js` },
   opencode: { bin: '/opt/engines/bin/opencode', pre: [], check: '/opt/engines/bin/opencode' },
+  qwen: { bin: '/opt/engines/bin/qwen', pre: [], check: '/opt/engines/bin/qwen' },
+  agy: { bin: '/opt/engines/bin/agy', pre: [], check: '/opt/engines/bin/agy' },
   'opencode-bridge': { bin: process.execPath, pre: ['/opt/neon/app/core/engines/bridge/opencode-v2.mjs'], check: '/opt/neon/app/core/engines/bridge/opencode-v2.mjs' },
 };
 export const LOGIN_ENGINES = ['claude', 'codex', 'opencode'];
-const ENV_KEYS = /^(CODEX_HOME|OPENCODE_CONFIG|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|LANG|NO_COLOR|TERM)$/;
+const ENV_KEYS = /^(CODEX_HOME|QWEN_CODE_SYSTEM_SETTINGS_PATH|QWEN_RUNTIME_DIR|OPENCODE_CONFIG|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|LANG|NO_COLOR|TERM)$/;
 const sha = (s) => createHash('sha256').update(String(s)).digest();
 const underHome = (p) => { const n = normalize(String(p ?? '')); return n.startsWith(`${HOME}/`) && !n.split('/').includes('..') ? n : null; };
+
+// Qwen is signed in when it holds a subscription or OAuth credential, or its settings name a provider (an API-key sign-in keeps the key there).
+export function qwenSignedIn(home = HOME) {
+  if (existsSync(`${home}/.qwen/subscription_credentials.json`) || existsSync(`${home}/.qwen/oauth_creds.json`)) return true;
+  try { return !!JSON.parse(readFileSync(`${home}/.qwen/settings.json`, 'utf8')).security?.auth?.selectedType; } catch { return false; }
+}
+// agy keeps its sign-in in the keyring, which no file check can see, and its folders appear on the first start, signed in or not. So ask agy:
+// `agy models` says "Please sign in" when it is signed out. The answer is kept 10 minutes once signed in, 1 minute until then (so a new
+// sign-in shows soon); status() stays instant and starts a fresh check in the background when the answer is stale.
+const agyAuth = { at: 0, ok: false, busy: false };
+export const agyLooksSignedIn = (out) => !/please sign in|not signed in|authentication required|sign in to/i.test(out) && /\S/.test(out);
+function agySignedIn() {
+  if (!agyAuth.busy && Date.now() - agyAuth.at > (agyAuth.ok ? 600000 : 60000) && existsSync(PROGRAMS.agy.check)) {
+    agyAuth.busy = true;
+    const env = { PATH: '/opt/engines/bin:/usr/local/bin:/usr/bin:/bin', HOME, LANG: 'C.UTF-8', AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}) };
+    execFile(PROGRAMS.agy.bin, ['models'], { env, cwd: '/tmp', timeout: 30000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
+      Object.assign(agyAuth, { at: Date.now(), ok: !err && agyLooksSignedIn(`${stdout}\n${stderr}`), busy: false });
+    });
+  }
+  return agyAuth.ok;
+}
 
 export function status() {
   return {
     claude: { installed: existsSync(PROGRAMS.claude.check) || existsSync('/usr/local/bin/claude'), loggedIn: existsSync(`${HOME}/.claude/.credentials.json`) || existsSync(`${HOME}/.claude.json`) },
     codex: { installed: existsSync(PROGRAMS.codex.check), loggedIn: existsSync(`${HOME}/.codex/auth.json`) },
     opencode: { installed: existsSync(PROGRAMS.opencode.check), signedIn: existsSync(`${HOME}/.local/share/opencode/auth.json`) },
+    qwen: { installed: existsSync(PROGRAMS.qwen.check), loggedIn: qwenSignedIn(), ...openRouterState(HOME) }, // provider/model only, never the key
+    agy: { installed: existsSync(PROGRAMS.agy.check), loggedIn: agySignedIn() },
   };
 }
 
@@ -88,6 +114,9 @@ export function createEngineAgent({ token, log = console.log, loginOptions = {},
       if (!authed(req)) return json(res, 401, { error: 'unauthorized' });
       const url = new URL(req.url, 'http://x'), parts = url.pathname.split('/').filter(Boolean);
       if (req.method === 'GET' && url.pathname === '/status') return json(res, 200, status());
+      // Settings > Engines > Qwen > Connect OpenRouter (qwen-provider.mjs): the shell checked the key with OpenRouter first.
+      if (url.pathname === '/qwen/openrouter' && req.method === 'PUT') return json(res, 200, connectOpenRouter(HOME, JSON.parse((await body(req, 10000)).toString('utf8'))));
+      if (url.pathname === '/qwen/openrouter' && req.method === 'DELETE') return json(res, 200, disconnectOpenRouter(HOME));
       // Codex plan usage for Home, read here because the sign-in lives here only. Percentages, reset times and the plan name: never the token.
       if (req.method === 'GET' && url.pathname === '/usage/codex') return json(res, 200, { usage: (await codexUsage()) ?? null });
       if (req.method === 'POST' && url.pathname === '/login/start') {
@@ -104,7 +133,9 @@ export function createEngineAgent({ token, log = console.log, loginOptions = {},
         const prog = PROGRAMS[b.bin]; if (!prog) return json(res, 400, { error: `program '${b.bin}' is not offered here` });
         if (!Array.isArray(b.args) || b.args.some((a) => typeof a !== 'string')) return json(res, 400, { error: 'args must be strings' });
         const env = { PATH: '/opt/engines/bin:/usr/local/bin:/usr/bin:/bin', HOME, LANG: 'C.UTF-8' };
-        for (const [k, v] of Object.entries(b.env ?? {})) { if (!ENV_KEYS.test(k) || typeof v !== 'string') continue; if (/HOME|CONFIG|XDG/.test(k) && !underHome(v) && v !== HOME) continue; env[k] = v; }
+        // agy keeps its sign-in in the Secret Service: the private session bus the entrypoint started. It also must not replace itself mid-run.
+        if (b.bin === 'agy') { if (process.env.DBUS_SESSION_BUS_ADDRESS) env.DBUS_SESSION_BUS_ADDRESS = process.env.DBUS_SESSION_BUS_ADDRESS; env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true'; }
+        for (const [k, v] of Object.entries(b.env ?? {})) { if (!ENV_KEYS.test(k) || typeof v !== 'string') continue; if (/HOME|CONFIG|XDG|_PATH$|_DIR$/.test(k) && !underHome(v) && v !== HOME) continue; env[k] = v; }
         const temp = [];
         for (const f of b.files ?? []) { // config files and this turn's attachments, written at the same path Neon uses; attachments are removed after the run
           const p = underHome(f.path); if (!p || typeof f.b64 !== 'string') return json(res, 400, { error: 'files must be under the home folder' });

@@ -27,6 +27,9 @@
 // digits and . _ : @ , + = -, so never a path); `textFlags` take free text checked against `textDeny`; `positional` is how many bare arguments
 // (default 0) and `positionalRe` what they must look like. `tier` "read" runs directly, "act" (the default) shows the user an approval card first.
 // Anything the rules do not name is refused, and approval never widens a rule: the command is validated again when it runs.
+// `anyArgs: true` (tier "act" only) lets ANY words follow the prefix, for a credential whose every use the user reads on its card (sudo on a host:
+// `"run": ["sudo", "-k", "-A"], "anyArgs": true`). The command after the prefix must start with a program name or absolute path (never an option or
+// VAR=value the prefix program would take as its own, like sudo -E), every word is plain text, and the secret and student walls check every word.
 //
 // `tunnel: { "environment": ID, "service": ID, "port": 5432 }` on a command credential gives a database that has NO standing public proxy a way in: while ONE
 // approved command runs, the shell opens a Railway TCP proxy to that service (unless it already has one), hands the proxy's host and port to the
@@ -48,6 +51,7 @@ const SOURCE = /^(file|envfile|bws|railway|store):(.+)$/s;
 // railway:PROJECT/ENVIRONMENT/SERVICE#NAME  or  #template with {NAME} / {NAME|url} parts: the shell asks Railway for that service's variables itself
 const RAILWAY_SPEC = /^[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}#(?:[A-Z_][A-Z0-9_]*|[^\s#]*\{[A-Z_][A-Z0-9_]*(?:\|url)?\}[^\s#]*)$/;
 const MAX_OUT = 60000, BWS_TTL = 10 * 60 * 1000;
+const ANY_HEAD = /^(?:[A-Za-z0-9_][A-Za-z0-9._+-]{0,99}|\/[A-Za-z0-9._+\/-]{1,200})$/, ANY_WORD_MAX = 2000; // anyArgs: the first word is a program; no option, no VAR=value
 const TUNNEL_ID = /^[0-9a-f-]{36}$/, TUNNEL_TRIES = 40, TUNNEL_POLL_MS = 3000, TUNNEL_SETTLE_MS = 2000; // 40 x 3s: Railway takes up to a minute or so to bring a proxy up
 const defaultConnect = (host, port) => new Promise((resolve, reject) => {
   const s = netConnect({ host, port, timeout: 4000 });
@@ -160,11 +164,19 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
         if (tier !== 'act') throw new Error(`commands[${i}].reviewDir needs tier "act": a script nobody has read on a card may never run unasked`);
         if (r.run.length !== 1 || r.run[0] !== 'node') throw new Error(`commands[${i}].reviewDir is only for run: ["node"]`);
       }
+      // anyArgs: any words after the prefix, so it can only ever ask, and nothing that narrows arguments (or puts a secret into them) may come with it
+      const anyArgs = r.anyArgs === true;
+      if (r.anyArgs != null && typeof r.anyArgs !== 'boolean') throw new Error(`commands[${i}].anyArgs is true or false`);
+      if (anyArgs) {
+        if (tier !== 'act') throw new Error(`commands[${i}].anyArgs needs tier "act": a command only the card shows may never run unasked`);
+        if (reviewDir !== null || lines(r.pin).length || lines(r.flags).length || lines(r.valueFlags).length || lines(r.textFlags).length || r.positional || r.positionalRe) throw new Error(`commands[${i}].anyArgs takes any words after "run", so it has no flags, positional, pin or reviewDir`);
+        if (Object.keys(e.subst ?? {}).length) throw new Error(`commands[${i}].anyArgs cannot be used in an entry with "subst" (a secret could be put into any argument)`);
+      }
       const textDeny = r.textDeny ? new RegExp(r.textDeny, 'i') : null;
       const positionalRe = reviewDir ? new RegExp(`^${reviewDir.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}/[A-Za-z0-9][A-Za-z0-9_-]{0,60}\\.js$`) : r.positionalRe ? new RegExp(r.positionalRe) : PLAIN;
       const valueRe = Object.create(null); for (const [f, re] of Object.entries(r.valueRe ?? {})) valueRe[f] = new RegExp(re);
       const pin = lines(r.pin).map((x) => { if (typeof x?.file !== 'string' || !/^[A-Za-z0-9._\/-]{1,120}$/.test(x.file) || x.file.startsWith('/') || x.file.includes('..') || !/^[0-9a-f]{64}$/.test(x.sha256 ?? '')) throw new Error(`commands[${i}].pin needs {file: relative path, sha256: 64 hex}`); return { file: x.file, sha256: x.sha256 }; });
-      return { valueRe, pin, reviewDir, note: String(r.note ?? '').slice(0, 300), cwd: r.cwd ?? null, run: r.run, tier, flags: lines(r.flags), valueFlags: lines(r.valueFlags), textFlags: lines(r.textFlags), positional: reviewDir ? 1 : Math.min(Math.max(Number(r.positional) || 0, 0), 3), positionalRe, textDeny, textMax: Math.min(Number(r.textMax) || 4000, 8000) };
+      return { anyArgs, valueRe, pin, reviewDir, note: String(r.note ?? '').slice(0, 300), cwd: r.cwd ?? null, run: r.run, tier, flags: lines(r.flags), valueFlags: lines(r.valueFlags), textFlags: lines(r.textFlags), positional: reviewDir ? 1 : Math.min(Math.max(Number(r.positional) || 0, 0), 3), positionalRe, textDeny, textMax: Math.min(Number(r.textMax) || 4000, 8000) };
     });
     return out;
   }
@@ -257,7 +269,17 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
     }
     return { ok: true, plain };
   }
-  const describeRule = (r) => `${r.run.join(' ')}${[...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].length ? ' [' + [...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].join(' ') + ']' : ''}${r.positional ? ` (+${r.positional} arg)` : ''} (${r.tier === 'read' ? 'runs directly' : 'needs approval'})${r.pin.length ? ` [file pinned: ${r.pin.map((x) => x.file).join(', ')}]` : ''}${r.reviewDir ? ` [any ${r.reviewDir}/NAME.js you write there: the user reads its full text on the card and only those exact bytes run, once per approval. It must be self-contained (require only pg, fs, crypto, path, util, assert, buffer, zlib; no relative files, network, child processes, eval or file writes), at most ${REVIEW_MAX_LINES} lines; make it preview by default and write only with --apply]` : ''}${r.note ? ` - ${r.note}` : ''}`;
+  // An anyArgs rule: whatever follows is judged by the user on the card. What is still checked: it starts with a program (so the prefix program takes no more
+  // options: `sudo -k -A -E env` would keep the secret in the environment), its words are plain text, and the walls refuse secret and student paths in any word.
+  function matchAny(rest, c, klass) {
+    if (!rest.length) return { why: 'say the command that follows it' };
+    if (!ANY_HEAD.test(rest[0])) return { why: `the command must start with a program name or an absolute path, not "${rest[0].slice(0, 40)}" (no options or VAR=value before it)` };
+    if (rest.some((a) => a.length > ANY_WORD_MAX || /[\u0000-\u001f\u007f]/.test(a))) return { why: `each word must be plain text of at most ${ANY_WORD_MAX} characters` };
+    const hit = policyHits([rest], klass, { home: c.deviceHome ?? home });
+    if (hit) return { why: `it names ${hit.kind === 'student' ? 'student data' : 'a protected path or secret'} ("${String(hit.arg ?? '').slice(0, 60)}"), which a credential command may never touch` };
+    return { ok: true };
+  }
+  const describeRule = (r) => r.anyArgs ? `${r.run.join(' ')} <any command> (needs approval every time)${r.note ? ` - ${r.note}` : ''}` : `${r.run.join(' ')}${[...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].length ? ' [' + [...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].join(' ') + ']' : ''}${r.positional ? ` (+${r.positional} arg)` : ''} (${r.tier === 'read' ? 'runs directly' : 'needs approval'})${r.pin.length ? ` [file pinned: ${r.pin.map((x) => x.file).join(', ')}]` : ''}${r.reviewDir ? ` [any ${r.reviewDir}/NAME.js you write there: the user reads its full text on the card and only those exact bytes run, once per approval. It must be self-contained (require only pg, fs, crypto, path, util, assert, buffer, zlib; no relative files, network, child processes, eval or file writes), at most ${REVIEW_MAX_LINES} lines; make it preview by default and write only with --apply]` : ''}${r.note ? ` - ${r.note}` : ''}`;
 
   const folder = (c, cwd, klass) => {
     const h = c.deviceHome ?? home, tilde = (p) => (p === '~' ? h : String(p).startsWith('~/') ? `${h}/${String(p).slice(2)}` : String(p));
@@ -414,7 +436,7 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
       const argv = t.tokens; if (!argv.length || argv.length > 40) throw bad('the command must have 1 to 40 words');
       const rule = [...c.commands].sort((x, y) => y.run.length - x.run.length).find((r) => r.run.every((w, i) => argv[i] === w));
       if (!rule) throw bad(`"${argv.slice(0, 3).join(' ')}" is not something credential "${name}" may run. Allowed: ${c.commands.map((r) => r.run.join(' ')).join('; ')}`);
-      const m = matchRule(rule, argv.slice(rule.run.length), c); if (!m.ok) throw bad(`${m.why}. "${rule.run.join(' ')}" accepts: ${describeRule(rule)}`);
+      const m = rule.anyArgs ? matchAny(argv.slice(rule.run.length), c, klass) : matchRule(rule, argv.slice(rule.run.length), c); if (!m.ok) throw bad(`${m.why}. "${rule.run.join(' ')}" accepts: ${describeRule(rule)}`);
       const dir = folder(rule.cwd ? { ...c, cwd: rule.cwd } : c, cwd, klass);
       let use = rule, review = null;
       if (rule.reviewDir) {

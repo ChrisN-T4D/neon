@@ -28,6 +28,8 @@ export const ADDONS = {
   terminal: { label: 'Terminal', note: 'A real shell in the Coding tab (ttyd + tmux inside the container).', default: true },
   browser: { label: 'Browser', note: 'A headless browser Neon can drive, also shown in the Stage Website tab.', default: true },
   websearch: { label: 'Web search', note: 'web_search and web_fetch through the SearXNG container.', default: true, container: 'searxng' },
+  codebaseMemory: { label: 'Codebase memory', note: 'Local code graph and search tools for repository work. Available to assistants in Private mode.', default: true },
+  rea: { label: 'REA reverse engineering', note: 'On-demand investigation tools for software behavior and binaries. Available to assistants in Private mode.', default: true },
   localModel: { label: 'Local model', note: 'A private model for Private mode, chat briefs, Auto Review and screenshot descriptions (Ollama container or any OpenAI-compatible URL).', default: false, container: 'ollama' },
   autoReview: { label: 'Auto Review', requires: ['localModel'], note: 'The local model rates each risky command card (shadow mode first). Needs the local model.', default: false },
   homeAssistant: { label: 'Home Assistant', note: 'Lights, media, climate, to-dos and calendar through your Home Assistant. Paste its token in Settings > Tokens as "homeassistant".', default: false },

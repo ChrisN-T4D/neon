@@ -179,11 +179,11 @@ test('nodePlace asks one info call for the program names and reads versions; sta
   const asked = [];
   const node = nodePlace({ id: 'laptop', nodeOp: async (id, op, args) => { asked.push([id, op, args]); return { clis: { claude: 'claude 2.0.5 (Claude Code)', codex: null } }; } });
   const f = await node.detect(DEFS);
-  assert.deepEqual(asked, [['laptop', 'info', { clis: ['claude', 'codex', 'opencode'] }]]);
-  assert.deepEqual(f, { claude: { version: '2.0.5', path: null }, codex: null, opencode: null });
-  assert.deepEqual(await nodePlace({ id: 'old', nodeOp: async () => ({ os: 'x' }) }).detect(DEFS), { claude: null, codex: null, opencode: null }, 'an older node sends no clis');
+  assert.deepEqual(asked, [['laptop', 'info', { clis: ['claude', 'codex', 'opencode', 'qwen', 'agy'] }]]);
+  assert.deepEqual(f, { claude: { version: '2.0.5', path: null }, codex: null, opencode: null, qwen: null, agy: null });
+  assert.deepEqual(await nodePlace({ id: 'old', nodeOp: async () => ({ os: 'x' }) }).detect(DEFS), { claude: null, codex: null, opencode: null, qwen: null, agy: null }, 'an older node sends no clis');
   const eng = await statusPlace({ status: async () => ({ codex: { installed: true }, opencode: { installed: false } }) }).detect(DEFS);
-  assert.deepEqual(eng, { claude: null, codex: { version: null, path: null }, opencode: null });
+  assert.deepEqual(eng, { claude: null, codex: { version: null, path: null }, opencode: null, qwen: null, agy: null });
   await assert.rejects(() => statusPlace({ status: async () => null }).detect(DEFS), /not answering/);
 });
 

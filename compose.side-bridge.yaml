@@ -26,7 +26,8 @@ services:
   workspace:
     volumes:
       # Canvas course packages (.imscc), the SP27 rebuilds, the empty SP27 shells, the FA26 exports and the Blackboard exports (INVENTORY.md lists them).
-      - { type: bind, source: /home/owner/openclaw-deploy/config/workspace-nova-agent/durable/canvas-packages, target: /home/neon/workspace/reference/canvas-packages, read_only: true, bind: { create_host_path: false } }
+      # Restored 2026-11-27 to ~/work/canvas-packages from the OpenClaw archive (/mnt/storage/archive/openclaw-2026-11-26-final/config.tgz) after OpenClaw was removed.
+      - { type: bind, source: /home/owner/work/canvas-packages, target: /home/neon/workspace/reference/canvas-packages, read_only: true, bind: { create_host_path: false } }
     tmpfs:
       # Another instructor's SP26 5033 course (its INVENTORY says reference only, never ship it): an empty tmpfs hides the folder from the device.
       - /home/neon/workspace/reference/canvas-packages/course-101-sp26-export:ro,size=1m

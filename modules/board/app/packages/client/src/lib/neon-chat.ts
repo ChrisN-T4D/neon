@@ -2,7 +2,8 @@ import type { Task } from '@/types';
 
 // Neon's own address, set when the board image is built (VITE_NEON_URL from ./neon setup).
 const NEON = (((globalThis as { __BOARD__?: { neonUrl?: string } }).__BOARD__?.neonUrl) || (import.meta.env.VITE_NEON_URL as string | undefined) || 'https://neon.localhost').replace(/\/+$/, '');
-const NEON_ORIGINS = new Set([NEON]);
+export const NEON_ORIGIN = new URL(NEON).origin;
+const NEON_ORIGINS = new Set([NEON_ORIGIN]);
 
 /** A card reference, without its description or execution instructions. Nothing is sent automatically. */
 export function chatUrlForTask(task: Task): string {

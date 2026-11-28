@@ -41,6 +41,7 @@ import { upcomingSource, chatSource, boardSource, moneySource } from '../core/ho
 import { HomeAssistant, loadHaConfig } from '../core/home/ha.mjs';
 import { createActions } from '../core/home/actions.mjs';
 import { createGoalsStore, goalsSource } from '../core/home/goals-store.mjs';
+import { createPlansBoard } from '../core/home/plans-board.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { mcpCall, mcpTools } from '../core/home/mcp.mjs';
 import { createCardGate, createRoutingLog } from '../core/chat/card-gate.mjs';
@@ -127,9 +128,11 @@ const PORT = Number(process.env.NEON_PORT || 8791);
 // Tool-scoped tokens, one per engine: each reaches /mcp/shell (the gateway) and nothing else. Created once, kept in a 600 file.
 const ttFile = `${CFG}/tool-tokens.json`;
 const tt = existsSync(ttFile) ? JSON.parse(readFileSync(ttFile, 'utf8')) : {};
-for (const n of ['claude', 'codex', 'opencode', 'directlocal']) tt[n] ??= randomBytes(24).toString('base64url');
+for (const n of ['claude', 'codex', 'opencode', 'qwen', 'agy', 'directlocal']) tt[n] ??= randomBytes(24).toString('base64url');
 writeFileSync(ttFile, JSON.stringify(tt), { mode: 0o600 });
-tokens = { ...tokens, [tt.claude]: { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.codex]: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.opencode]: { user: 'opencode', kind: 'agent', class: lm ? 'local' : 'cloud', scope: 'mcp-shell' }, [tt.directlocal]: { user: 'directlocal', kind: 'agent', class: 'local', scope: 'mcp-shell' } };
+tokens = { ...tokens, [tt.claude]: { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.codex]: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.opencode]: { user: 'opencode', kind: 'agent', class: lm ? 'local' : 'cloud', scope: 'mcp-shell' }, [tt.directlocal]: { user: 'directlocal', kind: 'agent', class: 'local', scope: 'mcp-shell' },
+  // Qwen and Antigravity sign in to their own cloud accounts, so both are cloud callers (Qwen on a local model would need its own local token first).
+  [tt.qwen]: { user: 'qwen', kind: 'agent', class: 'cloud', scope: 'mcp-shell' }, [tt.agy]: { user: 'agy', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } };
 
 // ---- the walls and who may lift them (Settings > Gateway rules, the Admin button, the admin code). All of it lives in the config folder, behind the secret wall.
 const gatewayRulesStore = createRulesStore({ file: `${CFG}/gateway-rules.json`, home: HOME, audit });
@@ -350,6 +353,36 @@ const cardGate = upstreams.board?.tools.length ? createCardGate({ board: (name, 
 // schemas are in no prompt. Neon signs in once: ./neon login moneymatters (the grant is kept in the config folder, behind the secret wall).
 // Tools the server marks read-only run at once; every other tool asks; deleting tools are never callable.
 const catalogs = {};
+// Codebase Memory and REA run in the WORKSPACE container, next to the user's files and away from Neon's secrets (this process holds all of
+// them), reached through that container's node (devices/agents/node/ops/mcp-host.mjs). Their tool lists are snapshots taken when the image
+// was built (tools/mcp-catalogs.mjs): the workspace node dials in after Neon starts, and one version's tool list does not change.
+// Private mode only; a tool that is not read-only asks first, as for every catalog.
+const MCP_CATALOGS = process.env.NEON_MCP_CATALOGS || '/opt/neon/mcp-catalogs', WORKSPACE_NODE = process.env.NEON_WORKSPACE_NODE || 'workspace';
+const workspaceMcp = (server, label) => {
+  const file = `${MCP_CATALOGS}/${server}.json`;
+  if (!existsSync(file)) { console.log(`gateway: ${label} unavailable (no tool list at ${file}; rebuild the image)`); return null; }
+  let tools; try { tools = JSON.parse(readFileSync(file, 'utf8')).tools; } catch (e) { console.log(`gateway: ${label} tool list unreadable (${e.message})`); return null; }
+  if (!Array.isArray(tools) || !tools.length) { console.log(`gateway: ${label} tool list is empty`); return null; }
+  const call = async (name, args) => {
+    let r;
+    try { r = await hub.call(WORKSPACE_NODE, 'mcp', { server, method: 'tools/call', params: { name, arguments: args } }, { timeoutMs: 300000 }); }
+    catch (e) { throw new Error(e.nodeOffline ? `${label} runs in the workspace container, which is not connected right now` : e.message); }
+    const text = (r?.content ?? []).filter((x) => typeof x?.text === 'string').map((x) => x.text).join('\n') || JSON.stringify(r?.structuredContent ?? r ?? {});
+    if (r?.isError) throw new Error(text.slice(0, 500));
+    return text;
+  };
+  return { tools, call };
+};
+if (addon('codebaseMemory')) {
+  const m = workspaceMcp('codebase-memory', 'Codebase Memory');
+  if (m) { catalogs.codebaseMemory = { prefix: 'cbm', label: 'Codebase Memory', askNote: 'Changes the local code index; check the project path before approving.', tools: m.tools, localOnly: true, call: m.call };
+    console.log(`gateway: Codebase Memory: ${m.tools.length} tools behind cbm_find / cbm_describe / cbm_call (Private mode only, in the workspace container)`); }
+}
+if (addon('rea')) {
+  const m = workspaceMcp('rea', 'REA');
+  if (m) { catalogs.rea = { prefix: 'rea', label: 'REA reverse engineering', askNote: 'Investigates a software target; check the target and operation before approving.', tools: m.tools, localOnly: true, call: m.call };
+    console.log(`gateway: REA: ${m.tools.length} tools behind rea_find / rea_describe / rea_call (Private mode only, in the workspace container)`); }
+}
 const mmMod = config.modules?.moneyMatters ?? {}, MM_URL = (mmMod.mode === 'external' && mmMod.url) || process.env.NEON_MONEYMATTERS_URL || ''; // yours (Settings > Add-ons), or the bundled one's
 if (addon('moneyMatters') && MM_URL) {
   const cfg = { url: `${MM_URL.replace(/\/$/, '')}/mcp`, token: createOAuthToken({ file: `${CFG}/oauth/moneymatter.json` }).token, session: true, timeoutMs: 60000 };
@@ -440,7 +473,7 @@ const sources = {
   ...(addon('moneyMatters') ? { money: moneySource({
     glance: (() => { try { const u = new URL(config.modules?.moneyMatters?.glanceUrl); return /^https?:$/.test(u.protocol) ? (name, args) => mcpCall({ url: u.href, token: null, name, args, session: true, timeoutMs: 20000 }) : null; } catch { return null; } })(),
     bills: catalogs.moneymatter?.cfg ? async () => { const c = catalogs.moneymatter.cfg; return mcpCall({ url: c.url, token: await c.token(), name: 'get_upcoming_subscription_payments', args: { limit: 40 }, session: true, timeoutMs: 30000 }); } : null }) } : {}),
-  goals: goalsSource({ store: goals, ha }),
+  goals: goalsSource({ store: goals, ha, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null }),
   ...(upstreams.board?.tools.length ? { board: boardSource({ call: (name, args) => boardMcp(name, args, 20000) }) } : {}),
   chat: chatSource(() => ({ ...(srv?.chat?.status ?? {}), label: (srv?.chat?.status?.runners ?? []).find((r) => r.id === srv?.chat?.status?.runner)?.label })),
   asks: async () => asks.open(), watches: async () => scheduler.list(),
@@ -522,7 +555,7 @@ if (WB) { const u = new URL(WB.url); proxies.push(createProxy({ prefix: '/wb', h
 // One Writing document session: its own state, working folder, event log, model threads and tool tokens (see chat/document-sessions.mjs).
 const documentChat = WB ? ({ publish, history, session, user, path, dir, mintToken }) => {
   mkdirSync(`${dir}/cwd`, { recursive: true });
-  let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', 'direct-local': 'directlocal' };
+  let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
   const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
   return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), workbench, binding: { path, user }, session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
 } : null;
@@ -568,7 +601,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instru
     if (addon('connections')) for (const [name, uses] of Object.entries(connectionTokenWants(config.modules?.connections))) add(name, uses);
     return wanted;
   } },
-  dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
+  dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
     cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups` });
 const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[0]; // upgrade = WebSockets (the terminal)
 // Inside the container this listens on the container's own interface; only Traefik on the compose network reaches it (no port is published).

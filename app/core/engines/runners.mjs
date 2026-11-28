@@ -4,6 +4,8 @@ import { ClaudeRunner } from './runners/claude.mjs';
 import { CodexRunner } from './runners/codex.mjs';
 import { CodexAppRunner } from './runners/codex-app.mjs';
 import { OpenCodeRunner } from './runners/opencode.mjs';
+import { QwenRunner } from './runners/qwen.mjs';
+import { AgyRunner } from './runners/agy.mjs';
 import { OpenCodeV2Runner } from './runners/opencode-v2.mjs';
 import { DirectLocalRunner, createThreadStore } from './runners/direct-local.mjs';
 
@@ -17,7 +19,9 @@ export const RUNNER_INFO = {
   // path = images shown, other files at a read-only path inside its sandbox, text = text and PDF text only (cannot see images)
   'claude-code': { label: 'Claude', klass: 'cloud', attach: 'native', note: 'Fast. Same tools and access as the others; shows its thinking summary; cannot touch private data. Sees images and PDFs.' },
   codex: { label: 'Codex', klass: 'cloud', attach: 'path', note: 'Cloud. Same tools and access as the others; cannot touch private data. Sees images, reads other files.' },
-  opencode: { label: 'OpenCode', klass: 'local', attach: 'text', note: 'On the local model it is private (the only engine that may touch private data); with a cloud model picked in Engine roles it counts as cloud. Reads text and PDF text; cannot see images.' },
+  opencode: { label: 'OpenCode', klass: 'local', attach: 'text', note: 'On the local model it is private; with a cloud model picked in Engine roles it counts as cloud. Reads text and PDF text; cannot see images.' },
+  qwen: { label: 'Qwen', klass: 'cloud', attach: 'text', note: 'Cloud, or private on a local/ model (it then counts as local, like OpenCode). Runs in the engines container with the same tools and access as the others. Reads text and PDF text; cannot see images.' },
+  agy: { label: 'Antigravity', klass: 'cloud', attach: 'text', note: "Google's Antigravity CLI. Cloud only. Runs in the engines container with the same tools and access as the others; its own run_command shows as the shell chip. Reads text and PDF text; cannot see images." },
 };
 
 // Every assistant gets exactly ONE MCP server: the shell's gateway (shellMcp = { url, tokens: { claude, codex, opencode } }, one tool-scoped
@@ -36,15 +40,18 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
   const ocGlobal = existsSync(ocFile) ? JSON.parse(readFileSync(ocFile, 'utf8')) : {};
   const ocAuth = `${home}/.local/share/opencode/auth.json`;
   const LOCAL_ID = localModel?.model ? `local/${localModel.model}` : null;
-  const ocProviders = { ...(ocGlobal.provider ?? {}), ...(localModel?.model ? { local: { npm: '@ai-sdk/openai-compatible', name: 'Local model', options: { baseURL: localModel.baseUrl, ...(localModel.apiKey ? { apiKey: localModel.apiKey } : {}) }, models: { [localModel.model]: { name: localModel.model } } } } : {}) };
+  // headerTimeout: false. OpenCode 2.x gives up after 5 minutes without response headers ("fetch failed"), and a local model reading a fresh,
+  // tool-heavy prompt can take longer than that. The chat manager's own stall watchdog (stallLocalMs) is the one limit for local runs.
+  const ocProviders = { ...(ocGlobal.provider ?? {}), ...(localModel?.model ? { local: { npm: '@ai-sdk/openai-compatible', name: 'Local model', options: { baseURL: localModel.baseUrl, headerTimeout: false, ...(localModel.apiKey ? { apiKey: localModel.apiKey } : {}) }, models: { [localModel.model]: { name: localModel.model } } } } : {}) };
   const ocDefault = LOCAL_ID ?? ocGlobal.model ?? '';
 
   // One set of engine factories for one set of tokens. The main chat uses the shell's own three tokens; each Writing document session gets its OWN
   // config files and tokens (forSession below), so every tool call an engine makes can be traced to the session it belongs to (a document's
   // tools, approval cards and answers never reach the main chat). A document session also gets its own Codex home, so its model threads are its own.
-  const build = (tokens, { suffix = '', codexHome = `${dataDir}/codex-home`, ocConfig = `${dataDir}/opencode-home/opencode.json`, workdir = cwd } = {}) => {
+  const build = (tokens, { suffix = '', codexHome = `${dataDir}/codex-home`, ocConfig = `${dataDir}/opencode-home/opencode.json`, qwenDir = `${dataDir}/qwen-home`, workdir = cwd } = {}) => {
     mkdirSync(workdir, { recursive: true }); // the sandbox's working folder and HOME: one per document session, so no writable folder is shared between conversations
     const shellHeaders = (who) => ({ Authorization: `Bearer ${tokens[who]}` });
+    const b64 = (t) => Buffer.from(t).toString('base64');
     // ---- Claude Code: no built-in tools at all; only the gateway
     const claudeMcp = `${cfgDir}/chat-mcp${suffix}.json`;
     writeFileSync(claudeMcp, JSON.stringify({ mcpServers: { shell: { type: 'http', url: shellMcp.url, headers: shellHeaders('claude') } } }), { mode: 0o600 });
@@ -76,11 +83,34 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
       env: { PATH: SAFE_PATH, HOME: workdir, OPENCODE_CONFIG: ocConfig, XDG_DATA_HOME: `${ocHome}/data`, XDG_CONFIG_HOME: `${ocHome}/config`, XDG_CACHE_HOME: `${ocHome}/cache`, LANG: 'C.UTF-8' },
     });
 
+    // ---- Qwen Code: its sign-in and its provider stay in the engines container's own ~/.qwen, as `./neon login qwen` left them (the
+    // subscription credential is opened with O_NOFOLLOW, so it cannot be linked into another folder, and the chosen provider lives in that
+    // folder's settings.json). Neon adds ONE layer per run: Qwen's system settings (QWEN_CODE_SYSTEM_SETTINGS_PATH, which sits above the
+    // user's), holding only the gateway. It is trusted because headless Qwen declines any tool that would need its own confirmation (nobody
+    // can answer it), which would leave it with no tools at all; the gateway raises Neon's approval cards itself, the same rule as Codex's
+    // approval_mode. QWEN_RUNTIME_DIR keeps each conversation's sessions (and so --resume) apart.
+    const qwenSys = `${qwenDir}/system-settings.json`;
+    const qwenCfg = { mcpServers: { shell: { httpUrl: shellMcp.url, headers: shellHeaders('qwen'), trust: true, timeout: 900000 } } };
+    const qwenLaunch = (_bin, args, { files = [] } = {}) => ({
+      bin: 'qwen', args, env: { QWEN_CODE_SYSTEM_SETTINGS_PATH: qwenSys, QWEN_RUNTIME_DIR: `${qwenDir}/runtime`, LANG: 'C.UTF-8' },
+      files: [{ path: qwenSys, b64: b64(JSON.stringify(qwenCfg)), keep: true }, ...files.map((f) => ({ path: f }))],
+    });
+
+    // ---- Antigravity (agy): its MCP servers live at ONE fixed path (~/.gemini/config/mcp_config.json) with no override, so the file is written
+    // for each run and removed after it. Same rule as the others: one server, the shell gateway. That also means two agy runs at once would share it.
+    // In print mode agy never asks: a tool its rules do not allow is soft-denied and the run goes on. So the gateway's tools are allowed by
+    // name (mcp(shell/*)); every one of them still goes through Neon's own approval cards. agy's built-in tools keep its print-mode default
+    // (edits and safe commands inside the engines container, which holds no user files; risky ones refused). Neon owns this settings file.
+    const agyMcp = { mcpServers: { shell: { disabled: false, serverUrl: shellMcp.url, headers: shellHeaders('agy'), timeoutSeconds: 900 } } };
+    const agySettings = { permissions: { allow: ['mcp(shell/*)'] } };
+    const agyLaunch = (_bin, args) => ({ bin: 'agy', args, env: { LANG: 'C.UTF-8' },
+      files: [{ path: `${home}/.gemini/config/mcp_config.json`, b64: b64(JSON.stringify(agyMcp)) },
+        { path: `${home}/.gemini/antigravity-cli/settings.json`, b64: b64(JSON.stringify(agySettings)), keep: true }] });
+
     const directThreads = localModel ? createThreadStore(`${dataDir}/direct-local-threads${suffix}`) : null;
     const direct = () => new DirectLocalRunner({ baseUrl: localModel.baseUrl, model: localModel.model, apiKey: localModel.apiKey, gatewayUrl: shellMcp.url, gatewayToken: tokens.directlocal, threads: directThreads });
 
     if (engines) { // the same configs, shipped with each run to the engines container; attachments only for that run
-      const b64 = (t) => Buffer.from(t).toString('base64');
       const remote = (make, launchFor) => () => {
         let files = []; const r = make((bin, args, extra) => { const L = launchFor(bin, args, extra ?? {}); files = L.files; return L; });
         const start = r.start.bind(r); r.start = (o) => start({ ...o, spawnImpl: (bin, args, opts) => engines.spawn(bin, args, { ...opts, files }) }); return r;
@@ -93,6 +123,8 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
           files: [{ path: `${codexHome}/config.toml`, b64: b64(codexToml), keep: true }, ...files.map((f) => ({ path: f }))] })),
         opencode: remote((launch) => new OpenCodeV2Runner({ launch, model: ocDefault }), (_bin, args) => ({ bin: 'opencode-bridge', args,
           env: { OPENCODE_CONFIG: ocConfig, XDG_CONFIG_HOME: `${ocHome}/config`, XDG_CACHE_HOME: `${ocHome}/cache`, LANG: 'C.UTF-8' }, files: [{ path: ocConfig, b64: b64(ocJson), keep: true }] })),
+        qwen: remote((launch) => new QwenRunner({ launch, model: '' }), qwenLaunch),
+        agy: remote((launch) => new AgyRunner({ launch }), agyLaunch),
       };
     }
     return {
@@ -107,11 +139,13 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
   const forSession = (id, tokens) => {
     if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) throw new Error('bad session id');
     mkdirSync(`${dataDir}/document-runners`, { recursive: true, mode: 0o700 });
-    return build(tokens, { suffix: `-${id}`, codexHome: `${dataDir}/document-runners/codex-${id}`, ocConfig: `${dataDir}/document-runners/opencode-${id}.json`, workdir: `${dataDir}/document-runners/cwd-${id}` });
+    return build(tokens, { suffix: `-${id}`, codexHome: `${dataDir}/document-runners/codex-${id}`, ocConfig: `${dataDir}/document-runners/opencode-${id}.json`, qwenDir: `${dataDir}/document-runners/qwen-${id}`, workdir: `${dataDir}/document-runners/cwd-${id}` });
   };
   const remoteAvail = (st) => ({
     codex: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.codex?.installed ? { ok: false, reason: 'codex is not installed' } : !st.codex.loggedIn ? { ok: false, reason: 'codex is not logged in (./neon login codex)' } : { ok: true },
     opencode: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.opencode?.installed ? { ok: false, reason: 'opencode is not installed' } : !ocDefault ? { ok: false, reason: 'no model: turn on the local model add-on or give OpenCode a model in Engine roles' } : { ok: true },
+    qwen: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.qwen?.installed ? { ok: false, reason: 'qwen is not installed (rebuild the image)' } : !st.qwen.loggedIn ? { ok: false, reason: 'qwen is not logged in (./neon login qwen)' } : { ok: true },
+    agy: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.agy?.installed ? { ok: false, reason: 'agy is not installed (rebuild the image with AGY_URL)' } : !st.agy.loggedIn ? { ok: false, reason: 'agy is not signed in (./neon login agy)' } : { ok: true },
   });
   const available = {
     'direct-local': localModel?.baseUrl && localModel?.model ? { ok: true } : { ok: false, reason: 'configure the local model first' },
@@ -119,9 +153,12 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
       : !(which.claude || existsSync(`${home}/.claude/.credentials.json`) || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN) ? { ok: false, reason: 'claude is not logged in (./neon login claude)' } : { ok: true },
     codex: !canNs ? { ok: false, reason: 'needs user namespaces for its sandbox' } : !existsSync(bins.codex) ? { ok: false, reason: 'codex is not installed' } : !existsSync(`${home}/.codex/auth.json`) ? { ok: false, reason: 'codex is not logged in (./neon login codex)' } : { ok: true },
     opencode: !canNs ? { ok: false, reason: 'needs user namespaces for its sandbox' } : !existsSync(bins.opencode) ? { ok: false, reason: 'opencode is not installed' } : !ocDefault ? { ok: false, reason: 'no model: turn on the local model add-on or give OpenCode a model in Engine roles' } : { ok: true },
+    // Qwen and Antigravity live in the engines container only: their CLIs and their sign-ins belong there (engineering uniform with Codex).
+    qwen: { ok: false, reason: 'runs in the engines container only' },
+    agy: { ok: false, reason: 'runs in the engines container only' },
   };
   if (engines) Object.assign(available, remoteAvail(engines.status));
-  const order = localModel?.runner === 'direct' ? ['direct-local', 'claude-code', 'codex', 'opencode'] : ['claude-code', 'codex', 'opencode', 'direct-local'];
+  const order = localModel?.runner === 'direct' ? ['direct-local', 'claude-code', 'codex', 'opencode', 'qwen', 'agy'] : ['claude-code', 'codex', 'opencode', 'qwen', 'agy', 'direct-local'];
   const info = order.map((id) => ({ id, ...RUNNER_INFO[id], ...available[id] }));
   // Docker: the engines' sign-ins can change at any time (./neon login codex), so the shell re-reads the agent's status and updates these rows in place.
   const refresh = (st) => { const a = remoteAvail(st); for (const row of info) if (a[row.id]) { delete row.reason; Object.assign(row, a[row.id]); } };

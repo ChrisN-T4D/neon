@@ -3,7 +3,7 @@
 #   ./neon setup          first-time setup (asks questions; safe to run again, keeps existing secrets)
 #   ./neon addons         pick add-ons again (the selector), then applies them
 #   ./neon up | down | restart | logs [service] | status
-#   ./neon login claude|codex|opencode     sign an engine in (once; the sign-in stays in the neon-home volume)
+#   ./neon login claude|codex|opencode|qwen|agy   sign an engine in (once; the sign-in stays in the neon-home volume)
 #   ./neon user add NAME | user passwd NAME     manage Authelia accounts
 #   ./neon model pull NAME                 download a model into the ollama add-on
 #   ./neon codes                           show Authelia's one-time codes (registering an authenticator app; there is no mail server)
@@ -50,7 +50,7 @@ secret_file() { # secret_file PATH [length]: create once, never overwrite
   [ -s "$1" ] && return 0; umask 077; mkdir -p "$(dirname "$1")"; rand "${2:-64}" > "$1"; [ -s "$1" ] || die "could not create $1"
 }
 
-ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud gmail memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer)
+ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud gmail memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer codebaseMemory rea)
 ADDON_LABELS=("Terminal (a shell in the Coding tab)" "Browser (a headless browser Neon can drive)" "Web search (SearXNG container)" \
   "Local model (Ollama container or your own OpenAI-compatible server; Private mode)" "Auto Review (local model rates risky commands; needs Local model)" \
   "Home Assistant (lights, media, to-dos, calendar)" "Nextcloud (read-only file access)" "Email (your Gmail accounts: receipts, bills, confirmations; sending and trash are switches you turn on later)" \
@@ -59,8 +59,9 @@ ADDON_LABELS=("Terminal (a shell in the Coding tab)" "Browser (a headless browse
   "Maintenance channel (Omnigent: a separate two-factor way in for repairs when Neon is broken; needs its own address)" \
   "Railway module (your Railway projects through the railway_api tool; changes ask first)" "Connections module (other MCP servers you attach; set up in config/modules.json)" \
   "Site map module (a guide you write to where things live, for every engine; config/site-map.md)" "Rental module (your rental app as a Stage tab)" \
-  "Dev previews module (your dev servers shown in Neon behind its sign-in; config/modules.json)" "Room organizer module (tidy a room with Neon; photos stay on the local model; needs Local model)")
-ADDON_DEFAULT=(y y y n n n n n y n n n n n y n n n n n n)
+  "Dev previews module (your dev servers shown in Neon behind its sign-in; config/modules.json)" "Room organizer module (tidy a room with Neon; photos stay on the local model; needs Local model)" \
+  "Codebase memory (code graph and search over your workspace repositories; Private mode)" "REA reverse engineering (investigate software and binaries in the workspace; Private mode, changes ask first)")
+ADDON_DEFAULT=(y y y n n n n n y n n n n n y n n n n n n y y)
 
 select_addons() { # the selector: switch add-ons by number, Enter when done. Uses and sets ADDONS (comma list).
   local cur=",${ADDONS:-},"; declare -a on=()
@@ -398,7 +399,7 @@ cmd_setup() {
   write_files
   say "Done. Next:"
   say "  ./neon up                 build and start"
-  say "  ./neon login claude       (and/or codex, opencode) sign the engines in"
+  say "  ./neon login claude       (and/or codex, opencode, qwen, agy) sign the engines in"
   if [ "$TLS_MODE" = selfsigned ]; then say "  Point $NEON_HOST, $AUTH_HOST and $BOARD_HOST at this machine (DNS or /etc/hosts). The certificate is self-signed: your browser will warn once."; fi
   say "  Then open https://$NEON_HOST"
   say "  Open Settings > Tokens > Connection setup for a guided list of credentials needed by enabled connections."
@@ -437,6 +438,8 @@ case "${1:-help}" in
       claude) compose_cmd exec -it neon claude ;; # type /login inside, then /exit
       codex) compose_cmd exec -it engines codex login --device-auth ;;
       opencode) compose_cmd exec -it engines opencode auth login ;;
+      qwen) compose_cmd exec -it engines qwen ;;                  # sign in at its prompt, then /quit
+      agy) compose_cmd exec -it -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/neon-dbus/bus -e XDG_RUNTIME_DIR=/tmp/neon-dbus engines agy ;; # open the address it prints, paste the code back, then /exit
       board-claude) compose_cmd exec -it board claude ;;           # the Job Board's own agents have their own sign-ins
       board-codex) compose_cmd exec -it board codex login --device-auth ;;
       board-opencode) compose_cmd exec -it board opencode auth login ;;
@@ -447,7 +450,7 @@ case "${1:-help}" in
         docker compose exec -it neon node /opt/neon/app/tools/oauth-login.mjs moneymatter start --redirect "https://$(envget NEON_HOST)/oauth/callback/moneymatter"
         read -r -p "Paste the whole address your browser ended on: " landed
         docker compose exec -T -e LANDED="$landed" neon sh -c 'node /opt/neon/app/tools/oauth-login.mjs moneymatter finish "$LANDED"' && say "Signed in. Run ./neon restart so the Money Matters tools appear." ;;
-      *) die "usage: ./neon login claude|codex|opencode|board-claude|board-codex|board-opencode|maint-claude|maint-codex|maint-opencode|moneymatters" ;;
+      *) die "usage: ./neon login claude|codex|opencode|qwen|agy|board-claude|board-codex|board-opencode|maint-claude|maint-codex|maint-opencode|moneymatters" ;;
     esac ;;
   user)
     need_docker; [ -n "${3:-}" ] || die "usage: ./neon user add|passwd NAME"

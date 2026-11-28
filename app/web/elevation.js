@@ -31,6 +31,7 @@
     const on = !!(st && st.active && remaining() > 0);
     btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     btn.textContent = on ? `${st.scopes.includes('unattended') ? 'Unattended' : 'Admin'} · ${left(remaining())}` : 'Admin';
+    btn.dataset.left = on ? left(remaining()) : ''; // the phone app's narrow header shows only this (app.css)
     btn.title = on ? `Admin elevation is on until ${clock(st.until)}` : 'Admin elevation: lift some walls for a few minutes';
   }
   const sig = (s) => (s ? `${s.active}|${s.until}|${s.scopes}` : '');

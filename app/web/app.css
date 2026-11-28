@@ -276,6 +276,14 @@ body.bare .tabs { display: none; }
   .in-app.phone-shell-compact .top .split-switch .btn{min-height:30px;padding:3px 8px;font-size:.7rem;border:0;border-radius:5px;background:transparent;color:var(--muted)}
   .in-app.phone-shell-compact .top .split-switch .btn.on{background:var(--accent-soft);color:var(--accent);font-weight:700}
   .in-app.phone-shell-compact .top #refresh,.in-app.phone-shell-compact .top>a[href='/auth/logout'],.in-app.phone-shell-compact .top #who{display:none}
+  /* The row only has room for brand, chip, switch and gear. Settings is the gear's "Gateway settings"; Admin moves into the gear menu and comes back
+     here only while a grant is running, as a small countdown. Anything that still does not fit is clipped instead of widening the whole page
+     (a too-wide row made the WebView lay the page out wider than the screen, pushing the gear, the chat box and Send off the right edge). */
+  .in-app.phone-shell-compact .top #settings-open,.in-app.phone-shell-compact .top .elev-btn:not(.on){display:none}
+  .in-app.phone-shell-compact .top .elev-btn.on{min-height:30px;padding:3px 7px;font-size:0;white-space:nowrap;flex:none}
+  .in-app.phone-shell-compact .top .elev-btn.on::after{content:"🔓 " attr(data-left);font-size:.7rem}
+  .in-app.phone-shell-compact .top{overflow-x:clip}
+  .in-app.phone-shell-compact .top .phone-gear{flex:none}
   .in-app.phone-shell-compact .top .sp{order:5;display:none}
   .in-app.phone-shell-compact .chatpage{padding:2px 4px 4px}
   .in-app.phone-shell-compact .neon-form{gap:4px;padding:5px 6px;padding-bottom:calc(5px + var(--sab))}
@@ -422,6 +430,7 @@ details.fold>.row{margin-top:6px}
 .home .hero{display:flex;align-items:center;gap:18px}
 .home .hero .nsprite{--k:.85}
 .home .hero-t{display:grid;gap:4px;min-width:0}
+.home .plans-entry{font-size:.8rem;color:var(--accent);width:max-content}
 .home h1{font-size:clamp(1.5rem,1.1rem + 1.6vw,2.15rem);font-weight:650;letter-spacing:-.022em;line-height:1.15}
 .home .brief{margin:2px 0 0;font-size:clamp(1.02rem,.95rem + .35vw,1.25rem);line-height:1.45;max-width:46ch;text-wrap:pretty}
 .home .asof{margin:0;color:var(--muted);font-size:.8rem}

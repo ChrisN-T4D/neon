@@ -10,6 +10,8 @@ export const CLI_DEFS = [
   { id: 'claude', label: 'Claude', bins: ['claude'] },
   { id: 'codex', label: 'Codex', bins: ['codex'] },
   { id: 'opencode', label: 'OpenCode', bins: ['opencode'] },
+  { id: 'qwen', label: 'Qwen', bins: ['qwen'] },
+  { id: 'agy', label: 'Antigravity', bins: ['agy'] },
 ];
 export const BIN_NAME = /^[a-z0-9][a-z0-9._-]{0,31}$/i; // a name sent to a node must be a plain program name
 

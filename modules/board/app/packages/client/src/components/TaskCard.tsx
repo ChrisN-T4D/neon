@@ -19,6 +19,7 @@ import { getAgentDisplay } from '@/lib/agent-config';
 import { getPriorityDisplay } from '@/lib/priority-config';
 import { cn, formatDuration } from '@/lib/utils';
 import { openTaskInChat } from '@/lib/neon-chat';
+import { useGoalLinks } from '@/lib/neon-goals';
 
 
 const agentStatusConfig: Record<
@@ -60,6 +61,7 @@ function TaskCardComponent({ task, onClick, isDragOverlay = false, onEdit, onDel
       disabled: task.archived || isDragOverlay // The overlay is presentational; don't register a second draggable.
     });
   const agentDisplay = task.agentType ? getAgentDisplay(task.agentType) : undefined;
+  const linkedGoals = useGoalLinks().filter((link) => link.projectId === task.projectId && link.cardId === task.id);
 
   // Suppress click that fires immediately after a drag ends
   const wasDragging = useRef(false);
@@ -206,6 +208,15 @@ function TaskCardComponent({ task, onClick, isDragOverlay = false, onEdit, onDel
         <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground">
           {task.description}
         </p>
+
+        {linkedGoals.length > 0 && (
+          <div className="mt-2 flex min-w-0 items-center gap-1" title={linkedGoals.map((link) => `${link.goalTitle} · ${link.objectiveText}`).join('\n')}>
+            <span className="max-w-full truncate rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] text-violet-700 dark:text-violet-300">
+              Goal: {linkedGoals[0].goalTitle} · {linkedGoals[0].objectiveText}
+            </span>
+            {linkedGoals.length > 1 && <span className="shrink-0 text-[10px] text-muted-foreground">+{linkedGoals.length - 1}</span>}
+          </div>
+        )}
 
         {/* Footer */}
         <div className="mt-3 flex items-center justify-between">

@@ -115,6 +115,12 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
           if (parts[2] === 'helper' && req.method === 'POST') return json(res, 200, await engineControl.helper(await body(req, 1000)) ?? { ok: false, error: 'host helper is not running' });
           if (parts[2] === 'local-test' && req.method === 'POST') return json(res, 200, await engineControl.testLocal());
           if (parts[2] === 'local' && req.method === 'PUT') return json(res, 200, await engineControl.saveLocalModel(await body(req, 10000)));
+          // Qwen on OpenRouter (Settings > Engines > Qwen). The key goes to the engines container once; it is never sent back or written to the audit.
+          if (parts[2] === 'qwen' && parts[3] === 'openrouter') {
+            if (parts[4] === 'models' && req.method === 'GET') return json(res, 200, { models: await engineControl.openRouterModels() });
+            if (!parts[4] && req.method === 'PUT') { const r = await engineControl.connectQwenOpenRouter(await body(req, 10000)); audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'engines', op: 'qwen-openrouter-connect', summary: r.model ?? '' }); return json(res, 200, r); }
+            if (!parts[4] && req.method === 'DELETE') { const r = await engineControl.disconnectQwenOpenRouter(); audit?.({ at: new Date().toISOString(), caller: who.user, tool: 'engines', op: 'qwen-openrouter-disconnect', summary: '' }); return json(res, 200, r); }
+          }
         } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300) }); }
         return json(res, 404, { error: 'not found' });
       }

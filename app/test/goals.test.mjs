@@ -7,6 +7,8 @@ import { createGoalsStore, goalsSource, sendObjective } from '../core/home/goals
 import { register } from '../core/gateway/tools/goals.mjs';
 import { createActions } from '../core/home/actions.mjs';
 import { buildHome } from '../core/home/home.mjs';
+import { createPlansBoard, listBoardCards } from '../core/home/plans-board.mjs';
+import { plansRoutes } from '../core/server/routes/plans.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'goals-'));
 // A to-do list that behaves like Home Assistant's: add_item returns nothing, get_items lists by status.
@@ -126,4 +128,80 @@ test('the Home action and the chat tools work on the same store, and every chang
     assert.ok(!bare.has('objective_send'));
     await assert.rejects(() => createActions({ ha: { todos: [] }, goals: s }).goalSend({ goal: id, objective: obj }, 'owner'), /no to-do list is connected/);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test('Board links use exact IDs, stay unique across objectives, and reflect Board state without completing an objective', async () => {
+  const dir = tmp();
+  try {
+    const s = createGoalsStore({ dir });
+    const g = s.add({ title: 'Improve Neon', objectives: ['Show agent activity', 'Improve mobile layout'] });
+    const projectId = 'neonboard', cardId = 'card1234';
+    let columnId = 'review';
+    const call = async (name, args) => JSON.stringify(name === 'board_projects' ? [{ id: projectId, name: 'Neon', cards: { total: 2 } }] : [
+      { id: cardId, title: 'Activity view', columnId, agentStatus: 'complete' },
+      { id: 'card5678', title: 'Mobile layout', columnId: 'backlog', agentStatus: 'idle' },
+    ]);
+    const plans = createPlansBoard({ store: s, board: call });
+    await plans.link({ goal: g.id, objective: g.objectives[0].id, projectId, cardId }, 'owner');
+    await plans.link({ goal: g.id, objective: g.objectives[0].id, projectId, cardId }, 'owner');
+    assert.equal(s.get(g.id).objectives[0].cards.length, 1, 'link is idempotent');
+    await assert.rejects(() => plans.link({ goal: g.id, objective: g.objectives[1].id, projectId, cardId }), (e) => e.status === 409);
+    await assert.rejects(() => plans.link({ goal: g.id, objective: g.objectives[1].id, projectId, cardId: 'missing9' }), (e) => e.status === 404);
+    assert.throws(() => s.linkCard(g.id, g.objectives[0].id, { projectId: '../oops', cardId }), (e) => e.status === 400);
+    let view = await plans.snapshot();
+    assert.equal(view.boardAvailable, true);
+    assert.equal(view.goals[0].objectives[0].cards[0].columnId, 'review');
+    assert.equal(view.goals[0].objectives[0].done, false, 'a card in review does not complete its objective');
+    assert.deepEqual(view.unlinked.map((c) => c.cardId), ['card5678']);
+    columnId = 'done'; view = await plans.snapshot();
+    assert.equal(view.goals[0].objectives[0].cards[0].columnId, 'done');
+    assert.equal(view.goals[0].objectives[0].done, false, 'even a Done card does not decide the outcome');
+    plans.unlink({ goal: g.id, objective: g.objectives[0].id, projectId, cardId }, 'owner');
+    assert.equal((await plans.snapshot()).unlinked.length, 2);
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test('Board pagination is followed and saved card links remain visible when the Board goes down', async () => {
+  const dir = tmp();
+  try {
+    const s = createGoalsStore({ dir }), g = s.add({ title: 'Ship', objectives: ['First'] });
+    s.linkCard(g.id, g.objectives[0].id, { projectId: 'project1', cardId: 'card1234' });
+    const calls = [];
+    const call = async (name, args) => {
+      calls.push([name, args]);
+      if (name === 'board_projects') return JSON.stringify([{ id: 'project1', name: 'Project' }]);
+      return JSON.stringify(args.offset === 0 ? [{ id: 'card1234', title: 'First', columnId: 'in-progress' }, { more: true, nextOffset: 1 }] : [{ id: 'card5678', title: 'Second', columnId: 'backlog' }]);
+    };
+    assert.equal((await listBoardCards(call)).length, 2);
+    assert.deepEqual(calls.filter(([name]) => name === 'board_list_cards').map(([, args]) => args.offset), [0, 1]);
+    const offline = createPlansBoard({ store: s, board: async () => { throw new Error('offline'); } });
+    const view = await offline.snapshot();
+    assert.equal(view.boardAvailable, false);
+    assert.equal(view.goals[0].objectives[0].cards[0].cardId, 'card1234');
+    assert.equal(view.goals[0].objectives[0].cards[0].title, 'Card status unavailable');
+    await assert.rejects(() => offline.link({ goal: g.id, objective: g.objectives[0].id, projectId: 'project1', cardId: 'card1234' }));
+
+    const homeCalls = [];
+    const homeBoard = async (name, args) => {
+      homeCalls.push([name, args]);
+      if (name === 'board_projects') return JSON.stringify([{ id: 'project1', name: 'Project' }]);
+      return JSON.stringify([{ id: 'card1234', title: 'First', columnId: 'review', agentStatus: 'complete' }]);
+    };
+    const home = await goalsSource({ store: s, ha: null, board: homeBoard })();
+    assert.equal(home.items[0].objectives[0].cards[0].columnId, 'review');
+    assert.equal(homeCalls.filter(([name]) => name === 'board_list_cards').length, 1);
+    assert.equal(homeCalls[1][1].card, 'card1234', 'Home resolves only linked cards');
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+test('Plans routes are UI-only and link edits invalidate Home', async () => {
+  const cache = { home: {} }, calls = [];
+  const plans = { snapshot: async () => ({ goals: [], unlinked: [], boardAvailable: true }), link: async (v, user) => { calls.push([v, user]); return { ok: true }; }, unlink: () => ({ ok: true }) };
+  const ctx = { plans, cache, body: async () => ({ goal: 'goal123', objective: 'obj1234', projectId: 'proj123', cardId: 'card1234' }), json: (_res, code, value) => ({ code, value }) };
+  const req = (method) => ({ method }), ui = { kind: 'ui', user: 'owner' };
+  assert.equal((await plansRoutes(ctx, { req: req('GET'), res: {}, parts: ['plans'], who: { kind: 'agent' } })).code, 403);
+  assert.equal((await plansRoutes(ctx, { req: req('GET'), res: {}, parts: ['plans'], who: ui })).value.boardAvailable, true);
+  assert.equal((await plansRoutes(ctx, { req: req('POST'), res: {}, parts: ['plans', 'link'], who: ui })).code, 200);
+  assert.equal(cache.home, null);
+  assert.equal(calls[0][1], 'owner');
 });

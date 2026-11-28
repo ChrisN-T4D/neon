@@ -522,3 +522,56 @@ test('remote device: a pinned script is still checked HERE against the file at t
   const blind = setup((home) => ({ blind: { ...REMOTE(home)['host-pinned'], deviceHome: '/home/ana' } }));
   assert.throws(() => onHost(blind, 'blind', 'node tools/sync-products.js'), /does not exist in/);
 });
+
+// ---- anyArgs: a credential whose every use the user reads on its card (sudo on a host). Any words may follow the prefix, but only ever with a card.
+const SUDO = {
+  'host-sudo': { description: 'root on the host', device: 'host', deviceHome: '/home/ana', cwd: '~', env: { NEON_SUDO_PASSWORD: 'file:~/shop/.railway-deploy/project-token' },
+    set: { SUDO_ASKPASS: '/usr/local/libexec/neon-askpass', PATH: '/usr/sbin:/usr/bin:/sbin:/bin' },
+    commands: [{ run: ['sudo', '-k', '-A'], tier: 'act', anyArgs: true, note: 'Runs as ROOT on the host.' }] },
+};
+
+test('anyArgs: the registry only accepts it as an always-ask rule with nothing that narrows or fills its arguments', () => {
+  const base = SUDO['host-sudo'], cmd = base.commands[0];
+  const s = setup({ ...SUDO,
+    'read-tier': { ...base, commands: [{ ...cmd, tier: 'read' }] },
+    'with-flags': { ...base, commands: [{ ...cmd, flags: ['-y'] }] },
+    'with-positional': { ...base, commands: [{ ...cmd, positional: 2 }] },
+    'with-pin': { ...base, commands: [{ ...cmd, pin: [{ file: 'x.js', sha256: sha('x') }] }] },
+    'with-subst': { ...base, subst: { '@pw': 'NEON_SUDO_PASSWORD' } },
+    'not-boolean': { ...base, commands: [{ ...cmd, anyArgs: 'yes' }] },
+  });
+  const problems = s.creds.problems().join(' | ');
+  assert.match(problems, /read-tier: commands\[0\]\.anyArgs needs tier "act"/);
+  for (const n of ['with-flags', 'with-positional', 'with-pin']) assert.match(problems, new RegExp(`${n}: commands\\[0\\]\\.anyArgs takes any words`));
+  assert.match(problems, /with-subst: .*cannot be used in an entry with "subst"/);
+  assert.match(problems, /not-boolean: commands\[0\]\.anyArgs is true or false/);
+  assert.doesNotMatch(problems, /host-sudo/);
+  const listed = s.creds.list('cloud').items.find((x) => x.name === 'host-sudo');
+  assert.deepEqual(listed.commands, ['sudo -k -A <any command> (needs approval every time) - Runs as ROOT on the host.']);
+});
+
+test('anyArgs: any command after the prefix is accepted, always as a card; options, VAR=value and secret or hidden paths are not', () => {
+  const s = setup(SUDO);
+  for (const c of ['sudo -k -A apt-get install -y openrgb', 'sudo -k -A systemctl restart openrgb.service', 'sudo -k -A /usr/sbin/modprobe i2c-dev',
+    'sudo -k -A install -o root -g root -m 755 /home/ana/x /usr/local/bin/x', 'sudo -k -A apt-get install -y ./openrgb_1.0_amd64.deb', "sudo -k -A sed -i 's/a/b/' /etc/x.conf"]) {
+    const p = onHost(s, 'host-sudo', c); assert.equal(p.tier, 'act', c); assert.equal(p.dir, '/home/ana');
+  }
+  refused(s, 'host-sudo', 'sudo -k -A', /say the command/, { device: 'host' });
+  for (const c of ['sudo -k -A -E env', 'sudo -k -A -s', 'sudo -k -A -u root bash', 'sudo -k -A --preserve-env=NEON_SUDO_PASSWORD env', 'sudo -k -A LD_PRELOAD=/tmp/x.so ls', 'sudo -k -A ./run.sh', 'sudo -k -A -- id'])
+    refused(s, 'host-sudo', c, /must start with a program name or an absolute path/, { device: 'host' });
+  refused(s, 'host-sudo', 'sudo -A apt-get update', /is not something credential "host-sudo" may run/, { device: 'host' });
+  refused(s, 'host-sudo', 'sudo -k -A cat /home/ana/.ssh/id_ed25519', /protected path or secret/, { device: 'host' });
+  refused(s, 'host-sudo', 'sudo -k -A apt-get update; id', /ONE plain command/, { device: 'host' });
+  refused(s, 'host-sudo', 'sudo -k -A apt-get update', /only runs on host/);
+  refused(s, 'host-sudo', `sudo -k -A echo ${'x'.repeat(2001)}`, /at most 2000 characters/, { device: 'host' });
+});
+
+test('anyArgs: the approved run sends exactly that argv with the secret only in its environment, and blanks it from the output', async () => {
+  const s = setup(SUDO);
+  s.state.out = (argv, o) => ({ code: 0, stdout: `ran ${argv.join(' ')} with ${o.env.NEON_SUDO_PASSWORD}`, stderr: '' });
+  const p = onHost(s, 'host-sudo', 'sudo -k -A apt-get install -y openrgb');
+  const r = await s.creds.exec(p);
+  assert.deepEqual(s.ran[0].argv, ['sudo', '-k', '-A', 'apt-get', 'install', '-y', 'openrgb']);
+  assert.equal(s.ran[0].env.NEON_SUDO_PASSWORD, TOKEN); assert.equal(s.ran[0].env.SUDO_ASKPASS, '/usr/local/libexec/neon-askpass'); assert.equal(s.ran[0].env.PATH, '/usr/sbin:/usr/bin:/sbin:/bin');
+  assert.ok(!JSON.stringify(r).includes(TOKEN), 'the password never comes back');
+});

@@ -24,9 +24,9 @@ import { dirname } from 'node:path';
 import { isValidModelName } from './runners/types.mjs';
 import { classify, detectJobs, hardWhy, looksStudent, mentionsJob, normJob, studentMarker } from '../chat/jobs.mjs';
 
-export const ENGINES = ['claude', 'codex', 'opencode'];
-export const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' };
-export const RUNNER_OF = { claude: 'claude-code', codex: 'codex', opencode: 'opencode' }; // role/Board engine name -> chat runner id
+export const ENGINES = ['claude', 'codex', 'opencode', 'qwen', 'agy'];
+export const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', qwen: 'Qwen', agy: 'Antigravity' };
+export const RUNNER_OF = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy' }; // role/Board engine name -> chat runner id
 export const ENGINE_OF = Object.fromEntries(Object.entries(RUNNER_OF).map(([e, r]) => [r, e]));
 export const LOCAL_AGENT = 'opencode', LOCAL_MODEL = localModel()?.model ? `local/${localModel().model}` : 'local/deep'; // the local model add-on (config.mjs)
 export const SURFACES = ['chat', 'card'];
@@ -36,8 +36,8 @@ export const isLocalModel = (m) => String(m ?? '').startsWith('local/');
 // Blank means "the CLI's own default"; OpenCode's is the local model.
 export const effectiveModel = (engine, model) => model || (engine === 'opencode' ? LOCAL_MODEL : '');
 export const modelLabel = (engine, model) => effectiveModel(engine, model) || 'default';
-// Only OpenCode on a local model is private; every other engine and model is cloud.
-export const engineClass = (engine, model) => (engine === 'opencode' && isLocalModel(effectiveModel(engine, model)) ? 'local' : 'cloud');
+// Only OpenCode and Qwen on a local model are private; every other engine and model is cloud (agy has no local-model path at all).
+export const engineClass = (engine, model) => ((engine === 'opencode' || engine === 'qwen') && isLocalModel(effectiveModel(engine, model)) ? 'local' : 'cloud');
 // The one line every routing decision is logged as.
 export const routeLine = ({ role, engine, model, reason }) => `${role} → ${engine}/${modelLabel(engine, model)} (${reason})`;
 
@@ -51,7 +51,7 @@ function checkModel(label, engine, model, errors) {
   if (!model) return;
   if (!isValidModelName(model)) { errors.push(`${label}: '${model.slice(0, 40)}' is not a valid model name (letters, digits and . _ : / @ + - only, no spaces, must not start with a dash).`); return; }
   if (engine === 'opencode' && !model.includes('/')) errors.push(`${label}: OpenCode models are written provider/model, for example local/deep.`);
-  if ((engine === 'claude' || engine === 'codex') && isLocalModel(model)) errors.push(`${label}: ${ENGINE_LABEL[engine]} cannot run a local model; use the OpenCode engine for ${model}.`);
+  if ((engine === 'claude' || engine === 'codex' || engine === 'agy') && isLocalModel(model)) errors.push(`${label}: ${ENGINE_LABEL[engine]} cannot run a local model; use the OpenCode or Qwen engine for ${model}.`);
 }
 
 // Returns { ok, errors: [plain sentences], config: the cleaned table }. Never throws on bad input.
@@ -66,7 +66,7 @@ export function validateConfig(input) {
     if (seen.has(name.toLowerCase())) { errors.push(`Two roles are called '${name}'.`); continue; }
     seen.add(name.toLowerCase());
     const engine = r.engine == null ? '' : r.engine;
-    if (engine !== '' && !ENGINES.includes(engine)) errors.push(`Role '${name}': engine must be claude, codex, opencode or unassigned.`);
+    if (engine !== '' && !ENGINES.includes(engine)) errors.push(`Role '${name}': engine must be ${ENGINES.join(', ')} or unassigned.`);
     const model = typeof r.model === 'string' ? r.model.trim() : r.model == null ? '' : (errors.push(`Role '${name}': model must be text.`), '');
     checkModel(`Role '${name}'`, engine, model, errors);
     const jobs = [];
@@ -87,7 +87,7 @@ export function validateConfig(input) {
   const defaults = {};
   for (const s of SURFACES) {
     const d = src.defaults?.[s] ?? {}, engine = d.engine == null || d.engine === '' ? 'auto' : d.engine;
-    if (engine !== 'auto' && !ENGINES.includes(engine)) errors.push(`Default engine for ${s}: must be auto, claude, codex or opencode.`);
+    if (engine !== 'auto' && !ENGINES.includes(engine)) errors.push(`Default engine for ${s}: must be auto or one of ${ENGINES.join(', ')}.`);
     const model = engine === 'auto' ? '' : typeof d.model === 'string' ? d.model.trim() : '';
     checkModel(`Default engine for ${s}`, engine, model, errors);
     defaults[s] = { engine: engine === 'auto' || ENGINES.includes(engine) ? engine : 'auto', model };

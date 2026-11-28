@@ -237,7 +237,8 @@ function render(h, me) {
   const hero = el('header', { class: 'hero' }, neonSprite('greet', false), el('div', { class: 'hero-t' },
     el('h1', { text: `Good ${h.greeting.partOfDay}, ${name}.` }),
     el('p', { class: 'brief' }, neonSays(h)),
-    el('p', { class: 'asof', text: `Observed at ${clock} · ${day} · last spoke ${ago(h.greeting.gapSeconds)}` })),
+    el('p', { class: 'asof', text: `Observed at ${clock} · ${day} · last spoke ${ago(h.greeting.gapSeconds)}` }),
+    el('a', { class: 'plans-entry', href: '#/plans', text: 'Plans and goals →' })),
     heroStats(h));
   if (!wide) main.append(hero);
   if (h.problems.length) main.append(el('div', { class: 'warnbar', role: 'status', text: `Some sources did not answer: ${h.problems.map((p) => p.source === 'claude' && p.error ? p.error : p.source).join(', ')}.` }));

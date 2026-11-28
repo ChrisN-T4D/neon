@@ -13,6 +13,8 @@ export async function pagesRoutes({ tokens, oidc, webDir, elevation, uiConfig, s
     PAGES['/layout-editor.css'] = ['layout-editor.css', 'text/css; charset=utf-8'];
     PAGES['/layout-editor.js'] = ['layout-editor.js', 'text/javascript; charset=utf-8'];
     PAGES['/home-cards.css'] = ['home-cards.css', 'text/css; charset=utf-8'];
+    PAGES['/plans.js'] = ['plans.js', 'text/javascript; charset=utf-8'];
+    PAGES['/plans.css'] = ['plans.css', 'text/css; charset=utf-8'];
     PAGES['/neon/logo.png'] = ['neon/logo.png', 'image/png'];
     for (const n of ['idle', 'thinking', 'working', 'writing', 'speaking', 'listening', 'greet', 'done', 'dive', 'emerge', 'dive-centered', 'emerge-centered']) PAGES[`/neon/${n}.png`] = [`neon/${n}.png`, 'image/png']; // Neon's sprite strips (10 frames each; the error pose reuses thinking, see app.css)
     const mock = /^\/mockups\/([a-z0-9-]+\.html)$/.exec(url.pathname); if (mock) PAGES[url.pathname] = [`mockups/${mock[1]}`, 'text/html; charset=utf-8']; // design mockups: signed-in only, inline styles allowed here and nowhere else

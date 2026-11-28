@@ -245,9 +245,9 @@ var CARDS = [
       const el = HELPERS.el, item = HELPERS.item, act = HELPERS.act;
       const g = h.goals;
       if (!g) return [el('p', { class: 'empty', text: 'Goals are not available right now.' })];
-      if (!g.items.length) return [el('p', { class: 'empty', text: 'No goals yet. Tell Neon in chat, for example "new goal: finish the methods chapter by December".' })];
+      if (!g.items.length) return [el('p', { class: 'empty', text: 'No goals yet. Tell Neon in chat, for example "new goal: finish the methods chapter by December".' }), el('p', { class: 'foot' }, el('a', { href: '#/plans', text: 'Open Plans and goals →' }))];
       const HORIZON = { week: 'this week', month: 'this month', term: 'this term', year: 'this year' };
-      return g.items.map((goal, gi) => {
+      const rendered = g.items.map((goal, gi) => {
         const objs = goal.objectives || [];
         const done = objs.filter((o) => o.done).length;
         const next = objs.find((o) => !o.done);
@@ -265,11 +265,15 @@ var CARDS = [
           const action = o.done ? null
             : o.todo ? el('span', { class: 'state', text: 'on your to-dos' })
               : el('button', { class: 'btn quiet', type: 'button', text: 'Send to to-dos', 'aria-label': `Send to to-dos: ${o.text}`, onclick: (e) => act(row, e.currentTarget, '/actions/goals/send', { goal: goal.id, objective: o.id }) });
-          row = item(o.done ? '' : o.todo ? 'blue' : '', [el(o.done ? 's' : 'b', { text: o.text }), el('small', { text: o.done ? 'done' : o.todo ? 'linked to a to-do' : 'objective' })], action);
+          const cards = o.cards || [];
+          const boardNote = cards.length ? cards.some((c) => c.unavailable) ? ' · Board status unavailable' : cards.some((c) => c.missing) ? ' · linked card missing' : ` · ${cards.filter((c) => c.columnId === 'done').length}/${cards.length} Board cards done` : '';
+          row = item(o.done ? '' : o.todo ? 'blue' : '', [el(o.done ? 's' : 'b', { text: o.text }), el('small', { text: `${o.done ? 'done' : o.todo ? 'linked to a to-do' : 'objective'}${boardNote}` })], action);
           d.append(row);
         }
         return d;
       });
+      rendered.push(el('p', { class: 'foot' }, el('a', { href: '#/plans', text: 'Open plans and linked Board work →' })));
+      return rendered;
     },
     count: (h) => (h.goals && h.goals.items.length ? `${h.goals.items.length} active` : '')
   }

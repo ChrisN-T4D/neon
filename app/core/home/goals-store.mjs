@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { joinGoalsCards, listLinkedBoardCards } from './plans-board.mjs';
 
 // Plans and goals: Neon's own store, one JSON file in the data folder (<dir>/goals.json).
-//   { items: [{ id, title, why, horizon, status, createdAt, updatedAt, objectives: [{ id, text, done, doneAt, todo: { entity, uid } | null }] }] }
+//   { items: [{ id, title, why, horizon, status, createdAt, updatedAt, objectives: [{ id, text, done, doneAt, todo, cards?: [{ projectId, cardId }] }] }] }
 // horizon: week | month | term | year | null. status: active | done | dropped (only active goals show on Home).
 // An objective can be sent to a to-do list; once linked, the to-do's state decides `done` (see syncTodos).
 // Everything that comes in is checked here; a damaged file is never overwritten (reads throw, writes refuse).
@@ -12,6 +13,7 @@ const bad = (m, status = 400) => Object.assign(new Error(m), { status });
 export const HORIZONS = ['week', 'month', 'term', 'year'];
 const STATUSES = ['active', 'done', 'dropped'];
 const ID = /^[a-z0-9]{6,24}$/;
+const BOARD_ID = /^[A-Za-z0-9_-]{6,128}$/;
 const newId = () => randomBytes(5).toString('hex');
 const text = (v, name, max) => { const t = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : ''; if (!t || t.length > max) throw bad(`${name} is 1-${max} characters`); return t; };
 const optText = (v, name, max) => (v == null || v === '' ? null : text(v, name, max));
@@ -38,6 +40,10 @@ export function createGoalsStore({ dir, now = () => new Date() }) {
   const findGoal = (data, id) => { const g = typeof id === 'string' && ID.test(id) ? data.items.find((x) => x.id === id) : null; if (!g) throw bad('no such goal', 404); return g; };
   const findObj = (g, id) => { const o = typeof id === 'string' && ID.test(id) ? g.objectives.find((x) => x.id === id) : null; if (!o) throw bad('no such objective', 404); return o; };
   const stamp = (g) => { g.updatedAt = now().toISOString(); };
+  const cardRef = ({ projectId, cardId } = {}) => {
+    if (!BOARD_ID.test(projectId ?? '') || !BOARD_ID.test(cardId ?? '')) throw bad('invalid Board project or card id');
+    return { projectId, cardId };
+  };
 
   return {
     file,
@@ -85,6 +91,29 @@ export function createGoalsStore({ dir, now = () => new Date() }) {
         o.todo = todo ? { entity: String(todo.entity), uid: String(todo.uid) } : null; stamp(g); return o;
       });
     },
+    linkCard(id, objId, ref) {
+      const card = cardRef(ref);
+      return change((data) => {
+        const g = findGoal(data, id), o = findObj(g, objId);
+        for (const other of data.items) for (const step of other.objectives) {
+          if ((step.cards ?? []).some((c) => c.projectId === card.projectId && c.cardId === card.cardId)) {
+            if (other.id === id && step.id === objId) return o; // idempotent
+            throw bad('that Board card is already linked to another objective', 409);
+          }
+        }
+        o.cards ??= []; o.cards.push(card); stamp(g); return o;
+      });
+    },
+    unlinkCard(id, objId, ref) {
+      const card = cardRef(ref);
+      return change((data) => {
+        const g = findGoal(data, id), o = findObj(g, objId);
+        const before = o.cards?.length ?? 0;
+        o.cards = (o.cards ?? []).filter((c) => c.projectId !== card.projectId || c.cardId !== card.cardId);
+        if (o.cards.length === before) throw bad('that Board card is not linked to this objective', 404);
+        stamp(g); return o;
+      });
+    },
     // Linked objectives follow their to-do: completed there -> done here; gone from the list -> unlinked (it was deleted).
     // states: Map "entity:uid" -> 'needs_action' | 'completed'; lists we could not read are left alone (`readable`).
     applyTodoStates(states, readable) {
@@ -103,7 +132,7 @@ export function createGoalsStore({ dir, now = () => new Date() }) {
 }
 
 // Home's Plans and goals card: active goals, after their linked to-dos are checked. Null-safe without Home Assistant.
-export function goalsSource({ store, ha }) {
+export function goalsSource({ store, ha, board = null }) {
   return async () => {
     const problems = [];
     const linked = new Set(store.list().flatMap((g) => g.objectives.filter((o) => o.todo).map((o) => o.todo.entity)));
@@ -118,7 +147,14 @@ export function goalsSource({ store, ha }) {
       }));
       store.applyTodoStates(states, readable);
     }
-    return { items: store.list(), problems };
+    const active = store.list();
+    let cards = [], boardAvailable = false;
+    if (board) {
+      try { cards = await listLinkedBoardCards(board, active); boardAvailable = true; }
+      catch (e) { problems.push(`Board cards: ${String(e.message || e).slice(0, 120)}`); }
+    }
+    const joined = joinGoalsCards(active, cards, boardAvailable);
+    return { items: joined.goals, problems };
   };
 }
 

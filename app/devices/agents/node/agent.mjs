@@ -19,6 +19,7 @@ import { sandboxContainer, SANDBOX_DIR } from './ops/sandbox-container.mjs';
 import { desktop, guardStart, guardStop, guard, hasDesktop } from './ops/desktop.mjs';
 import { startPresence, getPresence } from './ops/presence.mjs';
 import { modelReport } from './ops/engines.mjs';
+import { mcpHost, closeMcpHost } from './ops/mcp-host.mjs';
 import { loadSettings, permissionFor, remoteSave, PERMISSIONS } from './lib/settings.mjs';
 
 const CFG_FILE = process.env.NEON_NODE_CONFIG || join(HOME, '.neon-node', 'config.json');
@@ -43,7 +44,8 @@ const runArgv = (a) => {
 const files = { read_file: readFile, list_dir: listDir, write_file: (a) => writeFileSafe(a.path, a.content), undo: undoWrite };
 const OPS = {
   sandbox: { sandbox: (op, a) => sandboxContainer(op, a) },
-  device: { run, run_argv: runArgv, ...files },
+  // mcp: the local MCP servers in ops/mcp-host.mjs (REA, Codebase Memory). Only the workspace container offers them: never a paired PC.
+  device: { run, run_argv: runArgv, ...files, mcp: (a) => mcpHost(a) },
   paired: { run, run_argv: runArgv, ...files, sandbox: (op, a) => sandboxIso(op, a),
     desktop: (a) => desktop(a.argv), guard_start: (a) => guardStart(a.seconds, a.label), guard_stop: () => guardStop(), guard_status: () => ({ guard: guard.proc ? 'up' : 'down', halted: guard.halted }),
     // this PC's own settings, for Neon's Settings page (the tray app's Settings window edits the same file on the PC itself)
@@ -113,6 +115,7 @@ export async function pair(url, code, { file = CFG_FILE, fetchImpl = fetch } = {
 
 // ---- connection: hello, hold the stream, answer calls, reconnect forever
 export async function main() {
+  process.on('exit', closeMcpHost); // the local MCP servers end with the node
   Object.assign(CFG, loadConfig());
   const H = { authorization: `Bearer ${CFG.token}`, 'content-type': 'application/json' };
   const post = (path, body) => fetch(`${CFG.url}${path}`, { method: 'POST', headers: H, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });

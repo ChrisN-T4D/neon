@@ -29,6 +29,7 @@ import { maintenanceRoutes } from './routes/maintenance.mjs';
 import { cadRoutes } from './routes/cad.mjs';
 import { stageBrowserRoutes } from './routes/stage-browser.mjs';
 import { homeRoutes, refreshHome } from './routes/home.mjs';
+import { plansRoutes } from './routes/plans.mjs';
 import { nodeRoutes } from './routes/node.mjs';
 import { mcpRoutes } from './routes/mcp.mjs';
 import { actionsRoutes } from './routes/actions.mjs';
@@ -45,7 +46,7 @@ const validate = ajv.compile(JSON.parse(readFileSync(join(here, '../../../contra
 
 // tokens: { '<bearer>': { user: 'owner', kind: 'ui' | 'agent', class: 'cloud' | 'local' } }
 // ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write student data.
-export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, pairing = null, dir, tokens, home = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null }) {
+export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null }) {
   // gatewayRules: { store (gateway/rules-store.mjs), logic: () => the read-only notes, tools: () => rows } behind GET/PUT /settings/gateway and POST /settings/gateway/reset.
   // persona: { store (chat/persona-store.mjs) } behind GET/PUT /settings/persona and POST /settings/persona/reset. Both: signed-in person only.
   // engineRoles: { store (chat/engine-roles.mjs createRolesStore), brokerUp?: async () => true | false } behind GET/PUT /settings/roles and POST /settings/roles/reset.
@@ -136,7 +137,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const tokenFor = (bearer) => (typeof bearer === 'string' ? (Object.hasOwn(tokens, bearer) ? tokens[bearer] : scoped.get(bearer)) : undefined);
   // Everything the route groups (routes/*.mjs) share.
   if (home && homeWarmMs > 0) { const kick = () => refreshHome({ cache, home }).catch(() => {}); setTimeout(kick, 4000).unref?.(); setInterval(kick, homeWarmMs).unref?.(); } // keep Home warm (routes/home.mjs)
-  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, pairing, dir, tokens, home, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor };
+  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
     if (oidc && (await oidc.handle(req, res, url))) return;
@@ -170,6 +171,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     const parts = url.pathname.split('/').filter(Boolean); // sessions[/:id[/stream|events|read]]
     try {
     { const r = await homeRoutes(ctx, { req, res, url, parts, who }); if (r !== NEXT) return r; }
+    { const r = await plansRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await nodeRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await mcpRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await actionsRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }

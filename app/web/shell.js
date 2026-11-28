@@ -6,8 +6,8 @@
   const BOARD = (window.NEON_UI?.boardUrl || '').replace(/\/?$/, '/'); // the Job Board's own address (behind the same sign-in)
   const $ = (id) => document.getElementById(id);
   if (new URLSearchParams(location.search).has('bare')) document.body.classList.add('bare'); // tray quick chat: just the chat, no tabs
-  const views = { home: $('view-home'), write: $('view-write'), code: $('view-code'), money: $('view-money'), coding: $('view-coding'), chat: $('view-chat'), mockup: $('view-mockup') };
-  const titles = { home: 'Home', write: 'Writing', code: 'Job Board', money: 'Money Matters', coding: 'Coding', chat: 'Chatting', mockup: 'Mockup' };
+  const views = { home: $('view-home'), plans: $('view-plans'), write: $('view-write'), code: $('view-code'), money: $('view-money'), coding: $('view-coding'), chat: $('view-chat'), mockup: $('view-mockup') };
+  const titles = { home: 'Home', plans: 'Plans and goals', write: 'Writing', code: 'Job Board', money: 'Money Matters', coding: 'Coding', chat: 'Chatting', mockup: 'Mockup' };
   const mk = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'text') n.textContent = v; else if (k === 'class') n.className = v; else n.setAttribute(k, v); } n.append(...kids); return n; };
   // Tabs for modules that are off (or a Job Board that is not answering) are taken out, and their routes fall back to Home.
   if (!window.NEON_UI?.writing) { document.querySelector('.tab[data-view="write"]')?.remove(); delete views.write; }
@@ -48,6 +48,23 @@
     location.hash = '#/chat?' + new URLSearchParams({ card: card.id, project: card.projectId, title: card.title });
     show();
   });
+  // The embedded Board requests only the goal labels for its own cards. The shell verifies the frame and origin before returning any data.
+  async function sendBoardGoalLinks() {
+    if (!boardFrame || !BOARD) return;
+    try {
+      const response = await fetch('/plans', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) return;
+      const data = await response.json();
+      const links = (data.goals || []).flatMap((goal) => (goal.objectives || []).flatMap((objective) => (objective.cards || []).map((card) => ({
+        projectId: card.projectId, cardId: card.cardId, goalId: goal.id, goalTitle: goal.title, objectiveId: objective.id, objectiveText: objective.text,
+      }))));
+      boardFrame.contentWindow?.postMessage({ type: 'neon:goal-links', links }, new URL(BOARD).origin);
+    } catch { /* the Board continues without goal labels when plans are unavailable */ }
+  }
+  addEventListener('message', (event) => {
+    if (boardFrame && BOARD && event.origin === new URL(BOARD).origin && event.source === boardFrame.contentWindow && event.data?.type === 'neon:goal-links:request') sendBoardGoalLinks();
+  });
+  addEventListener('neon:plans-changed', sendBoardGoalLinks);
   // The Job Board sits behind the same Authelia sign-in as Neon. If that sign-in has ended (or was never made in this browser), the frame
   // would show Authelia's page, which refuses to load inside a frame. So Neon asks first and offers a button that signs in in a new tab.
   function signInCard(view, name, url, retry) {
@@ -61,13 +78,13 @@
     const url = m ? `${BOARD}projects/${encodeURIComponent(m[1])}/tasks/${encodeURIComponent(m[2])}` : BOARD;
     const ok = await window.neonSso?.status('board');
     if (ok === false) { if (boardFrame) { boardFrame = null; } return signInCard(views.code, 'the Job Board', url, () => showCode(params)); }
-    if (boardFrame) { if (m && url !== boardUrl) { boardUrl = url; boardFrame.src = url; } return; } // an open Board stays as you left it unless you asked for a card
+    if (boardFrame) { if (m && url !== boardUrl) { boardUrl = url; boardFrame.src = url; } else sendBoardGoalLinks(); return; } // an open Board stays as you left it unless you asked for a card
     boardUrl = url;
     boardFrame = mk('iframe', { src: url, title: 'Job Board', referrerpolicy: 'origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads' });
     // The Board's own engine settings live in Neon: the role table decides which engine and model start each card (same dialog as the chat's gear).
     const roles = mk('button', { class: 'btn', type: 'button', title: 'Gateway settings: engine roles, gateway rules, soul and tokens', text: '⚙ Gateway settings' });
     roles.addEventListener('click', () => window.neonSettings?.open());
-    views.code.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Job Board' }), mk('span', { class: 'frame-acts' }, roles, mk('a', { class: 'btn', href: BOARD, target: '_blank', rel: 'noopener', text: 'Open in a new tab ↗' }))), boardFrame);
+    views.code.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Job Board' }), mk('span', { class: 'frame-acts' }, mk('a', { class: 'btn', href: '#/plans', text: 'Plans and goals' }), roles, mk('a', { class: 'btn', href: BOARD, target: '_blank', rel: 'noopener', text: 'Open in a new tab ↗' }))), boardFrame);
   }
   // Coming back to the Board tab (or to the window) checks again, so an ended sign-in shows the card instead of a dead frame.
   window.addEventListener('focus', () => { if (route().name === 'code' && views.code) showCode(route().params); });
@@ -137,6 +154,7 @@
     document.body.classList.toggle('fill', name !== 'home'); // phone CSS: these views fill the screen between the top and bottom bars
     document.title = `${titles[name]} · Neon`;
     if (name === 'write' && window.NEON_UI?.writing) showWrite(params);
+    if (name === 'plans') window.neonPlans?.show();
     if (name === 'code') showCode(params);
     if (name === 'money' && window.NEON_UI?.moneyMattersUrl) showMoney();
     if (name === 'coding') window.neonCoding?.show(views.coding);
@@ -175,7 +193,7 @@
     const bridge = window.NeonVoice;
     if (!bridge || typeof bridge.start !== 'function' || typeof bridge.stop !== 'function') return;
     const workbenches = [
-      ['home', '⌂', 'Home'], ...(window.NEON_UI?.writing ? [['write', '✎', 'Write']] : []), ['chat', '◌', 'Chatting'], ...(window.NEON_UI?.boardUrl ? [['code', '▤', 'Job Board']] : []), ['coding', '⌘', 'Coding'], ...(window.NEON_UI?.moneyMattersUrl ? [['money', '$', 'Money']] : [])
+      ['home', '⌂', 'Home'], ['plans', '⚑', 'Plans and goals'], ...(window.NEON_UI?.writing ? [['write', '✎', 'Write']] : []), ['chat', '◌', 'Chatting'], ...(window.NEON_UI?.boardUrl ? [['code', '▤', 'Job Board']] : []), ['coding', '⌘', 'Coding'], ...(window.NEON_UI?.moneyMattersUrl ? [['money', '$', 'Money']] : [])
     ];
     const radial = mk('div', { class: 'phone-radial', 'aria-label': 'Phone navigation and voice' });
     const scrim = mk('button', { class: 'phone-radial-scrim', type: 'button', 'aria-label': 'Close workbench menu' });
@@ -291,8 +309,11 @@
     const gear = document.createElement('button'); gear.className = 'btn phone-gear'; gear.type = 'button'; gear.setAttribute('aria-label', 'Phone app settings'); gear.textContent = '⚙';
     const menu = document.createElement('div'); menu.className = 'phone-settings-menu'; menu.hidden = true;
     const menuButton = (label, action) => { const b = document.createElement('button'); b.className = 'btn'; b.type = 'button'; b.textContent = label; b.addEventListener('click', () => { menu.hidden = true; action(); }); return b; };
-    menu.append(menuButton('App settings', () => window.NeonApp.openSettings()), menuButton('Gateway settings', () => window.neonSettings?.open()), reload);
-    gear.addEventListener('click', () => { menu.hidden = !menu.hidden; });
+    // Admin elevation lives here on the phone (the header has no room for it); it opens the same dialog as the desktop Admin button, and is listed
+    // only when that button is (elevation.js hides it when the server does not offer elevation to this sign-in).
+    const admin = menuButton('Admin elevation', () => document.getElementById('elev-btn')?.click());
+    menu.append(menuButton('App settings', () => window.NeonApp.openSettings()), menuButton('Gateway settings', () => window.neonSettings?.open()), admin, reload);
+    gear.addEventListener('click', () => { const elev = document.getElementById('elev-btn'); admin.hidden = !elev || elev.hidden; menu.hidden = !menu.hidden; });
     const top = document.querySelector('.top');
     document.addEventListener('click', (event) => { if (!top?.contains(event.target)) menu.hidden = true; });
     const anchor = document.querySelector('.top .sp');
