@@ -87,7 +87,8 @@
       }
 
       fill(box,
-        el('p', { class: 'sub', text: 'These instructions go to every coding assistant (Claude Code, Codex and OpenCode, including the Job Board\'s), in every container. Keep them short: they are sent with every request.' }),
+        el('p', { class: 'sub' }, el('strong', { text: 'Work rules for the coding tools.' }), ' Claude Code, Codex and OpenCode get these in every Neon container: in chat turns, Job Board cards and coding sessions. Put how to work here (conventions, memory, testing), not personality.'),
+        el('p', { class: 'sub' }, 'Who Neon is and how it talks to you goes in ', el('button', { class: 'btn', type: 'button', text: 'Soul', onclick: () => S.open('soul') }), '. Assistants you run outside Neon read their own instruction files, not these. Keep these short: they are sent with every request.'),
         el('p', { class: 'sub', text: sourceLine }),
         el('textarea', { class: 'roles-in instr-text', rows: 22, spellcheck: 'false', 'aria-label': 'Instructions', text: savedText, oninput: (e) => {
           savedText = e.target.value;

@@ -180,7 +180,9 @@
         try { view = await api('/settings/persona/reset', send('POST')); dirty = false; render(); st.say('Back to the built-in soul.'); } catch (e) { st.say(`Could not reset: ${e.message}`, true); }
       } });
       fill(box,
-        el('p', { class: 'sub', text: 'This is the text Neon is given at the top of every turn, whichever engine answers: who Neon is, how it speaks, what it can do and the rules it keeps. Edit it freely. It is only words: the gateway enforces secrets, student data and approval cards whatever it says, so an edit here changes how Neon behaves but cannot unlock anything. Claude uses a saved change from the next message. Codex and OpenCode are only given it when they start a thread, so one already running keeps the old text until you start fresh (the chat\'s Start fresh).' }),
+        el('p', { class: 'sub' }, el('strong', { text: 'Who Neon is when you chat with it.' }), ' Neon\'s chat gets this text at the start of every turn, whichever engine answers: its personality and voice, how it works with you, its tools and the rules it keeps. Job Board cards and coding sessions do not read it.'),
+        el('p', { class: 'sub' }, 'Work rules for the coding tools (Claude Code, Codex, OpenCode) go in ', el('button', { class: 'btn', type: 'button', text: 'Instructions', onclick: () => S.open('instructions') }), '. Assistants you run outside Neon read their own instruction files, not either of these.'),
+        el('p', { class: 'sub', text: 'It is only words: the gateway enforces secrets, private data and approval cards whatever it says, and Neon cannot edit its own soul. Claude uses a saved change from the next message; a Codex or OpenCode thread already running keeps the old text until you start fresh.' }),
         view.problem ? el('div', { class: 'warnbar', role: 'alert', text: view.problem }) : null,
         ta, el('div', { class: 'roles-actions' }, count, el('span', { class: 'sp' }), el('span', { class: 'chip', text: view.source === 'custom' ? 'your edited soul' : 'built-in soul' })),
         el('div', { class: 'roles-actions' }, save, discard, showB, useB, reset), st.node, builtin);
