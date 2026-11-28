@@ -12,6 +12,7 @@ from typing import Any
 import mcp_types as types
 from mcp.server.lowlevel import Server
 
+from .version import gateway_version
 from .gateway import Gateway
 
 
@@ -53,7 +54,7 @@ def build_mcp_server(gw: Gateway) -> Server:
         if name == "phone_status":
             if not gw.policy.agent_may(agent, "phone_status"):
                 return _text({"ok": False, "error": {"code": "denied", "message": "not allowed"}}, True)
-            return _text({"ok": True, "data": gw.status()}, False)
+            return _text({"ok": True, "data": gw.status(), "gateway_version": gateway_version()}, False)
         wire = name.replace("_", ".", 1)
         device = args.pop("device", None)
         res = await gw.call_tool(agent, wire, args, device=device)

@@ -6,7 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { spawn, spawnSync, execFile } = require('child_process');
-const { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST, signInOrigin, findSignIn, withExtraOrigin } = require('./link.js');
+const { readTrayConfig, parseLinkLine, nextDelay, grow, allowed, FIRST, signInOrigin, findSignIn, withExtraOrigin, isNewer } = require('./link.js');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
@@ -155,7 +155,8 @@ function startNode() {
     const s = d.toString(); agentLog(s); buf += s; let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const seen = parseLinkLine(buf.slice(0, i)); buf = buf.slice(i + 1);
-      if (seen) setLink(seen.state, seen.detail);
+      if (seen?.neonVersion) { if (link.neonVersion !== seen.neonVersion) { link.neonVersion = seen.neonVersion; refreshTray(); } }
+      else if (seen) setLink(seen.state, seen.detail);
     }
   });
   p.stderr.on('data', (d) => agentLog(d.toString()));
@@ -204,7 +205,10 @@ function refreshTray() {
   const web = !!config.url;
   tray.setImage(link.state === 'connected' || link.state === 'off' ? iconOn : iconOff);
   tray.setToolTip(`Neon. ${label}. Chat ${hk(config.hotkey)}, note ${hk(config.noteHotkey)}`.slice(0, 127));
+  const mine = app.getVersion(), update = isNewer(link.neonVersion, mine);
   tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `Neon for Windows ${mine}`, enabled: false },
+    ...(update ? [{ label: `Update available: Neon is ${link.neonVersion}. Download it`, click: downloadUpdate }] : []),
     { label: link.detail ? `${label} (${link.detail})` : label, enabled: false },
     ...(!config.paired ? [{ label: 'Connect this PC to Neon', click: showPairing }] : []),
     { label: 'Restart PC link', enabled: config.node !== false, click: restartNode },
@@ -216,6 +220,14 @@ function refreshTray() {
     { type: 'separator' },
     { label: 'Quit (also stops the PC link)', click: () => app.quit() }
   ]));
+}
+
+// Neon, its phone app and this PC share one version. When Neon is newer, fetch its installer with this app's own sign-in (the browser might
+// not be signed in); Electron asks where to save it. Running the new installer keeps the pairing.
+function downloadUpdate() {
+  if (!config.url) return;
+  createShellWindow();
+  if (shellWin) shellWin.webContents.downloadURL(config.url + '/downloads/neon-pc-setup.exe');
 }
 
 // ---- windows onto Neon: only Neon's own origin (and any extraOrigins) load inside; every other link opens in the browser ----

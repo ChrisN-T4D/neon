@@ -135,6 +135,8 @@ export async function main() {
       const caps = capsNow(), seenSettings = loadSettings().mtime;
       const hr = await post('/node/hello', { hostname: i.hostname, os: i.os, version: VERSION, home: HOME, shell: i.shell, mode: CFG.mode, caps: i.sandbox === 'none' ? caps.filter((c) => c !== 'sandbox') : caps });
       if (!hr.ok) throw new Error(`hello refused (${hr.status})`);
+      // Neon, the phone app and this node share one version; say Neon's, so the tray (which reads these lines) can offer the update.
+      { const nv = (await hr.json().catch(() => ({})))?.neonVersion; if (typeof nv === 'string' && /^\d+\.\d+\.\d+$/.test(nv)) log(`neon version ${nv} (this device ${VERSION})`); }
       const ac = new AbortController(); let lastData = Date.now();
       // a dead stream ends after a minute of silence; a change to this PC's settings reconnects at once, so the next hello carries the new caps
       const watchdog = setInterval(() => { if (Date.now() - lastData > 60000) ac.abort(); else if (CFG.mode === 'paired' && loadSettings().mtime !== seenSettings) { log('settings changed: reconnecting'); ac.abort(); } }, 3000);

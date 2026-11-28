@@ -99,6 +99,7 @@ async def test_pair_then_mcp_call_reaches_phone(server):
             assert res.is_error and json.loads(res.content[0].text)["error"]["code"] == "bad_args"
             st = json.loads((await s.call_tool("phone_status", {})).content[0].text)
             assert st["data"][0]["device"] == "s23"
+            assert st["gateway_version"] == _pyproject_version()  # Neon compares it with its own
     await ws.close(); phone.cancel()
 
 
@@ -129,3 +130,9 @@ async def test_pair_endpoint_rate_limits(server):
     async with httpx2.AsyncClient() as h:
         codes = [(await h.post(f"http://127.0.0.1:{port}/pair", json={"code": f"{i:08d}", "device_name": "x", "public_key_pem": pem})).status_code for i in range(7)]
     assert codes[:5] == [403] * 5 and codes[5:] == [429, 429]
+
+
+def _pyproject_version() -> str:
+    import tomllib
+    from pathlib import Path
+    return tomllib.loads((Path(__file__).resolve().parent.parent / "pyproject.toml").read_text())["project"]["version"]

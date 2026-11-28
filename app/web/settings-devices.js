@@ -52,16 +52,39 @@
       const idle = p.idleSeconds < 60 ? 'in use now' : `idle ${Math.round(p.idleSeconds / 60)} min`;
       return el('div', { class: 'sub', text: p.app ? `${idle} · ${p.app}` : idle });
     }
+    // Neon, its phone app and gateway, and the PC tray and node share one version; a device on another one is marked.
+    function versionChip(version, state, what) {
+      if (state === 'same') return el('span', { class: 'chip ok', text: version });
+      if (state === 'older') return el('span', { class: 'chip warn', title: `Neon is ${view.neonVersion}: update ${what}.`, text: `${version}: update` });
+      if (state === 'newer') return el('span', { class: 'chip warn', title: `This is newer than Neon (${view.neonVersion}): update Neon.`, text: `${version}: newer than Neon` });
+      return el('span', { class: 'chip warn', title: `Made before Neon's parts shared one version. Update ${what}.`, text: version ? `${version}: old, update` : 'version unknown' });
+    }
+    const updateHow = { windows: 'with the Windows installer (Download Neon for Windows below)', linux: 'by copying the node folder again (app/devices/agents/node)', macos: 'by copying the node folder again (app/devices/agents/node)' };
     function row(d) {
       const state = d.online ? el('span', { class: 'chip', text: 'online' }) : el('span', { class: 'chip bad', text: 'offline' });
       const details = el('div', { class: 'sub', text: d.caps.length ? d.caps.join(', ') : 'no extra abilities' });
       if (d.lastSeen) details.append(' · last seen ', when(d.lastSeen));
+      const ver = el('div', { class: 'sub' }, 'version ', versionChip(d.version, d.versionState, d.builtin ? 'Neon' : 'this device'));
+      if (!d.builtin && d.versionState !== 'same' && d.versionState !== 'newer') ver.append(` Update it ${updateHow[d.platform] ?? 'from its installer'}.`);
       const act = d.builtin ? el('div', { class: 'sub', text: 'part of Neon' }) : el('button', { class: 'btn', type: 'button', text: 'Remove', onclick: () => remove(d.id) });
       return el('tr', {},
         el('td', {}, el('strong', { text: d.id }), el('div', { class: 'sub', text: `${d.platform}${d.hostname ? ' · ' + d.hostname : ''}` })),
         el('td', {}, state, presenceLine(d.presence)),
-        el('td', {}, details),
+        el('td', {}, details, ver),
         el('td', {}, act));
+    }
+
+    // The phones the gateway knows, with their app versions (the gateway reports its own version too).
+    function phonesBlock() {
+      const ph = view.phones; if (!ph) return null;
+      if (!ph.known) return el('p', { class: 'sub', text: 'Phone versions: the phone gateway did not answer, or does not let Neon ask (phone_status).' });
+      const getApp = view.phoneApp?.available ? el('a', { href: view.phoneApp.url, download: true, text: 'download the app' }) : 'Settings > Add-ons > Phone';
+      return el('div', {},
+        el('h3', { text: 'Phones' }),
+        el('p', { class: 'sub' }, 'Phone gateway ', versionChip(ph.gatewayVersion, ph.gatewayState, 'the phone gateway (rebuild its container with Neon)')),
+        ph.list.length ? el('ul', {}, ph.list.map((p) => el('li', {}, el('strong', { text: p.name || 'phone' }), ' · app ', versionChip(p.version, p.versionState, 'the phone app'),
+          p.versionState === 'same' || p.versionState === 'newer' ? null : el('span', { class: 'sub' }, ' Update it: ', getApp, ', then install it over this one (the pairing is kept).'))))
+          : el('p', { class: 'sub', text: 'No phone is connected to the gateway right now, so its app version is not known.' }));
     }
 
     // The code comes only in the answer to "make a code" (the list of waiting devices never holds codes), so it is shown from that answer.
@@ -119,9 +142,11 @@
     function render() {
       fill(box,
         el('p', { class: 'sub', text: "Devices are the computers Neon can work on. Neon's own containers are always here. To add your PC or another Linux machine, give it a name, make a pairing code, and enter the code on that machine within 10 minutes." }),
+        view.neonVersion ? el('p', { class: 'sub' }, 'Neon ', el('strong', { text: view.neonVersion }), '. The phone app, the phone gateway and every PC should run this same version; one that does not is marked.') : null,
         view.devices.length ? el('div', { class: 'tw' }, el('table', { class: 'roles-table' },
           el('thead', {}, el('tr', {}, ['Device', 'State', 'Details', ''].map((h) => el('th', { text: h })))),
           el('tbody', {}, view.devices.map(row)))) : el('p', { class: 'sub', text: 'No devices yet.' }),
+        phonesBlock(),
         view.pending.length ? el('div', {}, el('h3', { text: 'Waiting to be paired' }), el('ul', {}, view.pending.map((p) => el('li', {}, `${p.name} (${p.platform}), code valid until ${when(p.expiresAt)}`, el('button', { class: 'btn', type: 'button', text: 'Cancel', onclick: () => cancelPending(p.name) }))))) : null,
         pairBox,
         el('h3', { text: 'Pair a device' }),

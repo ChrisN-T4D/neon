@@ -128,7 +128,7 @@ class HomeActivity : Activity() {
         settings.allowContentAccess = false
         settings.setSupportZoom(false)
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        settings.userAgentString = settings.userAgentString + " NeonApp/1"
+        settings.userAgentString = settings.userAgentString + " NeonApp/1 NeonPhone/" + BuildConfig.VERSION_NAME // Neon's pages can tell which app version is asking
 
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)

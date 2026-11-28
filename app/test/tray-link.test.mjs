@@ -100,3 +100,17 @@ test('the confirmed sign-in server is added to tray.json\'s extraOrigins once, k
   assert.ok(allowed(c.allowedOrigins, 'https://auth.example.com/api/oidc/authorization'));
   assert.ok(!allowed(c.allowedOrigins, 'https://auth.someone-else.com/'));
 });
+
+// ---- one version for Neon, the phone app and this PC ----
+const { isNewer } = require('../devices/agents/tray/link.js');
+
+test('the node\'s "neon version" line tells the tray Neon\'s version, and the tray offers an update only when Neon is newer', () => {
+  assert.deepEqual(parseLinkLine('2026-11-28T22:00:00.000Z neon version 0.9.14 (this device 0.9.13)'), { neonVersion: '0.9.14' });
+  assert.equal(parseLinkLine('2026-11-28T22:00:00.000Z neon version two'), null);
+  assert.equal(isNewer('0.9.14', '0.9.13'), true);
+  assert.equal(isNewer('0.10.0', '0.9.13'), true);
+  assert.equal(isNewer('0.9.13', '0.9.13'), false);
+  assert.equal(isNewer('0.9.12', '0.9.13'), false);
+  assert.equal(isNewer(undefined, '0.9.13'), false);
+  assert.equal(isNewer('0.9.14', '1.0.0-dev'), false);
+});

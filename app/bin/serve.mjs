@@ -231,6 +231,15 @@ const phonePair = phoneAdmin ? async (name) => {
   const r = await fetch(`${PHONE_MCP.replace(/\/mcp$/, '')}/admin/pair`, { method: 'POST', headers: { authorization: `Bearer ${phoneAdmin}`, 'content-type': 'application/json' }, body: JSON.stringify({ name }), signal: AbortSignal.timeout(10000) });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || `the phone gateway said ${r.status}`), { status: r.status === 401 ? 502 : r.status }); return j;
 } : null;
+// Which phones are connected and their app versions (and the gateway's own), for Settings > Devices. Cached 10 s: the tab refreshes every 15 s.
+let phoneSeen = { at: 0, value: null };
+const phoneStatus = phoneTok ? async () => {
+  if (Date.now() - phoneSeen.at < 10000) return phoneSeen.value;
+  let value = null;
+  try { const j = JSON.parse(await phoneCall('phone_status', {}, 5000)); if (j?.ok && Array.isArray(j.data)) value = { gatewayVersion: typeof j.gateway_version === 'string' ? j.gateway_version : null, phones: j.data }; }
+  catch { value = null; } // a gateway that is down, or one that does not let Neon ask: the page says so
+  phoneSeen = { at: Date.now(), value }; return value;
+} : null;
 
 // ---- memory (modules/memory): the vault every engine can search (qmd) and propose notes to (memq); the owner reviews in Settings > Memory.
 // Bundled: the memq and qmd containers and a vault volume. External: an existing vault's servers (neon.json modules.memory).
@@ -591,7 +600,7 @@ const dismissals = createDismissals({ file: `${DATA}/home-dismissed.json` });
 const logSlowHome = (ms, total) => { if (total > 2500) console.log(`home: built in ${total} ms; slowest: ${Object.entries(ms).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${v} ms`).join(', ')}`); };
 // Approval cards also go to the phone, when it is paired (core/chat/phone-approvals.mjs): best effort, never holds up a card.
 const phoneApprovals = phoneTok ? createPhoneApprovals({ asks, log: (m) => console.log(m), call: (name, args) => phoneCall(name, args, 10000) }) : null;
-srv = createSessionServer({ onPublish: phoneApprovals, phonePair, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
+srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, memory, instructions, jobs: scheduler, audit, maintenance, cadFiles: createCadFiles({ devices, cad: addon('cad') ? config.modules?.cad : null }), dir: DATA, tokens, attachments, autoReview, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, engineRoles: { store: rolesStore, brokerUp }, elevation, adminCode,
   gatewayRules: { store: gatewayRulesStore, logic: () => describeLogic(), tools: () => describeTools(gateway.describeTools()) }, persona: { store: personaStore },
   tokenVault: { store: tokenStore, wanted: () => {
     const wanted = credentials.storeWants();

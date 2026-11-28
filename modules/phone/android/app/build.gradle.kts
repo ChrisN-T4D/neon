@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,8 +13,10 @@ android {
         applicationId = "app.neon.phone"
         minSdk = 29
         targetSdk = 35
-        versionCode = (System.getenv("APP_VERSION_CODE") ?: "90").toInt()
-        versionName = System.getenv("APP_VERSION_NAME") ?: "0.9.0"
+        // Neon's one shared version (VERSION at the repo root), written here by tools/version.mjs: never set it by hand or per build.
+        val v = Properties().also { p -> rootProject.file("version.properties").inputStream().use { p.load(it) } }
+        versionCode = v.getProperty("versionCode").trim().toInt()
+        versionName = v.getProperty("versionName").trim()
         // Install-specific addresses are NOT built in: the app learns Neon's address and the backup routes when it pairs.
         // A build can still carry defaults for phones paired before that (your own build env file sets these):
         //   NEON_DEFAULT_URL      Neon's web address           NEON_GATEWAY_FALLBACKS  backup gateway routes, comma separated

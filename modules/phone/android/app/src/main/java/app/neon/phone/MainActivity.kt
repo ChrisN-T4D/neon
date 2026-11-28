@@ -104,7 +104,10 @@ private fun Screen() {
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             AndroidView(factory = { c -> SpriteView(c, 64).also { it.setState("greet") } })
-            Text("Phone Assistant", style = MaterialTheme.typography.headlineSmall)
+            Column {
+                Text("Neon phone", style = MaterialTheme.typography.headlineSmall)
+                Text("Version ${app.neon.phone.BuildConfig.VERSION_NAME}: Neon, this app and your PCs share one version (Neon's Settings > Devices shows them).", fontSize = 12.sp)
+            }
         }
 
         Text("Neon server", style = MaterialTheme.typography.titleMedium)
