@@ -94,6 +94,8 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`); });
       return { ok: true, text: label };
     },
+    // A plain line from the pipeline in the chat (for example: a leftover card was made).
+    note: (text) => say(text),
     isCard: (askId) => open.has(askId) || /^pcard-/.test(String(askId)),
     // A card answered somewhere else (/pipeline/jobs): close it in the chat too, showing what was chosen.
     answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = CHOICES[c.kind].find(([, v]) => v === pick)?.[0] ?? pick; publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user } })); },

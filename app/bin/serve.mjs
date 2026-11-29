@@ -21,6 +21,7 @@ import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
 import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mjs';
 import { createIntake } from '../core/pipeline/intake.mjs';
+import { createRecords } from '../core/pipeline/records.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
@@ -515,13 +516,18 @@ const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`
 // ---- the build pipeline (core/pipeline, docs/NEON-PIPELINE-PLAN.md): Neon's code runs jobs, quick fixes and brainstorms; models fill slots.
 // Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (mainhost, the host).
 let pipelineRunner = null;
+const pipelineRecords = createRecords({ goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 30000) : null, file: `${DATA}/pipeline/records.json`, log: (m) => console.log(m) });
 const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m),
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),
   // A job's cards and progress show in the main chat (core/pipeline/chat.mjs); /pipeline/jobs can answer them too.
   cards: (c) => { console.log(`pipeline ${c.job.id}: ${c.kind} card ${c.id} is waiting`); srv?.pipelineChat?.card(c); },
-  progress: (job, change) => srv?.pipelineChat?.progress(job, change),
+  progress: (job, change) => {
+    srv?.pipelineChat?.progress(job, change);
+    // A job's plan in Plans & objectives, and a sticky-note card with what's left when it ends unfinished (core/pipeline/records.mjs).
+    pipelineRecords.sync(job).then((r) => { if (r?.card) srv?.pipelineChat?.note(`I left a card on the ${r.card.project} board with what's left of job ${job.id.replace(/^job-/, '')}, linked to its plan in Plans & objectives.`); });
+  },
   report: (job) => console.log(`pipeline ${job.id}: ${job.state}. ${job.outcome?.text ?? ''}`) });
 const pipelineStore = createPipelineStore({ file: `${CFG}/pipeline.json` });
 pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: pipelineStore, keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
