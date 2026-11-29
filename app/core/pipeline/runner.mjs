@@ -43,6 +43,8 @@ export const CARD_CHOICES = {
   build: ['build', 'job', 'keep'],
 };
 const MAX_PLAN_TRIES = 3, MAX_BAD_SUBMITS = 3;
+// An engine that is out of quota (Claude's 5-hour limit, a rate limit, a 429): not the model's fault, so it doesn't count as a failed attempt.
+const QUOTA = /hit your .{0,30}limit|usage limit|rate.?limit|quota|too many requests|\b429\b|credit balance/i;
 const tail = (s, n = 1500) => { const t = String(s ?? ''); return t.length > n ? `…${t.slice(-n)}` : t; };
 const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16);
 
@@ -94,7 +96,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const finishRun = (job) => { if (job.run) { keyring.revokeRun(job.run.id); handles.delete(job.run.id); job.run = null; } };
   // A run cut off by the job itself (stopped, blocked, cancelled, turned into a job): its key goes and the engine is told to stop.
   const stopRun = (job) => { const h = job.run && handles.get(job.run.id); finishRun(job); try { h?.cancel?.(); } catch (e) { log(`pipeline ${job.id}: cancel failed: ${e.message}`); } };
-  async function dispatch(job, purpose, { role, step = null, task = {} }) {
+  async function dispatch(job, purpose, { role, step = null, task = {}, standin = false }) {
     const cfg = cfgOf(job), roleId = roleFor(job, role);
     if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
     const r = cfg.roles[roleId], eng = ENGINES[r.engine];
@@ -103,11 +105,12 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const edits = purpose === 'work' || purpose === 'fix';
     if (edits && !job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
     const fence = edits ? { device: job.worktree.device, root: job.worktree.root, symlinks: job.worktree.symlinks ?? [], files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
-    const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false };
+    const model = standin && r.standin ? r.standin : r.model;
+    const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}) };
     const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence });
-    job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model: r.model, step: run.step }); save(job);
+    job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model, step: run.step, ...(standin ? { standin: true } : {}) }); save(job);
     let handle;
-    try { handle = await ports.run({ job: snapshot(job), run: { ...run }, role: r, roleId, key, task }); }
+    try { handle = await ports.run({ job: snapshot(job), run: { ...run }, role: { ...r, model }, roleId, key, task }); }
     catch (e) { handle = { done: Promise.resolve({ ok: false, error: e.message }) }; }
     if (job.run?.id === run.id) handles.set(run.id, handle);
     Promise.resolve(handle?.done).then((res) => res, (e) => ({ ok: false, error: e?.message ?? String(e) })).then((res) => enqueue(job.id, () => runEnded(job, run.id, res ?? { ok: true })));
@@ -121,6 +124,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (run.submitted || run.purpose === 'think') { save(job); return; }
     const why = `the run ended without ${({ plan: 'submit_plan', work: 'submit_result', fix: 'submit_result', review: 'submit_review', accept: 'submit_acceptance', scope: 'submit_scope' })[run.purpose]}${res?.error ? ` (${tail(res.error, 300)})` : ''}`;
     event(job, 'no-submit', { run: runId, purpose: run.purpose, why });
+    if (res?.error && QUOTA.test(res.error)) {
+      const r = cfgOf(job).roles[run.role], again = { purpose: run.purpose, role: run.role, step: run.step, task: run.task };
+      // Out of quota: the role's stand-in model first (once), then for a step its fallback role (another engine), else wait for the owner.
+      if (r?.standin && r.standin !== r.model && !run.standin) { event(job, 'standin', { role: run.role, model: r.standin }); return dispatch(job, run.purpose, { role: run.role, step: run.step ? stepOf(job, run.step) : null, task: run.task, standin: true }); }
+      if (run.purpose === 'work') { const s = stepOf(job, run.step), cfg = cfgOf(job); if (!s.usedFallback && r?.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback) { s.roleAttempts = Math.max(s.roleAttempts, (r.retries ?? 1) + 1); return ladder(job, s, [{ severity: 'blocker', what: why }]); } }
+      return block(job, `${r?.name ?? run.role} is out of quota (${tail(res.error, 200)}). Retry once it resets; nothing else was lost.`, { resume: 'continue', rerun: again });
+    }
     if (run.purpose === 'plan' && job.state === 'planning') {
       job.counters.planTries += 1;
       if (job.counters.planTries >= MAX_PLAN_TRIES) return finish(job, 'failed', `No valid plan after ${MAX_PLAN_TRIES} tries (${why}).`);
@@ -129,7 +139,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (run.purpose === 'plan') return block(job, `The re-plan of step ${job.replanOf} failed: ${why}.`, { resume: 'step', step: job.replanOf });
     if (run.purpose === 'work') { const s = stepOf(job, run.step); return ladder(job, s, [{ severity: 'blocker', what: why }]); }
     if (run.purpose === 'scope' || run.purpose === 'fix') return fixLadder(job, [{ severity: 'blocker', what: why }], run.purpose);
-    if (run.purpose === 'review') return job.lane === 'fix' ? fixLadder(job, [{ severity: 'blocker', what: `review: ${why}` }], 'fix') : block(job, `Review of step ${run.step} failed: ${why}.`, { resume: 'step', step: run.step });
+    // A review run that died (not a failed review: that is a verdict) is retried as a review; the step's work stands.
+    if (run.purpose === 'review') return job.lane === 'fix' ? fixLadder(job, [{ severity: 'blocker', what: `review: ${why}` }], 'fix') : block(job, `Review of step ${run.step} failed: ${why}.`, { resume: 'continue', rerun: { purpose: run.purpose, role: run.role, step: run.step, task: run.task } });
     if (run.purpose === 'accept') return block(job, `Sign-off failed: ${why}.`, { resume: 'accept' });
   }
 
@@ -374,11 +385,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // ---- cards and endings
   async function raise(job, kind, data) {
     const id = await ports.card({ job: snapshot(job), kind, data, choices: CARD_CHOICES[kind] });
-    job.card = { id, kind, data, at: iso() }; event(job, 'card', { kind, card: id }); save(job); return id;
+    clockOff(job); job.card = { id, kind, data, at: iso() }; event(job, 'card', { kind, card: id }); save(job); return id;
   }
   // Stop and ask the owner. What was in progress (a run, an operation) is kept, so "retry" picks it up exactly there.
-  async function block(job, reason, { resume = 'continue', step = null } = {}) {
-    const run = job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null;
+  async function block(job, reason, { resume = 'continue', step = null, rerun = null } = {}) {
+    const run = rerun ?? (job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null);
     stopRun(job);
     job.blocked = { reason, resume, step, from: job.state, run, op: job.op }; job.op = null; to(job, 'blocked', reason);
     return raise(job, 'blocked', { reason });
@@ -388,7 +399,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     job.outcome = { status: state, text, at: iso() }; to(job, state, text);
     try { await ports.report?.(snapshot(job)); } catch (e) { log(`pipeline ${job.id}: report failed: ${e.message}`); }
   }
-  const overTime = (job) => !!job.grant && now() - Date.parse(job.grant.at) > job.budget.hours * 3600000;
+  // The job's clock (its hours budget) runs only while Neon is working on it, not while a card waits for the owner.
+  const clockOn = (job) => { job.clock ??= { activeMs: 0, since: null }; if (job.clock.since == null) job.clock.since = now(); };
+  const clockOff = (job) => { if (job.clock?.since != null) { job.clock.activeMs += now() - job.clock.since; job.clock.since = null; } };
+  const activeMs = (job) => (job.clock ? job.clock.activeMs + (job.clock.since != null ? now() - job.clock.since : 0) : 0);
+  const overTime = (job) => !!job.grant && activeMs(job) > job.budget.hours * 3600000;
 
   async function answer(jobId, cardId, choice, { note = '' } = {}) {
     return enqueue(jobId, async () => {
@@ -397,6 +412,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       const kind = job.card.kind;
       if (!CARD_CHOICES[kind].includes(choice)) throw toModel(`"${choice}" isn't a choice on a ${kind} card.`);
       job.card = null; event(job, 'answer', { kind, choice, note: note ? tail(note, 500) : undefined }); save(job);
+      if (job.grant || choice === 'approve' || choice === 'approve_ask_ship') clockOn(job);
       if (kind === 'plan') {
         if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled on the plan card.');
         if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', 'the owner asked for changes'); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }

@@ -22,7 +22,7 @@ function world({ config = null, ports: over = {}, dir: reuse = null, clock: star
   const calls = { checks: [], diff: [], apply: [], commit: 0, discard: 0, ship: 0, reports: [], worktrees: 0 };
   const w = { clock: start };
   const ports = {
-    run: async ({ run, role, roleId, key, task }) => { let end; const done = new Promise((r) => { end = r; }); const rec = { ...run, roleId, engine: role.engine, key, task, scope: keyring.resolve(key)?.pipeline, cancelled: false, end: (res = { ok: true }) => end(res) }; runs.push(rec); return { done, cancel: () => { rec.cancelled = true; end({ ok: false, error: 'cancelled' }); } }; },
+    run: async ({ run, role, roleId, key, task }) => { let end; const done = new Promise((r) => { end = r; }); const rec = { ...run, roleId, engine: role.engine, model: role.model, key, task, scope: keyring.resolve(key)?.pipeline, cancelled: false, end: (res = { ok: true }) => end(res) }; runs.push(rec); return { done, cancel: () => { rec.cancelled = true; end({ ok: false, error: 'cancelled' }); } }; },
     checks: async ({ step, checks }) => { calls.checks.push({ step: step?.id ?? null, runs: checks.map((c) => c.run) }); const r = checkQueue.shift() ?? 0; return { results: checks.map((c, i) => ({ run: c.run, exit: Array.isArray(r) ? r[i] ?? 0 : r, output: r ? 'AssertionError: expected 2, got 3' : 'ok' })) }; },
     diff: async ({ step }) => { calls.diff.push(step?.id ?? null); return diffQueue.shift() ?? (step ? step.files.map((path) => ({ path, added: 3, removed: 1 })) : SCOPE.files.map((path) => ({ path, added: 4, removed: 2 }))); },
     apply: async ({ step }) => { calls.apply.push(step?.id ?? 'fix'); },
@@ -111,9 +111,9 @@ test('job: an invalid plan goes back with the errors; the third bad try fails th
 test('job: a plan run that ends without a plan is started again, up to three tries', async (t) => {
   const w = world(); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
-  w.last('plan').end({ ok: false, error: 'rate limited' }); await w.p.settled(id);
+  w.last('plan').end({ ok: false, error: 'the engine crashed' }); await w.p.settled(id);
   assert.equal(w.runs.filter((r) => r.purpose === 'plan').length, 2);
-  assert.match(w.last('plan').task.errors[0], /ended without a valid plan: the run ended without submit_plan \(rate limited\)/);
+  assert.match(w.last('plan').task.errors[0], /ended without a valid plan: the run ended without submit_plan \(the engine crashed\)/);
   w.last('plan').end(); await w.p.settled(id);
   w.last('plan').end(); await w.p.settled(id);
   assert.equal(w.job(id).state, 'failed');
@@ -389,4 +389,57 @@ test('an error inside the runner blocks the job with a card instead of losing it
   assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /Neon hit an error: git diff: index.lock exists/);
   await answer(w, id, 'retry');
   assert.equal(w.last('review').step, 's1', 'the step\'s checks ran again and it went on to review');
+});
+
+test('out of quota: the role\'s stand-in model first, a step\'s fallback engine next, otherwise a card that waits; nothing counts as a failed attempt', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 12:40pm" };
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  w.last('plan').end(QUOTA); await w.p.settled(id);
+  assert.deepEqual([w.last('plan').roleId, w.last('plan').model, w.last('plan').standin], ['orchestrator', 'claude-sonnet-5-5', true], 'Opus out of quota: its stand-in, Sonnet');
+  assert.equal(w.job(id).counters.planTries, 0, 'not counted as a failed plan');
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }] });
+  await answer(w, id, 'approve');
+  // Codex out of quota with no stand-in and no fallback: a re-plan would route it to Codex again, so the job waits on a card instead.
+  w.last('work').end(QUOTA); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /Codex coder is out of quota/);
+  await answer(w, id, 'retry');
+  assert.deepEqual([w.runs.filter((r) => r.purpose === 'work').length, w.last('work').roleId], [2, 'codexcoder'], 'Retry runs the step again on the same role');
+  // Strata's coder out of quota: straight to its fallback (Codex), no same-role retry.
+  const id2 = await approved(w);
+  w.last('work').end(QUOTA); await w.p.settled(id2);
+  assert.deepEqual(w.runs.filter((r) => r.purpose === 'work' && r.step === 's1').slice(-2).map((r) => r.roleId), ['coder', 'codexcoder']);
+});
+
+test('out of quota on a review with no stand-in waits on a card; Retry runs the review again, not the step', async (t) => {
+  const cfg = defaultPipeline(); delete cfg.roles.orchestrator.standin;
+  const w = world({ config: cfg }); t.after(w.cleanup);
+  const id = await approved(w, { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }] });
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
+  assert.equal(w.last('review').roleId, 'orchestrator');
+  w.last('review').end({ ok: false, error: "You've hit your 5-hour limit · resets 12:40pm" }); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /Orchestrator is out of quota .*Retry once it resets/);
+  const works = w.runs.filter((r) => r.purpose === 'work').length;
+  await answer(w, id, 'retry');
+  assert.equal(w.runs.filter((r) => r.purpose === 'work').length, works, 'the step was not redone');
+  assert.equal(w.last('review').step, 's1'); assert.equal(w.job(id).steps[0].state, 'reviewing');
+  await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  assert.equal(w.job(id).steps[0].state, 'passed');
+});
+
+test('the job\'s clock pauses while a card waits for the owner', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  w.last('work').end({ ok: false, error: 'boom' }); await w.p.settled(id); // retry
+  w.clock += 30 * 60000;
+  for (let i = 0; i < 3; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); } // retry, fallback, fallback retry: on to a re-plan
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b' }] });
+  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  assert.equal(w.job(id).state, 'blocked');
+  w.clock += 5 * 3600000; await w.p.tick(); await w.p.settled(id);   // five hours waiting on the card
+  assert.equal(w.job(id).state, 'blocked', 'waiting on a card does not use up the job\'s hours');
+  await answer(w, id, 'retry');
+  assert.equal(w.job(id).state, 'executing', 'it carries on after the wait');
+  w.clock += 2 * 3600000; await w.p.tick(); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'stopped', 'working time still counts');
 });
