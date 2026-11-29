@@ -11,7 +11,7 @@ const ATTACHMENT_SEARCH_TOOL = {
   inputSchema: { type: 'object', properties: { attachment_id: { type: 'string', description: 'Attachment ID shown in the current message' }, query: { type: 'string', description: 'A focused phrase or terms to find' } }, required: ['attachment_id', 'query'] },
 };
 
-export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, attachments, asPrivate, publish, json, body }, { req, res, parts, who }) {
+export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, attachments, asPrivate, publish, json, body, pipeline }, { req, res, parts, who }) {
       if (parts[0] === 'mcp' && parts[1] === 'shell') { // the screen-switching tool for the chat assistants (JSON-RPC over HTTP)
         if (who.kind !== 'agent') return json(res, 403, { error: 'this endpoint is for the assistants' });
         if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
@@ -19,6 +19,14 @@ export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, attac
         if (rid === undefined) { res.writeHead(202); return res.end(); }
         if (rq.method === 'initialize') return rpc({ protocolVersion: rq.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'shell', version: '1.0' } });
         if (rq.method === 'ping') return rpc({});
+        // A pipeline key (core/pipeline): it sees and may call only its run's tools, plus its submit_* tool, which hands the work to the job runner.
+        const scope = who.pipeline;
+        if (scope && rq.method === 'tools/list') return rpc({ tools: [...(pipeline ? pipeline.toolDefs(scope.submit) : []), ...(gateway ? gateway.list().filter((t) => scope.tools.includes(t.name)) : [])] });
+        if (scope && rq.method === 'tools/call') {
+          const name = rq.params?.name, text = (t, isError) => rpc({ content: [{ type: 'text', text: String(t).slice(0, 8000) }], isError });
+          if (scope.submit.includes(name)) { if (!pipeline) return text('The job runner is not running.', true); try { return text(await pipeline.submit(scope, name, rq.params.arguments ?? {}), false); } catch (e) { return text(e.message, true); } }
+          if (!scope.tools.includes(name) || !gateway?.has(name)) return text(`refused: this step's key can't use ${name}. It can use: ${scope.tools.filter((t) => scope.submit.includes(t) || gateway?.has(t)).join(', ')}.`, true);
+        }
         if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
         // Where this engine's tool output goes: the session its token belongs to (main, or one document session; document events are always private).
         const toolSession = who.docSession ?? 'main', toSession = (ev) => (toolSession === 'main' ? ev : asPrivate(ev));
@@ -61,7 +69,7 @@ export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, attac
         }
         if (rq.method === 'tools/call' && gateway && gateway.has(rq.params?.name)) { // the unified toolbox: same tools, same policy, for every assistant
           try {
-            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}) });
+            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}), ...(scope ? { pipeline: scope } : {}) });
             if (r.ev && !publishTool(r.ev)) throw Object.assign(new Error('could not publish the approval card'), { tool: true });
             return rpc({ content: [{ type: 'text', text: String(r.text).slice(0, 62000) }], isError: false });
           } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message).slice(0, 2000) }], isError: true }); }

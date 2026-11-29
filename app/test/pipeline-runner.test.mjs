@@ -1,0 +1,392 @@
+// The job runner's state machine (core/pipeline/runner.mjs), every path, with fake runs, checks, cards and ship.
+// A "run" here is what a model would do: it gets a key, hands in one submit_* call through that key's scope, and ends.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPipeline } from '../core/pipeline/runner.mjs';
+import { createKeyring } from '../core/pipeline/keys.mjs';
+import { createPipelineStore, defaultPipeline } from '../core/pipeline/config.mjs';
+
+const T0 = Date.parse('2026-11-29T12:00:00Z');
+const STEP1 = { id: 's1', kind: 'code1', title: 'Add greet()', spec: 'export function greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test test/greet.test.js' }] };
+const STEP2 = { id: 's2', kind: 'docs', title: 'Document it', spec: 'A README section', files: ['README.md'], depends_on: ['s1'], checks: [{ type: 'nonempty' }] };
+const PLAN = { goal: 'Add a greeting', repo: '/home/owner/demo', steps: [STEP1, STEP2], final_checks: [{ type: 'command', run: 'npm test' }], ship: { profile: 'demo' } };
+const SCOPE = { repo: '/home/owner/demo', files: ['src/header.css'], est_lines: 6, new_deps: false, migration: false, change: 'Stop the header overflowing on phones' };
+
+function world({ config = null, ports: over = {}, dir: reuse = null, clock: start = T0 } = {}) {
+  const dir = reuse ?? mkdtempSync(join(tmpdir(), 'pipeline-run-'));
+  const store = createPipelineStore({ file: join(dir, 'pipeline.json') }); if (config) store.save(config);
+  const keyring = createKeyring(), runs = [], cards = [], checkQueue = [], diffQueue = [], shipQueue = [];
+  const calls = { checks: [], diff: [], apply: [], commit: 0, discard: 0, ship: 0, reports: [], worktrees: 0 };
+  const w = { clock: start };
+  const ports = {
+    run: async ({ run, role, roleId, key, task }) => { let end; const done = new Promise((r) => { end = r; }); const rec = { ...run, roleId, engine: role.engine, key, task, scope: keyring.resolve(key)?.pipeline, cancelled: false, end: (res = { ok: true }) => end(res) }; runs.push(rec); return { done, cancel: () => { rec.cancelled = true; end({ ok: false, error: 'cancelled' }); } }; },
+    checks: async ({ step, checks }) => { calls.checks.push({ step: step?.id ?? null, runs: checks.map((c) => c.run) }); const r = checkQueue.shift() ?? 0; return { results: checks.map((c, i) => ({ run: c.run, exit: Array.isArray(r) ? r[i] ?? 0 : r, output: r ? 'AssertionError: expected 2, got 3' : 'ok' })) }; },
+    diff: async ({ step }) => { calls.diff.push(step?.id ?? null); return diffQueue.shift() ?? (step ? step.files.map((path) => ({ path, added: 3, removed: 1 })) : SCOPE.files.map((path) => ({ path, added: 4, removed: 2 }))); },
+    apply: async ({ step }) => { calls.apply.push(step?.id ?? 'fix'); },
+    card: async ({ kind, data, choices }) => { const id = `card-${cards.length + 1}`; cards.push({ id, kind, data, choices }); return id; },
+    worktree: { create: async (job) => { calls.worktrees += 1; return { device: 'mainhost', root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => { calls.commit += 1; }, discard: async () => { calls.discard += 1; } },
+    ship: async () => { calls.ship += 1; return shipQueue.shift() ?? { ok: true, text: 'Pushed, deployed and verified.' }; },
+    repoChecks: async () => ['npm test'],
+    isWalled: (p) => (p.startsWith('secrets/') ? 'secrets' : null),
+    report: async (job) => { calls.reports.push(job.state); },
+    ...over,
+  };
+  let n = 0;
+  const p = createPipeline({ dir: join(dir, 'jobs'), store, keyring, ports, now: () => w.clock, newId: (k) => `${k}-${++n}` });
+  Object.assign(w, { p, dir, store, keyring, runs, cards, calls, checkQueue, diffQueue, shipQueue,
+    last: (purpose) => runs.filter((r) => r.purpose === purpose).at(-1),
+    card: () => cards.at(-1),
+    job: (id) => p.get(id),
+    states: (id) => p.events(id).filter((e) => e.type === 'state').map((e) => e.to),
+    cleanup: () => rmSync(dir, { recursive: true, force: true }) });
+  return w;
+}
+// A run hands in its result and ends its turn; then everything that follows settles.
+async function hand(w, id, run, tool, args) { const text = await w.p.submit(run.scope, tool, args); run.end(); await w.p.settled(id); return text; }
+async function answer(w, id, choice, note) { await w.p.answer(id, w.card().id, choice, { note }); await w.p.settled(id); }
+// Drive a job from start to the plan card being approved.
+async function approved(w, plan = PLAN, choice = 'approve', opts = {}) {
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' }, ...opts }); await w.p.settled(id);
+  await hand(w, id, w.last('plan'), 'submit_plan', plan);
+  await answer(w, id, choice);
+  return id;
+}
+
+test('job, happy path: plan, one card, each step handed to its role, checks, review, final checks, sign-off, commit, ship', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
+  const plan = w.last('plan');
+  assert.deepEqual([plan.roleId, plan.engine], ['orchestrator', 'claude']);
+  assert.ok(plan.scope.tools.includes('submit_plan') && plan.scope.tools.includes('read_file'));
+  assert.ok(!plan.scope.tools.includes('write_file') && !plan.scope.tools.includes('run_command'), 'the orchestrator can read but not write, so work has to be handed off');
+  assert.match(await hand(w, id, plan, 'submit_plan', PLAN), /Plan accepted/);
+  assert.equal(w.keyring.resolve(plan.key), undefined, 'a key is revoked as soon as its run hands in');
+  assert.equal(w.job(id).state, 'awaiting_plan_card');
+  assert.equal(w.card().kind, 'plan');
+  assert.deepEqual(w.card().data.steps.map((s) => [s.id, s.role, s.review]), [['s1', 'coder', true], ['s2', 'coder', false]]);
+  assert.deepEqual(w.card().choices, ['approve', 'approve_ask_ship', 'change', 'cancel']);
+
+  await answer(w, id, 'approve');
+  assert.deepEqual(w.job(id).grant.files, ['src/greet.js', 'README.md']);
+  assert.deepEqual(w.job(id).grant.commands, ['node --test test/greet.test.js', 'npm test']);
+  const s1 = w.last('work');
+  assert.deepEqual([s1.roleId, s1.engine, s1.step], ['coder', 'local', 's1']);
+  assert.deepEqual(s1.scope.fence, { device: 'mainhost', root: `/home/owner/neon-jobs/${id}`, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'] });
+  assert.match(await hand(w, id, s1, 'submit_result', { step: 's1', summary: 'Added greet()' }), /running the step's checks/);
+  assert.deepEqual(w.calls.checks[0], { step: 's1', runs: ['node --test test/greet.test.js'] });
+  const rev = w.last('review');
+  assert.deepEqual([rev.roleId, rev.engine, rev.step], ['reviewer', 'codex', 's1']);
+  assert.ok(!rev.scope.tools.includes('write_file'));
+  await hand(w, id, rev, 'submit_review', { verdict: 'pass', defects: [] });
+  const s2 = w.last('work'); assert.equal(s2.step, 's2');
+  await hand(w, id, s2, 'submit_result', { summary: 'Wrote the README section' });
+  const acc = w.last('accept');
+  assert.deepEqual(w.calls.checks.at(-1), { step: null, runs: ['npm test'] }, 'final checks run before sign-off');
+  assert.equal(acc.roleId, 'orchestrator');
+  await hand(w, id, acc, 'submit_acceptance', { accept: true, reasons: 'Both steps do what the goal says.' });
+  const job = w.job(id);
+  assert.equal(job.state, 'done'); assert.equal(job.outcome.text, 'Pushed, deployed and verified.');
+  assert.deepEqual([w.calls.commit, w.calls.ship, w.calls.worktrees], [1, 1, 1]);
+  assert.deepEqual(w.calls.reports, ['done']);
+  assert.deepEqual(w.states(id), ['planning', 'awaiting_plan_card', 'executing', 'accepting', 'shipping', 'done']);
+  assert.equal(w.keyring.size, 0, 'no key outlives the job');
+});
+
+test('job: an invalid plan goes back with the errors; the third bad try fails the job', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  const run = w.last('plan');
+  await assert.rejects(w.p.submit(run.scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, files: ['a.js', 'b.js'] }] }), /Not accepted:\n- Step s1: a one-file code step lists exactly one file[\s\S]*call submit_plan again/);
+  await assert.rejects(w.p.submit(run.scope, 'submit_plan', { goal: 'x' }), /must have required property 'repo'/);
+  assert.equal(w.job(id).state, 'planning');
+  await assert.rejects(w.p.submit(run.scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, files: ['secrets/k.json'] }] }), /that was the last try, so the job stops[\s\S]*behind a wall \(secrets\)/);
+  run.end(); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'failed');
+  assert.match(w.job(id).outcome.text, /rejected 3 times/);
+});
+
+test('job: a plan run that ends without a plan is started again, up to three tries', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  w.last('plan').end({ ok: false, error: 'rate limited' }); await w.p.settled(id);
+  assert.equal(w.runs.filter((r) => r.purpose === 'plan').length, 2);
+  assert.match(w.last('plan').task.errors[0], /ended without a valid plan: the run ended without submit_plan \(rate limited\)/);
+  w.last('plan').end(); await w.p.settled(id);
+  w.last('plan').end(); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'failed');
+});
+
+test('job: the plan card can send the plan back with a note, or cancel it', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  await hand(w, id, w.last('plan'), 'submit_plan', PLAN);
+  await answer(w, id, 'change', 'Skip the README; add a test instead.');
+  assert.equal(w.job(id).state, 'planning');
+  assert.equal(w.last('plan').task.note, 'Skip the README; add a test instead.');
+  assert.equal(w.last('plan').task.previous.goal, 'Add a greeting');
+  await hand(w, id, w.last('plan'), 'submit_plan', PLAN);
+  await answer(w, id, 'cancel');
+  assert.equal(w.job(id).state, 'cancelled'); assert.equal(w.keyring.size, 0);
+});
+
+test('job: the failure ladder: retry with the defects, then the fallback role, then a re-plan, then the owner', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: `try ${i + 1}` }); }
+  const works = w.runs.filter((r) => r.purpose === 'work');
+  assert.deepEqual(works.map((r) => r.roleId), ['coder', 'coder', 'codexcoder', 'codexcoder']);
+  assert.match(works[1].task.defects[0].what, /`node --test test\/greet.test.js` exited 1 \(expected 0\): AssertionError/, 'a retry gets the exact errors');
+  const events = w.p.events(id).map((e) => e.type);
+  assert.ok(events.includes('retry') && events.includes('fallback'));
+  assert.equal(w.job(id).state, 'replanning');
+  const replan = w.last('plan');
+  assert.equal(replan.task.replan.step.id, 's1');
+  // The re-plan swaps s1 for s1b; s2 now waits on s1b. Same files and commands, so no new card.
+  await hand(w, id, replan, 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b', spec: 'greet(name) returns `Hello, ${name}!`' }] });
+  const job = w.job(id);
+  assert.deepEqual(job.steps.map((s) => s.id), ['s1b', 's2']);
+  assert.deepEqual(job.steps[1].depends_on, ['s1b']);
+  assert.equal(job.state, 'executing');
+  // Re-plans are used up: the next step that fails all the way asks the owner.
+  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  assert.equal(w.job(id).state, 'blocked');
+  assert.equal(w.card().kind, 'blocked'); assert.match(w.card().data.reason, /Step s1b \(Add greet\(\)\) kept failing/);
+  await answer(w, id, 'retry');
+  assert.equal(w.last('work').roleId, 'coder', 'retry starts the ladder again from the step\'s own role');
+  assert.equal(w.job(id).state, 'executing');
+});
+
+test('job: a review fail climbs the same ladder, and a reviewer never reviews its own engine', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w, { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }] });
+  assert.equal(w.last('work').roleId, 'codexcoder');
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
+  const rev = w.last('review');
+  assert.deepEqual([rev.roleId, rev.engine], ['orchestrator', 'claude'], 'Codex work goes to the orchestrator\'s engine for review');
+  await assert.rejects(w.p.submit(rev.scope, 'submit_review', { verdict: 'fail', defects: [] }), /A fail needs at least one defect/);
+  await hand(w, id, rev, 'submit_review', { verdict: 'fail', defects: [{ file: 'a.js', line: 3, severity: 'major', what: 'off by one' }] });
+  assert.equal(w.last('work').roleId, 'codexcoder');
+  assert.equal(w.last('work').task.defects[0].what, 'Review: off by one');
+});
+
+test('job: a step that changes a file outside its list fails its scope check', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  w.diffQueue.push([{ path: 'src/greet.js', added: 2, removed: 0 }, { path: 'package.json', added: 1, removed: 0 }]);
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
+  assert.match(w.last('work').task.defects.map((d) => d.what).join(), /Scope: it changed files outside its scope: package.json/);
+});
+
+test('job: a run that ends without handing in, or keeps handing in nonsense, counts as a failed attempt', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  w.last('work').end({ ok: false, error: 'context window full' }); await w.p.settled(id);
+  assert.match(w.last('work').task.defects[0].what, /ended without submit_result \(context window full\)/);
+  const run = w.last('work');
+  for (let i = 0; i < 2; i++) await assert.rejects(w.p.submit(run.scope, 'submit_result', { summary: '' }), /Not accepted/);
+  await assert.rejects(w.p.submit(run.scope, 'submit_result', { summary: '' }), /Not accepted 3 times, so this run is over/);
+  run.end(); await w.p.settled(id);
+  assert.equal(w.last('work').roleId, 'codexcoder', 'second failure with the coder: on to its fallback');
+  await assert.rejects(w.p.submit(run.scope, 'submit_result', { summary: 'late' }), /no longer the current one/);
+  await assert.rejects(w.p.submit(w.last('work').scope, 'submit_result', { step: 's2', summary: 'wrong step' }), /This run is for step s1, not s2/);
+});
+
+test('job: a re-plan that adds files or commands needs a change card', async (t) => {
+  const w = world({ config: Object.assign(defaultPipeline(), { replans: 1 }) }); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b', kind: 'codeN', files: ['src/greet.js', 'src/locale.js'], checks: [{ type: 'command', run: 'node --test test/locale.test.js' }] }] });
+  assert.equal(w.job(id).state, 'awaiting_delta_card');
+  assert.deepEqual([w.card().kind, w.card().data.files, w.card().data.commands], ['delta', ['src/locale.js'], ['node --test test/locale.test.js']]);
+  await answer(w, id, 'approve');
+  assert.ok(w.job(id).grant.files.includes('src/locale.js'));
+  assert.equal(w.last('work').step, 's1b');
+});
+
+test('job: budgets: cloud runs and wall time stop the job cleanly', async (t) => {
+  const cfg = defaultPipeline(); cfg.budget.cloud = 1;
+  const w = world({ config: cfg }); t.after(w.cleanup);
+  const id = await approved(w); // the plan run on Claude used the one cloud run
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' }); // the review would be the second
+  assert.equal(w.job(id).state, 'stopped'); assert.match(w.job(id).outcome.text, /used its 1 cloud runs/);
+  const w2 = world(); t.after(w2.cleanup);
+  const id2 = await approved(w2);
+  const going = w2.last('work');
+  w2.clock += 2 * 3600000 + 1; await w2.p.tick(); await w2.p.settled(id2);
+  assert.equal(w2.job(id2).state, 'stopped'); assert.match(w2.job(id2).outcome.text, /ran past its 2 hours/);
+  assert.equal(going.cancelled, true, 'the run that was going is told to stop');
+  assert.equal(w2.runs.filter((r) => r.cancelled).length, 1, 'only that one');
+});
+
+test('job: a student-data job stays local: Strata plans, cloud roles are refused in the plan and skipped as fallbacks', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'grade summary table' }, local: true }); await w.p.settled(id);
+  const plan = w.last('plan');
+  assert.deepEqual([plan.roleId, plan.scope.purpose], ['fixer', 'plan'], 'the local stand-in plans');
+  await assert.rejects(w.p.submit(plan.scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, kind: 'ui', files: ['a.css'] }] }), /must stay local/);
+  await hand(w, id, plan, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, kind: 'tables', files: ['out.csv'], checks: [{ type: 'command', run: 'node check.js' }] }], final_checks: [] });
+  await answer(w, id, 'approve');
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  assert.ok(w.runs.filter((r) => r.purpose === 'work').every((r) => r.engine === 'local' || r.engine === 'opencode'), 'no cloud engine ever ran');
+  assert.equal(w.job(id).state, 'replanning', 'the cloud fallback (Codex coder) was skipped');
+  assert.equal(w.last('plan').roleId, 'fixer');
+});
+
+test('job: "approve, but ask me before shipping", a refused sign-off, and a failed ship', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const finishSteps = async (id) => { await hand(w, id, w.last('work'), 'submit_result', { summary: 'a' }); await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] }); await hand(w, id, w.last('work'), 'submit_result', { summary: 'b' }); };
+  const id = await approved(w, PLAN, 'approve_ask_ship');
+  await finishSteps(id);
+  await hand(w, id, w.last('accept'), 'submit_acceptance', { accept: false, reasons: 'The README example is wrong.' });
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /didn't sign off: The README example is wrong/);
+  await answer(w, id, 'retry');
+  await hand(w, id, w.last('accept'), 'submit_acceptance', { accept: true, reasons: 'ok now' });
+  assert.equal(w.job(id).state, 'awaiting_ship_card'); assert.equal(w.calls.ship, 0);
+  await answer(w, id, 'skip_ship');
+  assert.equal(w.job(id).state, 'done'); assert.match(w.job(id).outcome.text, /not shipped/);
+  const id2 = await approved(w);
+  await finishSteps(id2);
+  w.shipQueue.push({ ok: false, text: 'Health check failed; rolled back to the previous image.' });
+  await hand(w, id2, w.last('accept'), 'submit_acceptance', { accept: true, reasons: 'ok' });
+  assert.equal(w.job(id2).state, 'failed'); assert.match(w.job(id2).outcome.text, /rolled back/);
+});
+
+test('fix: scope check first (read-only), then a fenced edit, checks, one diff card after the work, ship', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'fix', request: { text: 'the header overflows on phones' } }); await w.p.settled(id);
+  const sc = w.last('scope');
+  assert.deepEqual([sc.roleId, sc.engine], ['fixer', 'opencode']);
+  assert.ok(sc.scope.tools.includes('submit_scope') && !sc.scope.tools.includes('write_file'), 'scoping can read, not write');
+  assert.equal(w.calls.worktrees, 0, 'nothing is set up before the scope fits');
+  assert.match(await hand(w, id, sc, 'submit_scope', SCOPE), /Scope accepted/);
+  const fx = w.last('fix');
+  assert.deepEqual(fx.scope.fence.files, ['src/header.css']); assert.deepEqual(fx.scope.fence.commands, ['npm test']);
+  await hand(w, id, fx, 'submit_result', { summary: 'max-width on the header' });
+  assert.deepEqual(w.calls.checks.at(-1).runs, ['npm test']);
+  assert.equal(w.runs.filter((r) => r.purpose === 'review').length, 0, 'the repo has tests, so no review by default');
+  assert.equal(w.job(id).state, 'awaiting_diff_card');
+  assert.deepEqual([w.card().kind, w.card().choices], ['diff', ['apply_ship', 'apply', 'discard', 'make_job']]);
+  assert.deepEqual(w.card().data.diff, [{ path: 'src/header.css', added: 4, removed: 2 }]);
+  await answer(w, id, 'apply_ship');
+  assert.equal(w.job(id).state, 'done'); assert.deepEqual([w.calls.commit, w.calls.ship], [1, 1]);
+  assert.deepEqual(w.states(id), ['scoping', 'fixing', 'fix_checking', 'awaiting_diff_card', 'shipping', 'done']);
+});
+
+test('fix: too big at the scope check becomes a job before anything is edited', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'fix', request: { text: 'rename the API everywhere' } }); await w.p.settled(id);
+  assert.match(await hand(w, id, w.last('scope'), 'submit_scope', { ...SCOPE, files: ['a.js', 'b.js', 'c.js', 'd.js'], est_lines: 200 }), /bigger than a quick fix/);
+  const job = w.job(id);
+  assert.deepEqual([job.lane, job.state], ['job', 'planning']);
+  assert.match(job.promotedFrom.reason, /changes 4 files .* about 200 lines/);
+  assert.equal(w.runs.filter((r) => r.purpose === 'fix').length, 0); assert.equal(w.calls.worktrees, 0);
+  assert.equal(w.last('plan').task.promotedFrom.scope.files.length, 4, 'the orchestrator gets what the fixer found');
+});
+
+test('fix: the real diff is checked again; growing past the scope makes it a job', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  for (const diff of [[{ path: 'src/header.css', added: 50, removed: 30 }], [{ path: 'src/header.css', added: 1, removed: 0 }, { path: 'src/nav.css', added: 1, removed: 0 }]]) {
+    const id = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id);
+    await hand(w, id, w.last('scope'), 'submit_scope', SCOPE);
+    w.diffQueue.push(diff);
+    await hand(w, id, w.last('fix'), 'submit_result', { summary: 'done' });
+    assert.equal(w.job(id).state, 'planning'); assert.match(w.job(id).promotedFrom.reason, /grew past its scope: (80 lines changed|it changed files outside its scope: src\/nav.css)/);
+  }
+  assert.equal(w.calls.discard, 2, 'the fix\'s scratch copy is thrown away');
+});
+
+test('fix: failing checks: retry, then the fallback, then it becomes a job; out of time also becomes a job', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id);
+  await hand(w, id, w.last('scope'), 'submit_scope', SCOPE);
+  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('fix'), 'submit_result', { summary: 'no' }); }
+  assert.deepEqual(w.runs.filter((r) => r.purpose === 'fix').map((r) => r.roleId), ['fixer', 'fixer', 'codexcoder', 'codexcoder']);
+  assert.equal(w.job(id).state, 'planning'); assert.match(w.job(id).promotedFrom.reason, /kept failing/);
+  const id2 = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id2);
+  await hand(w, id2, w.last('scope'), 'submit_scope', SCOPE);
+  w.clock += 16 * 60000; await w.p.tick(); await w.p.settled(id2);
+  assert.equal(w.job(id2).state, 'planning'); assert.match(w.job(id2).promotedFrom.reason, /ran past its 15 minutes/);
+});
+
+test('fix: review stands in when the repo has no tests; the diff card\'s other choices', async (t) => {
+  const w = world({ ports: { repoChecks: async () => [] } }); t.after(w.cleanup);
+  const run = async () => { const id = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id); await hand(w, id, w.last('scope'), 'submit_scope', SCOPE); await hand(w, id, w.last('fix'), 'submit_result', { summary: 'ok' }); return id; };
+  const id = await run();
+  assert.equal(w.job(id).state, 'fix_reviewing');
+  assert.deepEqual([w.last('review').roleId, w.last('review').engine], ['reviewer', 'codex']);
+  await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  assert.equal(w.job(id).state, 'awaiting_diff_card');
+  await answer(w, id, 'apply');
+  assert.equal(w.job(id).state, 'done'); assert.deepEqual([w.calls.commit, w.calls.ship], [1, 0]);
+  const id2 = await run(); await hand(w, id2, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  await answer(w, id2, 'discard');
+  assert.equal(w.job(id2).state, 'cancelled'); assert.equal(w.calls.discard, 1);
+  const id3 = await run(); await hand(w, id3, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  await answer(w, id3, 'make_job');
+  assert.deepEqual([w.job(id3).lane, w.job(id3).state], ['job', 'planning']);
+});
+
+test('brainstorm: the thinker is read-only; its brief puts up the build card; build, job or keep going', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const brief = { goal: 'Show lanes in the pipeline editor', decided: ['four lanes'], open: [], suggest: 'fix' };
+  const id = await w.p.start({ lane: 'brainstorm', request: { text: 'what about brainstorming?' } });
+  assert.equal(w.job(id).state, 'thinking');
+  const key = w.p.thinkerKey(id), scope = w.keyring.resolve(key).pipeline;
+  assert.deepEqual([scope.purpose, scope.tools.includes('submit_brief'), scope.tools.includes('write_file'), scope.fence], ['think', true, false, null]);
+  assert.match(await w.p.submit(scope, 'submit_brief', brief), /asks the user whether to build it/);
+  await w.p.settled(id);
+  assert.deepEqual([w.job(id).state, w.card().kind, w.card().data.brief.goal], ['awaiting_build_card', 'build', brief.goal]);
+  await answer(w, id, 'keep'); assert.equal(w.job(id).state, 'thinking');
+  await w.p.submit(w.keyring.resolve(w.p.thinkerKey(id)).pipeline, 'submit_brief', brief); await w.p.settled(id);
+  await answer(w, id, 'build');
+  assert.deepEqual([w.job(id).lane, w.job(id).state, w.last('scope').task.request.brief.goal], ['fix', 'scoping', brief.goal]);
+  const id2 = await w.p.start({ lane: 'brainstorm', request: { text: 'y' } });
+  await w.p.submit(w.keyring.resolve(w.p.thinkerKey(id2)).pipeline, 'submit_brief', { ...brief, suggest: 'job' }); await w.p.settled(id2);
+  await answer(w, id2, 'job');
+  assert.deepEqual([w.job(id2).lane, w.job(id2).state], ['job', 'planning']);
+});
+
+test('restart: an unfinished run starts again with a new key, a card is shown again, and shipping is never repeated blindly', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  const before = w.last('work');
+  // Neon restarts: a new runner over the same folder, with a new (empty) keyring.
+  const w2 = world({ dir: w.dir, clock: w.clock });
+  await w2.p.resumeAll(); await w2.p.settled(id);
+  const again = w2.last('work');
+  assert.deepEqual([again.step, again.roleId], ['s1', 'coder']);
+  assert.notEqual(again.key, before.key); assert.equal(w2.keyring.resolve(before.key), undefined);
+  assert.equal(w2.job(id).steps[0].roleAttempts, 1, 'the restart does not count against the step');
+  // A job waiting on its plan card gets the card again after a restart.
+  const id2 = await w2.p.start({ lane: 'job', request: { text: 'y' } }); await w2.p.settled(id2);
+  await hand(w2, id2, w2.last('plan'), 'submit_plan', PLAN);
+  const w3 = world({ dir: w.dir, clock: w.clock });
+  await w3.p.resumeAll(); await w3.p.settled(id2);
+  assert.deepEqual([w3.card().kind, w3.card().data.goal], ['plan', 'Add a greeting']);
+  // A restart in the middle of shipping asks first.
+  const w4 = world({ ports: { ship: () => new Promise(() => {}) } }); t.after(w4.cleanup);
+  const id3 = await approved(w4);
+  await hand(w4, id3, w4.last('work'), 'submit_result', { summary: 'a' }); await hand(w4, id3, w4.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  await hand(w4, id3, w4.last('work'), 'submit_result', { summary: 'b' });
+  await w4.p.submit(w4.last('accept').scope, 'submit_acceptance', { accept: true, reasons: 'ok' }); w4.last('accept').end();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(w4.job(id3).state, 'shipping');
+  const w5 = world({ dir: w4.dir, clock: w4.clock });
+  await w5.p.resumeAll(); await w5.p.settled(id3);
+  assert.equal(w5.job(id3).state, 'blocked'); assert.match(w5.card().data.reason, /restarted while shipping/);
+  await answer(w5, id3, 'retry');
+  assert.equal(w5.job(id3).state, 'done'); assert.equal(w5.calls.ship, 1);
+});
+
+test('an error inside the runner blocks the job with a card instead of losing it, and retry picks it up', async (t) => {
+  let fail = true;
+  const w = world({ ports: { diff: async ({ step }) => { if (fail) { fail = false; throw new Error('git diff: index.lock exists'); } return step.files.map((path) => ({ path, added: 1, removed: 0 })); } } }); t.after(w.cleanup);
+  const id = await approved(w);
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /Neon hit an error: git diff: index.lock exists/);
+  await answer(w, id, 'retry');
+  assert.equal(w.last('review').step, 's1', 'the step\'s checks ran again and it went on to review');
+});

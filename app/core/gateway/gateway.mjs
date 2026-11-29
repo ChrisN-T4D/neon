@@ -30,6 +30,7 @@ import { register as sitemapTools } from './tools/sitemap.mjs';
 import { register as roomorgTools } from './tools/roomorg.mjs';
 import { register as goalsTools } from './tools/goals.mjs';
 import { register as emailTools } from './tools/email.mjs';
+import { checkFence } from '../pipeline/fence.mjs';
 
 export function createGateway({ email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [] }) {
   const tools = new Map();
@@ -103,6 +104,8 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
     slots: () => { try { return slots(); } catch { return []; } }, // the model slot list (core/engines/slots.mjs): the one truth Home, routing and the card gate read
     // While a card is waiting for the user, this engine gets nothing else (see Asks.checkPaused); the shell's /mcp/shell endpoint checks the same thing first.
     async call(name, args, caller) { const t = tools.get(name); if (!t) bad(`unknown tool '${name}'`); const p = asks?.checkPaused?.(caller); if (p) bad(pausedText(p.kind));
+      // A pipeline key (core/pipeline/keys.mjs) reaches only its run's tools, writes only its step's files in the job's worktree and runs only the plan's commands.
+      if (caller?.pipeline) { try { args = checkFence(name, args ?? {}, caller.pipeline); } catch (e) { log(caller, name, 'refused', '', 'refused:pipeline-fence'); throw e; } }
       // A tool the user marked "always ask" (Settings > Gateway rules) shows a card before it runs, whatever its own rules say. The shell's own clock is exempt.
       // Tools with walls of their own (secrets, student data) check those FIRST and then ask instead of running, so a refused call never raises a card; every other tool just asks.
       if (t.localOnly && caller.class !== "local") {

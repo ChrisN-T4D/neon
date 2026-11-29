@@ -1,0 +1,502 @@
+// The job runner. Neon's code owns the flow of every job, fix and brainstorm; models fill slots in it (a plan, a step's
+// result, a review, a scope, a brief), each through one submit_* call checked against its contract. Whether something
+// passed is decided here, from checks Neon runs, never from what a model says. Plan: docs/NEON-PIPELINE-PLAN.md.
+//
+// Lanes and states:
+//   job:        planning -> awaiting_plan_card -> executing (each step: pending -> running -> checking -> [reviewing] -> passed)
+//               -> accepting -> [awaiting_ship_card] -> shipping -> done.   Failures climb the ladder: retry, fallback role,
+//               re-plan (replanning, maybe awaiting_delta_card), then blocked (a card asks the owner).
+//   fix:        scoping -> fixing -> fix_checking -> [fix_reviewing] -> awaiting_diff_card -> [shipping] -> done.
+//               Too big at the scope check, past its limits on the real diff, out of time, or failing past its fallback:
+//               it becomes a job (planning), with what the fixer found.
+//   brainstorm: thinking -> awaiting_build_card -> a fix (scoping) or a job (planning), or back to thinking.
+//   Ends: done, failed, cancelled, stopped (a budget ran out).
+//
+// Everything outside this file comes in through `ports` (fakes in tests; real ones in phases 2-3):
+//   run({ job, run, role, roleId, key, task }) -> { done: Promise<{ ok, error? }>, cancel?() }   start one model run with its key
+//   checks({ job, step, checks }) -> { results: [{ run, exit, output }] }             Neon runs commands in the worktree
+//   diff({ job, step }) -> [{ path, added, removed }]                                 what the step (or fix) changed
+//   apply({ job, step, result }) -> void                                              a text worker's patch or files
+//   card({ job, kind, data }) -> cardId                                                ask the owner; the answer comes back via answer()
+//   worktree: { create(job) -> { device, root }, commit(job), discard(job) }
+//   ship({ job }) -> { ok, text }                                                     backup, push, deploy, verify, roll back
+//   repoChecks(job) -> [command]                                                      a quick fix's checks (the repo's tests)
+//   isWalled(path, job) -> reason | null                                              secrets; student data unless the job is local
+//   report(job) -> void                                                               a job ended (chat summary, Board card)
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { ENGINES, validatePipeline } from './config.mjs';
+import { checkDiff, checkPlan, checkScope, parse, toolDefs } from './contracts.mjs';
+
+export const FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
+// The gateway user each engine acts as (its tool token's user in bin/serve.mjs).
+const ENGINE_USER = { local: 'directlocal', opencode: 'opencode', claude: 'claude', codex: 'codex', qwen: 'qwen', agy: 'agy' };
+const CARD_CHOICES = {
+  plan: ['approve', 'approve_ask_ship', 'change', 'cancel'],
+  delta: ['approve', 'cancel'],
+  ship: ['ship', 'skip_ship', 'cancel'],
+  blocked: ['retry', 'cancel'],
+  diff: ['apply_ship', 'apply', 'discard', 'make_job'],
+  build: ['build', 'job', 'keep'],
+};
+const MAX_PLAN_TRIES = 3, MAX_BAD_SUBMITS = 3;
+const tail = (s, n = 1500) => { const t = String(s ?? ''); return t.length > n ? `…${t.slice(-n)}` : t; };
+const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 16);
+
+export function createPipeline({ dir, store, keyring, ports, now = () => Date.now(), newId = (p) => `${p}-${randomBytes(5).toString('hex')}`, log = () => {} }) {
+  mkdirSync(dir, { recursive: true });
+  const jobs = new Map(), tails = new Map(), handles = new Map(); // handles: run id -> the live run (memory only)
+  const iso = () => new Date(now()).toISOString();
+  const cfgOf = (job) => store.at(job.pipelineVersion) ?? store.get().config;
+
+  // ---- persistence: state.json (whole job, rewritten atomically) + events.jsonl (append-only, every transition and why)
+  const jdir = (job) => `${dir}/${job.id}`;
+  const save = (job) => { job.updatedAt = iso(); mkdirSync(jdir(job), { recursive: true }); writeFileSync(`${jdir(job)}/state.json.tmp`, JSON.stringify(job, null, 1), { mode: 0o600 }); renameSync(`${jdir(job)}/state.json.tmp`, `${jdir(job)}/state.json`); };
+  const event = (job, type, data = {}) => { mkdirSync(jdir(job), { recursive: true }); appendFileSync(`${jdir(job)}/events.jsonl`, `${JSON.stringify({ at: iso(), lane: job.lane, state: job.state, type, ...data })}\n`, { mode: 0o600 }); };
+  const to = (job, state, reason, data = {}) => { const from = job.state; job.state = state; event(job, 'state', { from, to: state, reason, ...data }); save(job); log(`pipeline ${job.id}: ${from} -> ${state} (${reason})`); };
+
+  // ---- one queue per job: submits, run ends, card answers and continuations never interleave
+  const enqueue = (id, fn) => {
+    const job = jobs.get(id);
+    const t = (tails.get(id) ?? Promise.resolve()).then(async () => {
+      try { return await fn(); } catch (e) {
+        if (e?.toModel) throw e; // a submission the model has to fix: back to it as the tool's error
+        log(`pipeline ${id}: ${e.stack ?? e}`);
+        if (job && !FINAL.includes(job.state)) { try { await block(job, `Neon hit an error: ${e.message}`, { resume: 'continue' }); } catch (e2) { log(`pipeline ${id}: could not block: ${e2.message}`); } }
+      }
+    });
+    tails.set(id, t.catch(() => {})); return t;
+  };
+  const later = (job, fn) => { enqueue(job.id, fn); };
+  const toModel = (text) => Object.assign(new Error(text), { toModel: true });
+
+  // ---- roles: who does what in this job (a local-only job never reaches a cloud role)
+  const roleFor = (job, roleId) => {
+    const cfg = cfgOf(job);
+    if (!job.local || ENGINES[cfg.roles[roleId]?.engine]?.cls === 'local') return roleId;
+    // A job that touches student data runs local-only: Strata plans, reviews and signs off (plan, "Privacy").
+    for (const id of ['fixer', 'coder', 'front']) if (cfg.roles[id] && ENGINES[cfg.roles[id].engine].cls === 'local') return id;
+    return null;
+  };
+  // A reviewer never reviews its own engine's work: those go to the orchestrator's engine; null when nobody else is left.
+  const reviewerFor = (job, workerRole) => {
+    const cfg = cfgOf(job), eng = cfg.roles[workerRole].engine;
+    for (const id of ['reviewer', 'orchestrator']) { const r = roleFor(job, id); if (r && cfg.roles[r].engine !== eng) return r; }
+    return null;
+  };
+
+  // ---- model runs
+  const finishRun = (job) => { if (job.run) { keyring.revokeRun(job.run.id); handles.delete(job.run.id); job.run = null; } };
+  // A run cut off by the job itself (stopped, blocked, cancelled, turned into a job): its key goes and the engine is told to stop.
+  const stopRun = (job) => { const h = job.run && handles.get(job.run.id); finishRun(job); try { h?.cancel?.(); } catch (e) { log(`pipeline ${job.id}: cancel failed: ${e.message}`); } };
+  async function dispatch(job, purpose, { role, step = null, task = {} }) {
+    const cfg = cfgOf(job), roleId = roleFor(job, role);
+    if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
+    const r = cfg.roles[roleId], eng = ENGINES[r.engine];
+    if (eng.cls === 'cloud') { job.counters.cloudRuns += 1; if (job.counters.cloudRuns > job.budget.cloud) return finish(job, 'stopped', `Stopped: the job used its ${job.budget.cloud} cloud runs.`); }
+    if (overTime(job)) return finish(job, 'stopped', `Stopped: the job ran past its ${job.budget.hours} hours.`);
+    const edits = purpose === 'work' || purpose === 'fix';
+    if (edits && !job.worktree) job.worktree = await ports.worktree.create(job);
+    const fence = edits ? { device: job.worktree.device, root: job.worktree.root, files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
+    const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false };
+    const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence });
+    job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model: r.model, step: run.step }); save(job);
+    let handle;
+    try { handle = await ports.run({ job: snapshot(job), run: { ...run }, role: r, roleId, key, task }); }
+    catch (e) { handle = { done: Promise.resolve({ ok: false, error: e.message }) }; }
+    if (job.run?.id === run.id) handles.set(run.id, handle);
+    Promise.resolve(handle?.done).then((res) => res, (e) => ({ ok: false, error: e?.message ?? String(e) })).then((res) => enqueue(job.id, () => runEnded(job, run.id, res ?? { ok: true })));
+  }
+
+  // A run ended. Fine if it handed in its result; otherwise that counts as a failure of what it was for.
+  async function runEnded(job, runId, res) {
+    handles.delete(runId);
+    if (!job.run || job.run.id !== runId) return; // it handed in, and the job has moved on
+    const run = job.run; finishRun(job);
+    if (run.submitted || run.purpose === 'think') { save(job); return; }
+    const why = `the run ended without ${({ plan: 'submit_plan', work: 'submit_result', fix: 'submit_result', review: 'submit_review', accept: 'submit_acceptance', scope: 'submit_scope' })[run.purpose]}${res?.error ? ` (${tail(res.error, 300)})` : ''}`;
+    event(job, 'no-submit', { run: runId, purpose: run.purpose, why });
+    if (run.purpose === 'plan' && job.state === 'planning') {
+      job.counters.planTries += 1;
+      if (job.counters.planTries >= MAX_PLAN_TRIES) return finish(job, 'failed', `No valid plan after ${MAX_PLAN_TRIES} tries (${why}).`);
+      return dispatch(job, 'plan', { role: 'orchestrator', task: { ...run.task, errors: [`Your last run ended without a valid plan: ${why}.`] } });
+    }
+    if (run.purpose === 'plan') return block(job, `The re-plan of step ${job.replanOf} failed: ${why}.`, { resume: 'step', step: job.replanOf });
+    if (run.purpose === 'work') { const s = stepOf(job, run.step); return ladder(job, s, [{ severity: 'blocker', what: why }]); }
+    if (run.purpose === 'scope' || run.purpose === 'fix') return fixLadder(job, [{ severity: 'blocker', what: why }], run.purpose);
+    if (run.purpose === 'review') return job.lane === 'fix' ? fixLadder(job, [{ severity: 'blocker', what: `review: ${why}` }], 'fix') : block(job, `Review of step ${run.step} failed: ${why}.`, { resume: 'step', step: run.step });
+    if (run.purpose === 'accept') return block(job, `Sign-off failed: ${why}.`, { resume: 'accept' });
+  }
+
+  // ---- submissions (from /mcp/shell, or a text worker's adapter): checked here, then the flow moves on
+  async function submit(scope, name, args) {
+    return enqueue(scope.job, async () => {
+      const job = jobs.get(scope.job);
+      if (!job || FINAL.includes(job.state)) throw toModel('This job is over. End your turn.');
+      if (!job.run || job.run.id !== scope.run || job.run.submitted) throw toModel('This run is no longer the current one for its job. End your turn.');
+      if (!scope.submit.includes(name)) throw toModel(`This run can't use ${name}.`);
+      const p = parse(name, args);
+      if (!p.ok) return badSubmit(job, name, p.errors);
+      return ({ submit_plan: onPlan, submit_result: onResult, submit_review: onReview, submit_acceptance: onAcceptance, submit_scope: onScope, submit_brief: onBrief })[name](job, p.value);
+    });
+  }
+  function badSubmit(job, name, errors) {
+    job.run.badSubmits += 1; event(job, 'rejected', { run: job.run.id, tool: name, errors }); save(job);
+    if (name === 'submit_plan' && job.state === 'planning') {
+      job.counters.planTries += 1; save(job);
+      if (job.counters.planTries >= MAX_PLAN_TRIES) { finishRun(job); later(job, () => finish(job, 'failed', `The plan was rejected ${MAX_PLAN_TRIES} times. Last errors: ${errors.join(' ')}`)); throw toModel(`Not accepted, and that was the last try, so the job stops:\n- ${errors.join('\n- ')}`); }
+    } else if (job.run.badSubmits >= MAX_BAD_SUBMITS) {
+      // A run that keeps handing in invalid results is over (its key goes now), and counts as a run that handed in nothing.
+      const run = job.run; finishRun(job);
+      later(job, () => { job.run = { ...run, submitted: false }; return runEnded(job, run.id, { ok: false, error: `${MAX_BAD_SUBMITS} invalid submissions: ${errors.join('; ')}` }); });
+      throw toModel(`Not accepted ${MAX_BAD_SUBMITS} times, so this run is over:\n- ${errors.join('\n- ')}`);
+    }
+    throw toModel(`Not accepted:\n- ${errors.join('\n- ')}\nFix these and call ${name} again.`);
+  }
+  const accepted = (job) => { job.run.submitted = true; const run = job.run; finishRun(job); return run; };
+
+  // ---- job lane
+  function onPlan(job, plan) {
+    const cfg = cfgOf(job), replanning = job.state === 'replanning';
+    const replan = replanning ? { stepId: job.replanOf, existingIds: job.steps.map((s) => s.id) } : null;
+    const { errors, steps } = checkPlan(plan, { pipeline: cfg, local: job.local, isWalled: (p) => ports.isWalled?.(p, job) ?? null, replan });
+    if (errors.length) return badSubmit(job, 'submit_plan', errors);
+    accepted(job);
+    const fresh = (s) => ({ ...s, state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false, defects: [], result: null });
+    if (!replanning) {
+      job.repo = plan.repo;
+      job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })) };
+      job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
+      to(job, 'awaiting_plan_card', 'plan accepted');
+      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, ship: job.plan.ship, local: job.local }));
+      return 'Plan accepted. Neon shows it to the user for approval. End your turn now.';
+    }
+    // A re-plan swaps the failing step for its replacement steps; anything that depended on it now depends on the last of them.
+    const i = job.steps.findIndex((s) => s.id === job.replanOf), old = job.replanOf, last = steps[steps.length - 1].id;
+    job.steps.splice(i, 1, ...steps.map(fresh));
+    for (const s of job.steps) s.depends_on = s.depends_on.map((d) => (d === old ? last : d));
+    job.counters.replans += 1; job.replanOf = null;
+    const delta = { files: [...new Set(steps.flatMap((s) => s.files))].filter((f) => !job.grant.files.includes(f)), commands: [...new Set(steps.flatMap((s) => s.checks.filter((c) => c.type === 'command').map((c) => c.run)))].filter((c) => !job.grant.commands.includes(c)) };
+    if (delta.files.length || delta.commands.length) {
+      job.pendingDelta = delta; to(job, 'awaiting_delta_card', `re-plan of ${old} adds what the plan card didn't cover`);
+      later(job, () => raise(job, 'delta', { replaced: old, steps: steps.map(({ id, title, files }) => ({ id, title, files })), ...delta }));
+    } else { to(job, 'executing', `step ${old} re-planned`); later(job, () => next(job)); }
+    return 'Re-plan accepted. End your turn now.';
+  }
+
+  async function next(job) {
+    if (job.state !== 'executing') return;
+    if (overTime(job)) return finish(job, 'stopped', `Stopped: the job ran past its ${job.budget.hours} hours.`);
+    if (job.steps.every((s) => s.state === 'passed')) return accept(job);
+    // (A step left 'running' with no run going is one an error interrupted before its run started: it is picked up again.)
+    const s = job.steps.find((x) => (x.state === 'pending' || (x.state === 'running' && !job.run)) && x.depends_on.every((d) => stepOf(job, d)?.state === 'passed'));
+    if (!s) return block(job, 'No step can run: the steps left are waiting on each other.', { resume: 'continue' });
+    s.state = 'running'; s.roleAttempts += 1; save(job);
+    return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, defects: s.defects, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
+  }
+
+  function onResult(job, result) {
+    const run = job.run;
+    if (job.lane === 'fix') { accepted(job); job.fix.result = { summary: result.summary }; to(job, 'fix_checking', 'fix handed in'); later(job, () => checkFix(job, result)); return 'Received. Neon is running the checks. End your turn now.'; }
+    const s = stepOf(job, run.step);
+    if (result.step && result.step !== s.id) throw toModel(`This run is for step ${s.id}, not ${result.step}.`);
+    accepted(job);
+    s.result = { summary: result.summary, at: iso() }; s.state = 'checking'; event(job, 'result', { step: s.id }); save(job);
+    later(job, () => checkStep(job, s, result));
+    return 'Received. Neon is running the step\'s checks. End your turn now.';
+  }
+
+  async function runChecks(job, step, checks) {
+    if (!checks.length) return [];
+    const { results } = await ports.checks({ job: snapshot(job), step: step ? { id: step.id, files: step.files } : null, checks });
+    return checks.flatMap((c, i) => { const r = results[i]; if (r && r.exit === (c.expect_exit ?? 0)) return []; return [{ severity: 'blocker', what: r ? `\`${c.run}\` exited ${r.exit} (expected ${c.expect_exit ?? 0}): ${tail(r.output)}` : `\`${c.run}\` did not run` }]; });
+  }
+  async function checkStep(job, s, result) {
+    job.op = { name: 'check_step', step: s.id }; save(job);
+    if (result?.patch || result?.files) await ports.apply({ job: snapshot(job), step: s, result: { patch: result.patch, files: result.files } });
+    const defects = [], diff = await ports.diff({ job: snapshot(job), step: { id: s.id, files: s.files } });
+    if (s.checks.some((c) => c.type === 'diff_scope')) { const d = checkDiff(diff, { files: s.files }); defects.push(...d.reasons.map((what) => ({ severity: 'blocker', what: `Scope: ${what}` }))); }
+    if (s.checks.some((c) => c.type === 'nonempty') && !diff.length && !s.result.summary.trim()) defects.push({ severity: 'blocker', what: 'The step produced nothing.' });
+    defects.push(...await runChecks(job, s, s.checks.filter((c) => c.type === 'command')));
+    job.op = null; event(job, 'checks', { step: s.id, ok: !defects.length, defects }); save(job);
+    if (defects.length) return ladder(job, s, defects);
+    if (s.review) {
+      const reviewer = reviewerFor(job, s.currentRole);
+      if (reviewer) { s.state = 'reviewing'; save(job); return dispatch(job, 'review', { role: reviewer, step: s, task: { goal: job.plan.goal, step: { id: s.id, title: s.title, spec: s.spec, files: s.files }, summary: s.result.summary, diff } }); }
+      event(job, 'review-skipped', { step: s.id, why: 'no reviewer on a different engine' });
+    }
+    s.state = 'passed'; event(job, 'passed', { step: s.id }); save(job);
+    return next(job);
+  }
+
+  function onReview(job, review) {
+    const run = job.run;
+    if (review.verdict === 'fail' && !review.defects.length) throw toModel('A fail needs at least one defect.');
+    if (job.lane !== 'fix' && review.step && review.step !== run.step) throw toModel(`This review is for step ${run.step}, not ${review.step}.`);
+    accepted(job); event(job, 'review', { step: run.step, verdict: review.verdict, defects: review.defects });
+    if (job.lane === 'fix') {
+      if (review.verdict === 'pass') later(job, () => diffCard(job)); else later(job, () => fixLadder(job, review.defects.map((d) => ({ ...d, what: `Review: ${d.what}` })), 'fix'));
+      save(job); return 'Review received. End your turn now.';
+    }
+    const s = stepOf(job, run.step);
+    if (review.verdict === 'pass') { s.state = 'passed'; event(job, 'passed', { step: s.id }); save(job); later(job, () => next(job)); }
+    else { save(job); later(job, () => ladder(job, s, review.defects.map((d) => ({ ...d, what: `Review: ${d.what}` })))); }
+    return 'Review received. End your turn now.';
+  }
+
+  // The failure ladder for a job step: retry with the same role (with the exact defects), then the role's fallback, then a re-plan, then ask the owner.
+  async function ladder(job, s, defects) {
+    const cfg = cfgOf(job), r = cfg.roles[s.currentRole];
+    s.defects = defects; s.state = 'pending';
+    if (s.roleAttempts <= (r.retries ?? 1)) { event(job, 'retry', { step: s.id, role: s.currentRole }); save(job); return next(job); }
+    const fb = r.fallback;
+    if (!s.usedFallback && fb && cfg.roles[fb] && roleFor(job, fb) === fb) { event(job, 'fallback', { step: s.id, from: s.currentRole, to: fb }); s.currentRole = fb; s.usedFallback = true; s.roleAttempts = 0; save(job); return next(job); }
+    if (job.counters.replans < cfg.replans) {
+      job.replanOf = s.id; to(job, 'replanning', `step ${s.id} kept failing`);
+      return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, repo: job.repo, replan: { step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files }, defects }, steps: job.steps.map(({ id, title, state }) => ({ id, title, state })) } });
+    }
+    return block(job, `Step ${s.id} (${s.title}) kept failing: ${defects.map((d) => d.what).join(' | ')}`, { resume: 'step', step: s.id });
+  }
+
+  async function accept(job) {
+    to(job, 'accepting', 'every step passed');
+    job.op = { name: 'final_checks' }; save(job);
+    const defects = await runChecks(job, null, job.plan.final_checks);
+    job.op = null; save(job);
+    if (defects.length) return block(job, `The final checks failed: ${defects.map((d) => d.what).join(' | ')}`, { resume: 'accept' });
+    return dispatch(job, 'accept', { role: 'orchestrator', task: { goal: job.plan.goal, steps: job.steps.map(({ id, title, result }) => ({ id, title, summary: result?.summary })), final_checks: job.plan.final_checks.map((c) => c.run) } });
+  }
+  function onAcceptance(job, a) {
+    accepted(job); event(job, 'acceptance', { accept: a.accept, reasons: a.reasons }); save(job);
+    if (!a.accept) { later(job, () => block(job, `The orchestrator didn't sign off: ${a.reasons}`, { resume: 'accept' })); return 'Received. End your turn now.'; }
+    later(job, async () => { job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job); return job.grant.askBeforeShip ? (to(job, 'awaiting_ship_card', 'signed off; the owner asked to be asked before shipping'), raise(job, 'ship', { ship: job.plan.ship })) : ship(job); });
+    return 'Signed off. Neon ships it now. End your turn.';
+  }
+
+  async function ship(job) {
+    to(job, 'shipping', 'approved');
+    job.op = { name: 'ship' }; save(job);
+    const r = await ports.ship({ job: snapshot(job) });
+    job.op = null; save(job);
+    return r.ok ? finish(job, 'done', r.text ?? 'Shipped.') : finish(job, 'failed', `Shipping failed: ${r.text ?? 'no details'}`);
+  }
+
+  // ---- fix lane
+  function onScope(job, scope) {
+    accepted(job);
+    const { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, job) ?? null });
+    job.scope = scope; job.repo = scope.repo; event(job, 'scope', { fits, reasons, files: scope.files, est_lines: scope.est_lines }); save(job);
+    if (!fits) { later(job, () => promote(job, `too big for a quick fix: ${reasons.join('; ')}`)); return 'Received. This is bigger than a quick fix, so Neon turns it into a job with a plan. Stop here and end your turn.'; }
+    later(job, async () => {
+      if (fixOverTime(job)) return promote(job, `the quick fix ran past its ${job.fixLimits.minutes} minutes`);
+      job.worktree ??= await ports.worktree.create(job);
+      job.fixCommands = (await ports.repoChecks?.(snapshot(job))) ?? [];
+      job.fix.roleAttempts = 0; // attempts count per phase: the scoping run's don't carry over to the edit
+      to(job, 'fixing', 'scope fits');
+      return dispatchFix(job);
+    });
+    return 'Scope accepted. Neon starts the fix in a scratch copy, limited to those files. End your turn now.';
+  }
+  const dispatchFix = (job) => { job.fix.roleAttempts += 1; save(job); return dispatch(job, 'fix', { role: job.fix.role, task: { request: job.request, scope: job.scope, commands: job.fixCommands, defects: job.fix.defects } }); };
+
+  async function checkFix(job, result) {
+    job.op = { name: 'check_fix' }; save(job);
+    if (result?.patch || result?.files) await ports.apply({ job: snapshot(job), step: null, result: { patch: result.patch, files: result.files } });
+    const diff = await ports.diff({ job: snapshot(job), step: null });
+    job.fix.diff = diff; job.op = null; save(job);
+    const d = checkDiff(diff, { files: job.scope.files, maxLines: job.fixLimits.lines, maxFiles: job.fixLimits.files });
+    if (!d.ok) return promote(job, `the fix grew past its scope: ${d.reasons.join('; ')}`);
+    if (fixOverTime(job)) return promote(job, `the quick fix ran past its ${job.fixLimits.minutes} minutes`);
+    job.op = { name: 'check_fix' }; save(job);
+    const defects = await runChecks(job, null, job.fixCommands.map((run) => ({ type: 'command', run, expect_exit: 0 })));
+    job.op = null; event(job, 'checks', { ok: !defects.length, defects }); save(job);
+    if (defects.length) return fixLadder(job, defects, 'fix');
+    const mode = job.fixLimits.review, wantReview = mode === 'always' || (mode === 'auto' && !job.fixCommands.length);
+    if (wantReview) {
+      const reviewer = reviewerFor(job, job.fix.role);
+      if (reviewer) { to(job, 'fix_reviewing', mode === 'always' ? 'review is on for every fix' : 'the repo has no tests, so a review stands in'); return dispatch(job, 'review', { role: reviewer, task: { request: job.request, scope: job.scope, summary: job.fix.result?.summary, diff } }); }
+      event(job, 'review-skipped', { why: 'no reviewer on a different engine' });
+    }
+    return diffCard(job);
+  }
+  function diffCard(job) {
+    to(job, 'awaiting_diff_card', 'the fix passed');
+    return raise(job, 'diff', { change: job.scope.change, repo: job.repo, diff: job.fix.diff, checks: job.fixCommands, ship: job.ship ?? null });
+  }
+  // The quick fix's ladder: retry, then the fixer's fallback, then it becomes a job (no re-plan: a fix has no plan).
+  async function fixLadder(job, defects, phase) {
+    const cfg = cfgOf(job), r = cfg.roles[job.fix.role];
+    job.fix.defects = defects;
+    if (fixOverTime(job)) return promote(job, `the quick fix ran past its ${job.fixLimits.minutes} minutes`);
+    const again = () => (phase === 'scope' ? (to(job, 'scoping', 'retry'), dispatch(job, 'scope', { role: job.fix.role, task: { request: job.request, defects } })) : (to(job, 'fixing', 'retry'), dispatchFix(job)));
+    if (job.fix.roleAttempts <= (r.retries ?? 1)) { event(job, 'retry', { role: job.fix.role }); if (phase === 'scope') job.fix.roleAttempts += 1; save(job); return again(); }
+    if (!job.fix.usedFallback && r.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback) { event(job, 'fallback', { from: job.fix.role, to: r.fallback }); job.fix.role = r.fallback; job.fix.usedFallback = true; job.fix.roleAttempts = phase === 'scope' ? 1 : 0; save(job); return again(); }
+    return promote(job, `the fix kept failing: ${defects.map((d) => d.what).join(' | ')}`);
+  }
+  async function promote(job, reason) {
+    stopRun(job); keyring.revokeJob(job.id);
+    if (job.worktree) { await ports.worktree.discard(snapshot(job)); job.worktree = null; }
+    const cfg = cfgOf(job);
+    job.promotedFrom = { lane: job.lane, reason, scope: job.scope, defects: job.fix?.defects ?? [], diff: job.fix?.diff ?? null };
+    job.lane = 'job'; job.budget = { ...cfg.budget }; job.card = null; event(job, 'promoted', { reason });
+    to(job, 'planning', `became a job: ${reason}`);
+    return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, promotedFrom: job.promotedFrom } });
+  }
+  const fixOverTime = (job) => job.fix && now() - Date.parse(job.fix.startedAt) > job.fixLimits.minutes * 60000;
+
+  // ---- brainstorm lane: the chat runs the thinker with this key; its brief puts up the build card
+  function onBrief(job, brief) {
+    accepted(job); job.brief = brief; to(job, 'awaiting_build_card', 'brief written');
+    later(job, () => raise(job, 'build', { brief }));
+    return 'Brief received. Neon asks the user whether to build it. End your turn.';
+  }
+  function startFix(job, request) {
+    job.lane = 'fix'; job.request = request; job.fix = { role: 'fixer', roleAttempts: 1, usedFallback: false, defects: [], startedAt: iso() };
+    to(job, 'scoping', 'quick fix');
+    return dispatch(job, 'scope', { role: 'fixer', task: { request } });
+  }
+  function startJob(job, request) {
+    job.lane = 'job'; job.request = request; to(job, 'planning', 'job');
+    return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: request.text, brief: request.brief ?? null } });
+  }
+
+  // ---- cards and endings
+  async function raise(job, kind, data) {
+    const id = await ports.card({ job: snapshot(job), kind, data, choices: CARD_CHOICES[kind] });
+    job.card = { id, kind, data, at: iso() }; event(job, 'card', { kind, card: id }); save(job); return id;
+  }
+  // Stop and ask the owner. What was in progress (a run, an operation) is kept, so "retry" picks it up exactly there.
+  async function block(job, reason, { resume = 'continue', step = null } = {}) {
+    const run = job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null;
+    stopRun(job);
+    job.blocked = { reason, resume, step, from: job.state, run, op: job.op }; job.op = null; to(job, 'blocked', reason);
+    return raise(job, 'blocked', { reason });
+  }
+  async function finish(job, state, text) {
+    stopRun(job); keyring.revokeJob(job.id); job.op = null; job.card = null;
+    job.outcome = { status: state, text, at: iso() }; to(job, state, text);
+    try { await ports.report?.(snapshot(job)); } catch (e) { log(`pipeline ${job.id}: report failed: ${e.message}`); }
+  }
+  const overTime = (job) => !!job.grant && now() - Date.parse(job.grant.at) > job.budget.hours * 3600000;
+
+  async function answer(jobId, cardId, choice, { note = '' } = {}) {
+    return enqueue(jobId, async () => {
+      const job = jobs.get(jobId);
+      if (!job || !job.card || job.card.id !== cardId) throw toModel('That card is no longer current.');
+      const kind = job.card.kind;
+      if (!CARD_CHOICES[kind].includes(choice)) throw toModel(`"${choice}" isn't a choice on a ${kind} card.`);
+      job.card = null; event(job, 'answer', { kind, choice, note: note ? tail(note, 500) : undefined }); save(job);
+      if (kind === 'plan') {
+        if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled on the plan card.');
+        if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', 'the owner asked for changes'); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
+        const files = [...new Set(job.steps.flatMap((s) => s.files))], commands = [...new Set([...job.steps.flatMap((s) => s.checks.filter((c) => c.type === 'command').map((c) => c.run)), ...job.plan.final_checks.map((c) => c.run)])];
+        job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask', at: iso() };
+        to(job, 'executing', 'plan approved'); return next(job);
+      }
+      if (kind === 'delta') {
+        if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled on the change card.');
+        job.grant.files.push(...job.pendingDelta.files); job.grant.commands.push(...job.pendingDelta.commands); job.pendingDelta = null;
+        to(job, 'executing', 'change approved'); return next(job);
+      }
+      if (kind === 'ship') return choice === 'ship' ? ship(job) : finish(job, choice === 'cancel' ? 'cancelled' : 'done', choice === 'cancel' ? 'Cancelled before shipping; the work is on the job branch.' : 'Done; the work is committed on the job branch and was not shipped.');
+      if (kind === 'blocked') {
+        if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', `Cancelled while blocked: ${job.blocked.reason}`); }
+        const b = job.blocked; job.blocked = null;
+        if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', 'the owner asked to try again'); return next(job); }
+        if (b.resume === 'accept') { job.state = 'executing'; return accept(job); }
+        if (b.resume === 'ship') return ship(job);
+        job.run = b.run ? { ...b.run, id: 'interrupted' } : null; job.op = b.op ?? null;
+        to(job, b.from, 'the owner asked to try again'); return resume(job);
+      }
+      if (kind === 'diff') {
+        if (choice === 'make_job') return promote(job, 'the owner asked for a job');
+        if (choice === 'discard') { await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Discarded; nothing changed in the repo.'); }
+        job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job);
+        return choice === 'apply_ship' ? ship(job) : finish(job, 'done', 'Applied on the fix branch; not shipped.');
+      }
+      if (kind === 'build') {
+        const request = { text: job.brief.goal, brief: job.brief, from: job.request.from };
+        if (choice === 'keep') { to(job, 'thinking', 'keep brainstorming'); return; }
+        return choice === 'build' ? startFix(job, request) : startJob(job, request);
+      }
+    });
+  }
+
+  // ---- after a restart: pick each unfinished job up where it was. A model run that was going is started again (the
+  // restart killed it; that doesn't count against it); a card is shown again; a step's checks run again. Shipping is
+  // never repeated blindly: the owner is asked first.
+  async function resume(job) {
+    if (job.card) { const c = job.card; job.card = null; return raise(job, c.kind, c.data ?? {}); }
+    if (job.op?.name === 'ship' || job.state === 'shipping') return block(job, 'Neon restarted while shipping. Check the target, then retry to ship again.', { resume: 'ship' });
+    if (job.run) {
+      const r = job.run; job.run = null; event(job, 'redispatch', { purpose: r.purpose, role: r.role, step: r.step });
+      if (r.purpose === 'think') return;
+      return dispatch(job, r.purpose, { role: r.role, step: r.step ? stepOf(job, r.step) : null, task: r.task });
+    }
+    const op = job.op; job.op = null;
+    if (op?.name === 'commit') { await ports.worktree.commit(snapshot(job)); save(job); return job.lane === 'fix' || !job.grant?.askBeforeShip ? ship(job) : (to(job, 'awaiting_ship_card', 'resumed'), raise(job, 'ship', { ship: job.plan.ship })); }
+    switch (job.state) { // nothing was going: start again from the state the job is in
+      case 'planning': return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, promotedFrom: job.promotedFrom } });
+      case 'replanning': { const s = stepOf(job, job.replanOf); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, repo: job.repo, replan: { step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files }, defects: s.defects } } }); }
+      case 'executing': { const s = job.steps.find((x) => x.state === 'checking' || x.state === 'reviewing'); if (s) { s.state = 'checking'; save(job); return checkStep(job, s, null); } return next(job); }
+      case 'accepting': return accept(job);
+      case 'scoping': return dispatch(job, 'scope', { role: job.fix.role, task: { request: job.request } });
+      case 'fixing': return dispatchFix(job);
+      case 'fix_checking': case 'fix_reviewing': job.state = 'fix_checking'; save(job); return checkFix(job, null);
+      case 'awaiting_plan_card': return raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps, ship: job.plan.ship });
+      case 'awaiting_delta_card': return raise(job, 'delta', job.pendingDelta);
+      case 'awaiting_ship_card': return raise(job, 'ship', { ship: job.plan.ship });
+      case 'awaiting_diff_card': return diffCard(job);
+      case 'awaiting_build_card': return raise(job, 'build', { brief: job.brief });
+      case 'blocked': return raise(job, 'blocked', { reason: job.blocked?.reason });
+      default: return undefined; // thinking: the chat drives it
+    }
+  }
+
+  const stepOf = (job, id) => job.steps.find((s) => s.id === id);
+  const snapshot = (job) => JSON.parse(JSON.stringify(job));
+
+  // Load unfinished jobs from disk (call once at startup, then resumeAll()).
+  for (const id of existsSync(dir) ? readdirSync(dir) : []) {
+    const f = `${dir}/${id}/state.json`; if (!existsSync(f)) continue;
+    try { const job = JSON.parse(readFileSync(f, 'utf8')); jobs.set(job.id, job); } catch (e) { log(`pipeline: could not read ${f}: ${e.message}`); }
+  }
+
+  return {
+    // Start a job, a quick fix or a brainstorm. request: { text, from, brief? }; local: the work touches student data.
+    async start({ lane = 'job', request, local = false }) {
+      const { version, config } = store.get();
+      const errors = validatePipeline(config).filter((i) => i.level === 'error');
+      if (errors.length) throw new Error(`The pipeline settings have errors: ${errors.map((e) => e.text).join(' ')}`);
+      if (!['job', 'fix', 'brainstorm'].includes(lane)) throw new Error(`unknown lane ${lane}`);
+      const job = { id: newId('job'), lane, state: 'new', createdAt: iso(), pipelineVersion: version, local: !!local, request: { text: String(request?.text ?? ''), from: request?.from ?? 'owner', ...(request?.brief ? { brief: request.brief } : {}) },
+        repo: null, plan: null, steps: [], grant: null, scope: null, fix: null, fixCommands: [], fixLimits: { ...config.fix }, budget: { ...config.budget },
+        counters: { cloudRuns: 0, planTries: 0, replans: 0, changes: 0 }, run: null, op: null, card: null, worktree: null, blocked: null, outcome: null, promotedFrom: null };
+      jobs.set(job.id, job); event(job, 'created', { pipelineVersion: version }); save(job);
+      await enqueue(job.id, () => (lane === 'brainstorm' ? to(job, 'thinking', 'brainstorm') : lane === 'fix' ? startFix(job, job.request) : startJob(job, job.request)));
+      return job.id;
+    },
+    // The thinker's key for a brainstorm thread: read-only tools plus submit_brief.
+    thinkerKey(jobId) {
+      const job = jobs.get(jobId); if (!job || job.state !== 'thinking') throw new Error('not a brainstorm that is thinking');
+      const cfg = cfgOf(job), roleId = roleFor(job, 'thinker'), r = cfg.roles[roleId];
+      finishRun(job); job.run = { id: newId('run'), purpose: 'think', role: roleId, step: null, task: {}, startedAt: iso(), badSubmits: 0, submitted: false }; save(job);
+      return keyring.mint({ job: job.id, run: job.run.id, purpose: 'think', engine: ENGINE_USER[r.engine], cls: ENGINES[r.engine].cls });
+    },
+    submit, answer,
+    cancel: (jobId, why = 'Cancelled.') => enqueue(jobId, async () => { const job = jobs.get(jobId); if (!job || FINAL.includes(job.state)) return; if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', why); }),
+    resumeAll: () => Promise.all([...jobs.values()].filter((j) => !FINAL.includes(j.state)).map((j) => enqueue(j.id, () => { event(j, 'resumed', {}); return resume(j); }))),
+    // Budgets that run out while nothing else happens (a hung run, a long wait): call every minute or so.
+    tick: () => Promise.all([...jobs.values()].filter((j) => !FINAL.includes(j.state)).map((j) => enqueue(j.id, () => {
+      if (j.grant && overTime(j) && !j.card) return finish(j, 'stopped', `Stopped: the job ran past its ${j.budget.hours} hours.`);
+      if (j.lane === 'fix' && ['scoping', 'fixing', 'fix_checking'].includes(j.state) && fixOverTime(j)) return promote(j, `the quick fix ran past its ${j.fixLimits.minutes} minutes`);
+    }))),
+    get: (id) => (jobs.has(id) ? snapshot(jobs.get(id)) : null),
+    list: () => [...jobs.values()].map(snapshot),
+    events: (id) => { const f = `${dir}/${id}/events.jsonl`; return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; },
+    // Resolves when everything queued for the job (including what that queued) has run. For tests and shutdown.
+    async settled(id) { let t; do { t = tails.get(id); await t; await new Promise((r) => setImmediate(r)); } while (t !== tails.get(id)); },
+    // What /mcp/shell needs: resolve a pipeline key, list its submit tools, take a submission.
+    mcp: { keys: keyring, toolDefs, submit },
+  };
+}
