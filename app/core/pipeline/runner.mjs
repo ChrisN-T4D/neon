@@ -16,7 +16,9 @@
 //   run({ job, run, role, roleId, key, task }) -> { done: Promise<{ ok, error? }>, cancel?() }   start one model run with its key
 //   checks({ job, step, checks }) -> { results: [{ run, exit, output }] }             Neon runs commands in the worktree
 //   diff({ job, step }) -> [{ path, added, removed }]                                 what the step (or fix) changed
-//   apply({ job, step, result }) -> void                                              a text worker's patch or files
+//   apply({ job, step, result }) -> void (throws when it refuses)                    a text worker's patch or files
+//   patch({ job, step }) -> text                                                     the change as a diff, for the reviewer
+//   stepPassed({ job, step }) -> void                                                commit the step's files in the worktree
 //   card({ job, kind, data }) -> cardId                                                ask the owner; the answer comes back via answer()
 //   worktree: { create(job) -> { device, root }, commit(job), discard(job) }
 //   ship({ job }) -> { ok, text }                                                     backup, push, deploy, verify, roll back
@@ -31,7 +33,7 @@ import { checkDiff, checkPlan, checkScope, parse, toolDefs } from './contracts.m
 export const FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
 // The gateway user each engine acts as (its tool token's user in bin/serve.mjs).
 const ENGINE_USER = { local: 'directlocal', opencode: 'opencode', claude: 'claude', codex: 'codex', qwen: 'qwen', agy: 'agy' };
-const CARD_CHOICES = {
+export const CARD_CHOICES = {
   plan: ['approve', 'approve_ask_ship', 'change', 'cancel'],
   delta: ['approve', 'cancel'],
   ship: ['ship', 'skip_ship', 'cancel'],
@@ -96,8 +98,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (eng.cls === 'cloud') { job.counters.cloudRuns += 1; if (job.counters.cloudRuns > job.budget.cloud) return finish(job, 'stopped', `Stopped: the job used its ${job.budget.cloud} cloud runs.`); }
     if (overTime(job)) return finish(job, 'stopped', `Stopped: the job ran past its ${job.budget.hours} hours.`);
     const edits = purpose === 'work' || purpose === 'fix';
-    if (edits && !job.worktree) job.worktree = await ports.worktree.create(job);
-    const fence = edits ? { device: job.worktree.device, root: job.worktree.root, files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
+    if (edits && !job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
+    const fence = edits ? { device: job.worktree.device, root: job.worktree.root, symlinks: job.worktree.symlinks ?? [], files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
     const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false };
     const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence });
     job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model: r.model, step: run.step }); save(job);
@@ -192,7 +194,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const s = job.steps.find((x) => (x.state === 'pending' || (x.state === 'running' && !job.run)) && x.depends_on.every((d) => stepOf(job, d)?.state === 'passed'));
     if (!s) return block(job, 'No step can run: the steps left are waiting on each other.', { resume: 'continue' });
     s.state = 'running'; s.roleAttempts += 1; save(job);
-    return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, defects: s.defects, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
+    if (!job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
+    return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, root: job.worktree.root, device: job.worktree.device, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, defects: s.defects, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
   }
 
   function onResult(job, result) {
@@ -213,8 +216,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
   async function checkStep(job, s, result) {
     job.op = { name: 'check_step', step: s.id }; save(job);
-    if (result?.patch || result?.files) await ports.apply({ job: snapshot(job), step: s, result: { patch: result.patch, files: result.files } });
-    const defects = [], diff = await ports.diff({ job: snapshot(job), step: { id: s.id, files: s.files } });
+    const defects = [];
+    if (result?.patch || result?.files) { try { await ports.apply({ job: snapshot(job), step: s, result: { patch: result.patch, files: result.files } }); } catch (e) { job.op = null; save(job); return ladder(job, s, [{ severity: 'blocker', what: `Neon could not apply the result: ${e.message}` }]); } }
+    const diff = await ports.diff({ job: snapshot(job), step: { id: s.id, files: s.files } });
     if (s.checks.some((c) => c.type === 'diff_scope')) { const d = checkDiff(diff, { files: s.files }); defects.push(...d.reasons.map((what) => ({ severity: 'blocker', what: `Scope: ${what}` }))); }
     if (s.checks.some((c) => c.type === 'nonempty') && !diff.length && !s.result.summary.trim()) defects.push({ severity: 'blocker', what: 'The step produced nothing.' });
     defects.push(...await runChecks(job, s, s.checks.filter((c) => c.type === 'command')));
@@ -222,9 +226,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (defects.length) return ladder(job, s, defects);
     if (s.review) {
       const reviewer = reviewerFor(job, s.currentRole);
-      if (reviewer) { s.state = 'reviewing'; save(job); return dispatch(job, 'review', { role: reviewer, step: s, task: { goal: job.plan.goal, step: { id: s.id, title: s.title, spec: s.spec, files: s.files }, summary: s.result.summary, diff } }); }
+      if (reviewer) { const patch = (await ports.patch?.({ job: snapshot(job), step: { id: s.id, files: s.files } })) ?? ''; s.state = 'reviewing'; save(job); return dispatch(job, 'review', { role: reviewer, step: s, task: { goal: job.plan.goal, step: { id: s.id, title: s.title, spec: s.spec, files: s.files }, summary: s.result.summary, diff, patch, root: job.worktree?.root, device: job.worktree?.device } }); }
       event(job, 'review-skipped', { step: s.id, why: 'no reviewer on a different engine' });
     }
+    return passStep(job, s);
+  }
+  async function passStep(job, s) {
+    await ports.stepPassed?.({ job: snapshot(job), step: { id: s.id, title: s.title, files: s.files } });
     s.state = 'passed'; event(job, 'passed', { step: s.id }); save(job);
     return next(job);
   }
@@ -239,7 +247,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       save(job); return 'Review received. End your turn now.';
     }
     const s = stepOf(job, run.step);
-    if (review.verdict === 'pass') { s.state = 'passed'; event(job, 'passed', { step: s.id }); save(job); later(job, () => next(job)); }
+    if (review.verdict === 'pass') { save(job); later(job, () => passStep(job, s)); }
     else { save(job); later(job, () => ladder(job, s, review.defects.map((d) => ({ ...d, what: `Review: ${d.what}` })))); }
     return 'Review received. End your turn now.';
   }
@@ -289,7 +297,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (!fits) { later(job, () => promote(job, `too big for a quick fix: ${reasons.join('; ')}`)); return 'Received. This is bigger than a quick fix, so Neon turns it into a job with a plan. Stop here and end your turn.'; }
     later(job, async () => {
       if (fixOverTime(job)) return promote(job, `the quick fix ran past its ${job.fixLimits.minutes} minutes`);
-      job.worktree ??= await ports.worktree.create(job);
+      job.worktree ??= await ports.worktree.create(snapshot(job));
       job.fixCommands = (await ports.repoChecks?.(snapshot(job))) ?? [];
       job.fix.roleAttempts = 0; // attempts count per phase: the scoping run's don't carry over to the edit
       to(job, 'fixing', 'scope fits');
@@ -297,11 +305,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     });
     return 'Scope accepted. Neon starts the fix in a scratch copy, limited to those files. End your turn now.';
   }
-  const dispatchFix = (job) => { job.fix.roleAttempts += 1; save(job); return dispatch(job, 'fix', { role: job.fix.role, task: { request: job.request, scope: job.scope, commands: job.fixCommands, defects: job.fix.defects } }); };
+  const dispatchFix = (job) => { job.fix.roleAttempts += 1; save(job); return dispatch(job, 'fix', { role: job.fix.role, task: { request: job.request, scope: job.scope, commands: job.fixCommands, defects: job.fix.defects, root: job.worktree.root, device: job.worktree.device } }); };
 
   async function checkFix(job, result) {
     job.op = { name: 'check_fix' }; save(job);
-    if (result?.patch || result?.files) await ports.apply({ job: snapshot(job), step: null, result: { patch: result.patch, files: result.files } });
+    if (result?.patch || result?.files) { try { await ports.apply({ job: snapshot(job), step: null, result: { patch: result.patch, files: result.files } }); } catch (e) { job.op = null; save(job); return fixLadder(job, [{ severity: 'blocker', what: `Neon could not apply the result: ${e.message}` }], 'fix'); } }
     const diff = await ports.diff({ job: snapshot(job), step: null });
     job.fix.diff = diff; job.op = null; save(job);
     const d = checkDiff(diff, { files: job.scope.files, maxLines: job.fixLimits.lines, maxFiles: job.fixLimits.files });
@@ -314,7 +322,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const mode = job.fixLimits.review, wantReview = mode === 'always' || (mode === 'auto' && !job.fixCommands.length);
     if (wantReview) {
       const reviewer = reviewerFor(job, job.fix.role);
-      if (reviewer) { to(job, 'fix_reviewing', mode === 'always' ? 'review is on for every fix' : 'the repo has no tests, so a review stands in'); return dispatch(job, 'review', { role: reviewer, task: { request: job.request, scope: job.scope, summary: job.fix.result?.summary, diff } }); }
+      if (reviewer) { const patch = (await ports.patch?.({ job: snapshot(job), step: null })) ?? ''; to(job, 'fix_reviewing', mode === 'always' ? 'review is on for every fix' : 'the repo has no tests, so a review stands in'); return dispatch(job, 'review', { role: reviewer, task: { request: job.request, scope: job.scope, summary: job.fix.result?.summary, diff, patch, root: job.worktree?.root, device: job.worktree?.device } }); }
       event(job, 'review-skipped', { why: 'no reviewer on a different engine' });
     }
     return diffCard(job);
@@ -464,7 +472,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
 
   return {
     // Start a job, a quick fix or a brainstorm. request: { text, from, brief? }; local: the work touches student data.
-    async start({ lane = 'job', request, local = false }) {
+    // plan: a plan written by hand (a job only). It is checked like the orchestrator's, and the job starts at its plan card.
+    async start({ lane = 'job', request, local = false, plan = null }) {
       const { version, config } = store.get();
       const errors = validatePipeline(config).filter((i) => i.level === 'error');
       if (errors.length) throw new Error(`The pipeline settings have errors: ${errors.map((e) => e.text).join(' ')}`);
@@ -473,6 +482,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         repo: null, plan: null, steps: [], grant: null, scope: null, fix: null, fixCommands: [], fixLimits: { ...config.fix }, budget: { ...config.budget },
         counters: { cloudRuns: 0, planTries: 0, replans: 0, changes: 0 }, run: null, op: null, card: null, worktree: null, blocked: null, outcome: null, promotedFrom: null };
       jobs.set(job.id, job); event(job, 'created', { pipelineVersion: version }); save(job);
+      if (plan) {
+        if (lane !== 'job') throw new Error('only a job starts from a plan');
+        const p = parse('submit_plan', plan); const { errors, steps } = p.ok ? checkPlan(plan, { pipeline: config, local: job.local, isWalled: (x) => ports.isWalled?.(x, job) ?? null }) : { errors: p.errors, steps: [] };
+        if (errors.length) { jobs.delete(job.id); throw new Error(`The plan isn't valid: ${errors.join(' ')}`); }
+        await enqueue(job.id, () => { job.request.text ||= plan.goal; job.run = { id: 'by-hand', purpose: 'plan', submitted: false, badSubmits: 0 }; to(job, 'planning', 'a plan written by hand'); return onPlan(job, plan); });
+        return job.id;
+      }
       await enqueue(job.id, () => (lane === 'brainstorm' ? to(job, 'thinking', 'brainstorm') : lane === 'fix' ? startFix(job, job.request) : startJob(job, job.request)));
       return job.id;
     },

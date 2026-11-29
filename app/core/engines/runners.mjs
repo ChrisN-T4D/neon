@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { ClaudeRunner } from './runners/claude.mjs';
 import { CodexRunner } from './runners/codex.mjs';
@@ -143,6 +143,14 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
     mkdirSync(`${dataDir}/document-runners`, { recursive: true, mode: 0o700 });
     return build(tokens, { suffix: `-${id}`, codexHome: `${dataDir}/document-runners/codex-${id}`, ocConfig: `${dataDir}/document-runners/opencode-${id}.json`, qwenDir: `${dataDir}/document-runners/qwen-${id}`, workdir: `${dataDir}/document-runners/cwd-${id}` });
   };
+  // Factories for one pipeline run (core/pipeline/workers.mjs): `tokens` are that run's key for every engine. Its configs live in their own
+  // folder, removed with cleanup() when the run ends (the key in them is revoked by then anyway).
+  const forRun = (id, tokens) => {
+    if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) throw new Error('bad run id');
+    const base = `${dataDir}/pipeline-runs/${id}`; mkdirSync(base, { recursive: true, mode: 0o700 });
+    const factories = build(tokens, { suffix: `-run-${id}`, codexHome: `${base}/codex`, ocConfig: `${base}/opencode.json`, qwenDir: `${base}/qwen`, workdir: `${base}/cwd` });
+    return { factories, cleanup: () => { rmSync(base, { recursive: true, force: true }); rmSync(`${cfgDir}/chat-mcp-run-${id}.json`, { force: true }); } };
+  };
   const remoteAvail = (st) => ({
     codex: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.codex?.installed ? { ok: false, reason: 'codex is not installed' } : !st.codex.loggedIn ? { ok: false, reason: 'codex is not logged in (./neon login codex)' } : { ok: true },
     opencode: !st ? { ok: false, reason: 'the engines container is not answering' } : !st.opencode?.installed ? { ok: false, reason: 'opencode is not installed' } : !ocDefault ? { ok: false, reason: 'no model: turn on the local model add-on or give OpenCode a model in Engine roles' } : { ok: true },
@@ -164,5 +172,5 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
   const info = order.map((id) => ({ id, ...RUNNER_INFO[id], ...available[id] }));
   // Docker: the engines' sign-ins can change at any time (./neon login codex), so the shell re-reads the agent's status and updates these rows in place.
   const refresh = (st) => { const a = remoteAvail(st); for (const row of info) if (a[row.id]) { delete row.reason; Object.assign(row, a[row.id]); } };
-  return { factories, forSession, info, refresh, claudeTools: ['mcp__shell'] };
+  return { factories, forSession, forRun, info, refresh, claudeTools: ['mcp__shell'] };
 }

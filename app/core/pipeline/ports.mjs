@@ -1,0 +1,123 @@
+// The job runner's real ports (runner.mjs lists them): git worktrees on the device that holds the repos, Neon's own checks,
+// diffs, applying a text worker's files, the workers, cards and reports. Every command here is Neon's code, run with
+// `approved: true` because the user approved it on the plan card (or it is Neon's own git plumbing); check commands still
+// go through the same secret and student-data walls as everything else.
+//
+// A job's working copy: `git worktree add` of the repo's HEAD at <home>/neon-jobs/<job id>, on branch job/<job id>. Each
+// step that passes is committed there (only its own files) and anything else is reset, so the next step's diff is its own.
+// The repo's node_modules, when it has one, is linked in so `npm test` works; like any symlink in the worktree, the fence
+// refuses writes through it.
+import { classify, policyHits } from '../policy/classify.mjs';
+import { isSecretPath, isStudentPath } from '../policy/policy.mjs';
+import { ENGINES } from './config.mjs';
+import { cleanPath } from './contracts.mjs';
+
+const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const stdout = (r) => String(r.output ?? '').split('\n[stderr]\n')[0];
+const tail = (s, n = 600) => { const t = String(s ?? '').trim(); return t.length > n ? `…${t.slice(-n)}` : t; };
+const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
+
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, cards = () => {}, report = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
+  const home = () => devices.homeOf?.(device) ?? '/home/owner';
+  const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
+  const sh = (cmd, timeout = 120000) => devices.runCommand(device, cmd, { approved: true, timeout });
+  const must = async (cmd, what, timeout) => { const r = await sh(cmd, timeout); if (!r.ok) throw new Error(`${what} failed (exit ${r.code}): ${tail(r.output)}`); return stdout(r); };
+
+  const diffOf = async (root) => (await must(`cd ${q(root)} && git add -N . && git diff --numstat --no-renames HEAD`, 'reading the diff'))
+    .split('\n').map((l) => l.match(NUMSTAT)).filter(Boolean).map(([, a, r, path]) => ({ path, added: a === '-' ? 0 : Number(a), removed: r === '-' ? 0 : Number(r) }));
+  const allowedOf = (job, step) => (step ? step.files : job.scope?.files ?? []);
+  const throughLink = (job, p) => (job.worktree?.symlinks ?? []).some((l) => p === l || p.startsWith(`${l}/`));
+  // Commit just these files (the ones changed among them), then put the worktree back to that commit.
+  const commitFiles = async (job, files, message) => {
+    const root = job.worktree.root, changed = (await diffOf(root)).map((d) => d.path).filter((p) => files.includes(p));
+    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}git commit -q --allow-empty --no-verify -m ${q(message)} && git reset -q --hard && git clean -fdq`, 'committing');
+  };
+
+  let pipeline = null;
+  const ports = {
+    bind(p) { pipeline = p; return ports; },
+    isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs)) return 'secrets'; if (!job.local && isStudentPath(abs)) return 'student data'; return null; },
+
+    run(args) {
+      const kind = ENGINES[args.role.engine]?.kind;
+      if (kind === 'text') return text.run({ ...args, scope: pipeline.mcp.keys.resolve(args.key)?.pipeline });
+      return agent.run(args);
+    },
+
+    worktree: {
+      async create(job) {
+        const repo = String(job.repo ?? '').replace(/\/+$/, '');
+        if (!repo.startsWith('/') || repo.split('/').includes('..')) throw new Error(`the repo must be an absolute path (got "${job.repo}")`);
+        if (isSecretPath(repo)) throw new Error(`${repo} is behind the secrets wall`);
+        const top = (await must(`git -C ${q(repo)} rev-parse --show-toplevel`, `checking ${repo} is a git repository`)).trim();
+        if (top !== repo) throw new Error(`${repo} is not the top folder of a git repository (that is ${top})`);
+        const root = `${jobsRoot()}/${job.id}`, branch = `job/${job.id}`;
+        await must(`mkdir -p ${q(jobsRoot())} && git -C ${q(repo)} worktree add -q -b ${q(branch)} ${q(root)} HEAD`, 'creating the job\'s worktree');
+        await must(`if [ -d ${q(`${repo}/node_modules`)} ] && [ ! -e ${q(`${root}/node_modules`)} ]; then ln -s ${q(`${repo}/node_modules`)} ${q(`${root}/node_modules`)}; fi; true`, 'linking node_modules');
+        const base = (await must(`git -C ${q(root)} rev-parse HEAD`, 'reading the base commit')).trim();
+        const symlinks = (await must(`cd ${q(root)} && find . -path ./.git -prune -o -type l -print`, 'listing symlinks')).split('\n').map((l) => l.trim().replace(/^\.\//, '')).filter(Boolean);
+        log(`pipeline ${job.id}: worktree ${root} on ${device} (branch ${branch}, base ${base.slice(0, 7)})`);
+        return { device, repo, root, branch, base, symlinks };
+      },
+      async commit(job) {
+        if (job.lane === 'fix') await commitFiles(job, job.scope.files, `Neon quick fix ${job.id}: ${job.scope.change}`);
+        const sha = (await must(`git -C ${q(job.worktree.root)} rev-parse HEAD`, 'reading the commit')).trim();
+        return { branch: job.worktree.branch, sha };
+      },
+      async discard(job) {
+        const w = job.worktree; if (!w) return;
+        await sh(`git -C ${q(w.repo)} worktree remove --force ${q(w.root)}; git -C ${q(w.repo)} branch -D ${q(w.branch)}; true`);
+      },
+    },
+
+    async stepPassed({ job, step }) { await commitFiles(job, step.files, `Neon job ${job.id}, step ${step.id}: ${step.title}`); },
+    async diff({ job }) { return diffOf(job.worktree.root); },
+    async patch({ job }) { return must(`cd ${q(job.worktree.root)} && git add -N . && git diff --no-renames HEAD`, 'reading the diff'); },
+
+    async apply({ job, step, result }) {
+      const root = job.worktree.root, allowed = allowedOf(job, step), who = step ? 'the step\'s' : 'the fix\'s';
+      const ok = (p) => cleanPath(p) && allowed.includes(p) && !throughLink(job, p);
+      for (const f of result.files ?? []) if (!ok(f.path)) throw new Error(`refused: ${f.path} is not one of ${who} files (${allowed.join(', ')})`);
+      for (const f of result.files ?? []) await devices.writeFile(device, `${root}/${f.path}`, f.content, { by: 'pipeline' });
+      if (result.patch) {
+        const pf = `${jobsRoot()}/${job.id}.patch`;
+        await devices.writeFile(device, pf, result.patch.endsWith('\n') ? result.patch : `${result.patch}\n`, { by: 'pipeline' });
+        try {
+          const touched = (await must(`git -C ${q(root)} apply --numstat ${q(pf)}`, 'reading the patch')).split('\n').map((l) => l.match(NUMSTAT)?.[3]).filter(Boolean);
+          const bad = touched.filter((p) => !ok(p));
+          if (bad.length) throw new Error(`refused: the patch changes ${bad.join(', ')}, which ${who} list doesn't include`);
+          await must(`git -C ${q(root)} apply --whitespace=nowarn ${q(pf)}`, 'applying the patch');
+        } finally { await sh(`rm -f ${q(pf)}`); }
+      }
+    },
+
+    // Neon runs each check itself, from the worktree root. A command that would touch a secret (or student data, for a
+    // cloud job) is refused here exactly as it would be for a model.
+    async checks({ job, checks }) {
+      const results = [];
+      for (const c of checks) {
+        const cl = classify(c.run), hits = policyHits(cl.segs ?? [[c.run]], job.local ? 'local' : 'cloud', { groups: cl.groups, home: home() });
+        if (hits) { results.push({ run: c.run, exit: 126, output: `refused by Neon's walls: ${typeof hits === 'string' ? hits : JSON.stringify(hits)}` }); continue; }
+        const r = await sh(`cd ${q(job.worktree.root)} && ${c.run}`, (c.timeout_s ?? 600) * 1000);
+        results.push({ run: c.run, exit: r.ok ? 0 : (r.code || 1), output: r.output });
+      }
+      return { results };
+    },
+
+    // A quick fix's checks: the repo's own test command, when it has one Neon can see. (Ship profiles take this over in phase 3b.)
+    async repoChecks(job) {
+      try {
+        const pkg = JSON.parse(await devices.readFile(device, `${job.worktree.root}/package.json`));
+        const t = pkg?.scripts?.test;
+        return typeof t === 'string' && t.trim() && !/no test specified/.test(t) ? ['npm test'] : [];
+      } catch { return []; }
+    },
+
+    // Shipping (backup, push, deploy, verify, roll back) is phase 3b. Until then a job ends committed on its own branch.
+    async ship({ job }) { return { ok: true, text: `Committed on branch ${job.worktree?.branch ?? `job/${job.id}`} in ${job.repo}. Push and deploy come with the ship stage (phase 3b).` }; },
+
+    async card({ job, kind, data, choices }) { const id = newCardId(); await cards({ id, job, kind, data, choices }); return id; },
+    async report(job) { await report(job); },
+  };
+  return ports;
+}

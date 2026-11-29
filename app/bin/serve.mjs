@@ -15,6 +15,11 @@ import { createAutheliaLevel } from '../core/auth/authelia-level.mjs';
 import { createProxy, TERMINAL_CSP } from '../core/proxy/proxy.mjs';
 import { startTerminal } from '../core/proxy/terminal.mjs';
 import { buildChatRunners } from '../core/engines/runners.mjs';
+import { createPipeline } from '../core/pipeline/runner.mjs';
+import { createKeyring } from '../core/pipeline/keys.mjs';
+import { createPipelineStore } from '../core/pipeline/config.mjs';
+import { createPorts } from '../core/pipeline/ports.mjs';
+import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
@@ -504,6 +509,22 @@ if (DOCKER && readSecret('/run/secrets/engines/token')) {
 }
 const gatewayUrl = process.env.NEON_GATEWAY_URL || `http://127.0.0.1:${PORT}/mcp/shell`;
 const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`, cfgDir: CFG, shellMcp: { url: gatewayUrl, tokens: tt }, toolNames, localModel: lm, engines });
+
+// ---- the build pipeline (core/pipeline, docs/NEON-PIPELINE-PLAN.md): Neon's code runs jobs, quick fixes and brainstorms; models fill slots.
+// Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (mainhost, the host).
+let pipelineRunner = null;
+const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m),
+  text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
+    : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
+  agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),
+  // Phase 3 puts these cards in the chat. Until then they wait on the job (GET /pipeline/jobs) and are answered there.
+  cards: ({ id, job, kind }) => console.log(`pipeline ${job.id}: ${kind} card ${id} is waiting`),
+  report: (job) => console.log(`pipeline ${job.id}: ${job.state}. ${job.outcome?.text ?? ''}`) });
+pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: createPipelineStore({ file: `${CFG}/pipeline.json` }), keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
+pipelinePorts.bind(pipelineRunner);
+// The operator key: lets a script inside the container drive /pipeline/* (the server refuses it from anywhere else). Kept like the tool tokens.
+{ const f = `${CFG}/pipeline-operator.token`; if (!existsSync(f)) writeFileSync(f, randomBytes(24).toString('base64url'), { mode: 0o600 });
+  tokens = { ...tokens, [readFileSync(f, 'utf8').trim()]: { user: 'operator', kind: 'operator', scope: 'pipeline' } }; }
 if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 30000).unref();
 const engineControl = createEngineControl({ engines, home: HOME, localModel: lm, config, configFile: `${CFG_DIR}/local-model.json`, seenFile: `${CFG_DIR}/engines-seen.json`, addons: config.addons, board: !!boardTok, maintenance: addon('maintenance') });
 // "On" is not "connected": Maintenance and Memory are on by default, and an install may have nothing behind them yet (no address, no token file).
@@ -613,8 +634,11 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups` });
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner } });
 const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[0]; // upgrade = WebSockets (the terminal)
 // Inside the container this listens on the container's own interface; only Traefik on the compose network reaches it (no port is published).
 for (const h of (process.env.NEON_HOSTS || '0.0.0.0').split(',')) createServer(handler).on('upgrade', upgrade).listen(PORT, h, () => console.log(`neon listening on ${h}:${PORT}`));
 startLoopWatchdog(); // a frozen event loop is killed after 30 s so the container restarts
+// Unfinished pipeline jobs pick up where they were; budgets that run out while nothing happens are checked every minute.
+pipelineRunner.resumeAll().then(() => { const n = pipelineRunner.list().filter((j) => !['done', 'failed', 'cancelled', 'stopped'].includes(j.state)).length; if (n) console.log(`pipeline: ${n} unfinished job${n > 1 ? 's' : ''} resumed`); }).catch((e) => console.log(`pipeline: resume failed: ${e.message}`));
+setInterval(() => pipelineRunner.tick().catch((e) => console.log(`pipeline: tick failed: ${e.message}`)), 60000).unref();

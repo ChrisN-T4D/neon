@@ -25,6 +25,8 @@ export function checkFence(name, args, scope) {
     if (args.device !== f.device) refuse(`this job's worktree is on ${f.device}, not ${args.device}.`);
     const rel = inside(f.root, args.path);
     if (rel === null) refuse(`${args.path} is outside this job's worktree (${f.root}). Write with the full path inside it.`);
+    const link = (f.symlinks ?? []).find((l) => rel === l || rel.startsWith(`${l}/`));
+    if (link) refuse(`${rel} goes through a symlink in the worktree (${link}), so a write could land outside it.`);
     if (!f.files.includes(rel)) refuse(`${rel} isn't one of this step's files (${f.files.join(', ') || 'none'}). Only the plan's files may change; a different file needs a re-plan.`);
     return args;
   }

@@ -20,6 +20,7 @@ import { validateGrant } from '../policy/elevation.mjs';
 import { parseAuthorize } from '../policy/admin-code.mjs';
 import { BoardNotices } from '../chat/board-notices.mjs';
 import { NEXT } from './routes/next.mjs';
+import { pipelineRoutes } from './routes/pipeline.mjs';
 import { pagesRoutes } from './routes/pages.mjs';
 import { pairRoutes, devicesRoutes } from './routes/devices.mjs';
 import { phoneRoutes } from './routes/phone.mjs';
@@ -170,6 +171,8 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (who.scope === 'phone' && !url.pathname.startsWith('/phone/')) return json(res, 403, { error: 'the phone token can only use /phone/*' });
     if (who.scope === 'node' && !url.pathname.startsWith('/node/')) return json(res, 403, { error: 'a node can only use /node/*' });
     if (who.scope === 'board-hook' && !(req.method === 'POST' && url.pathname === '/hooks/board')) return json(res, 403, { error: 'this token can only post Board notifications' });
+    // The pipeline operator key (bin/serve.mjs): only /pipeline/*, and only from inside the container (loopback), so a copy that leaked out is useless.
+    if (who.scope === 'pipeline' && !(url.pathname.startsWith('/pipeline/') && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress))) return json(res, 403, { error: 'the operator key works only for /pipeline/* from inside the container' });
     { const r = await stageBrowserRoutes(ctx, { req, res, url, who }); if (r !== NEXT) return r; }
     const parts = url.pathname.split('/').filter(Boolean); // sessions[/:id[/stream|events|read]]
     try {
@@ -177,6 +180,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     { const r = await plansRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await nodeRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await mcpRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
+    { const r = await pipelineRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await actionsRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await hooksRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await elevationRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }

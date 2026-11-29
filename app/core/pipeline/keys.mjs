@@ -30,7 +30,7 @@ export function createKeyring({ random = () => randomBytes(24).toString('base64u
       if (fence && !(fence.device && typeof fence.root === 'string' && fence.root.startsWith('/') && Array.isArray(fence.files))) throw new Error('a fence needs a device, an absolute root and a file list');
       const scope = Object.freeze({
         job, run, step, purpose, tools: Object.freeze([...tools]), submit: Object.freeze(tools.filter((t) => t.startsWith('submit_'))),
-        fence: fence ? Object.freeze({ device: fence.device, root: fence.root.replace(/\/+$/, ''), files: Object.freeze([...fence.files]), commands: Object.freeze([...(fence.commands ?? [])]) }) : null,
+        fence: fence ? Object.freeze({ device: fence.device, root: fence.root.replace(/\/+$/, ''), files: Object.freeze([...fence.files]), commands: Object.freeze([...(fence.commands ?? [])]), symlinks: Object.freeze([...(fence.symlinks ?? [])]) }) : null,
       });
       const bearer = random();
       // docSession keeps a job's runs apart from the main chat: a card open there never pauses a worker here, and the other way round.

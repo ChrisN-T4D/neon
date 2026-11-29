@@ -74,7 +74,7 @@ test('job, happy path: plan, one card, each step handed to its role, checks, rev
   assert.deepEqual(w.job(id).grant.commands, ['node --test test/greet.test.js', 'npm test']);
   const s1 = w.last('work');
   assert.deepEqual([s1.roleId, s1.engine, s1.step], ['coder', 'local', 's1']);
-  assert.deepEqual(s1.scope.fence, { device: 'mainhost', root: `/home/owner/neon-jobs/${id}`, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'] });
+  assert.deepEqual(s1.scope.fence, { device: 'mainhost', root: `/home/owner/neon-jobs/${id}`, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'], symlinks: [] });
   assert.match(await hand(w, id, s1, 'submit_result', { step: 's1', summary: 'Added greet()' }), /running the step's checks/);
   assert.deepEqual(w.calls.checks[0], { step: 's1', runs: ['node --test test/greet.test.js'] });
   const rev = w.last('review');
