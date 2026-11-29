@@ -13,8 +13,9 @@
   const send = (path, method, b) => api(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b ?? {}) });
   const CHOICES = [['chat', 'Chat'], ['brainstorm', 'Brainstorm'], ['fix', 'Fix'], ['job', 'Job'], ['skip', 'Skip']];
   const NAME = Object.fromEntries(CHOICES), LANES = ['chat', 'brainstorm', 'fix', 'job'];
-  const MEANS = [['Chat', 'answered in a reply, or a one-off action: look something up, check or restart a thing'], ['Brainstorm', 'exploring ideas or options, no single answer'],
+  const MEANS = [['Chat', 'answered in a reply, a one-off action (look something up, check or restart a thing), or carrying on with what Neon just did or offered (go ahead, deploy, continue)'], ['Brainstorm', 'exploring ideas or options, no single answer'],
     ['Fix', 'one small change to a file or code'], ['Job', 'build or change something over several steps or files, tested and shipped']];
+  const gapText = (c) => (!c ? 'first message' : c.newSegment ? 'first message after /new' : c.gapMin >= 120 ? `after ${Math.round(c.gapMin / 60)} hours of quiet` : `after ${c.gapMin} minutes of quiet`);
   const day = (at) => { try { return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); } catch { return ''; } };
 
   function tab(host) {
@@ -65,13 +66,17 @@
         CHOICES.map(([v, l], k) => el('button', { type: 'button', class: `ilab-btn${v === 'skip' ? ' skip' : ''}`, 'aria-pressed': String(it.label === v), title: `${l} (key ${k + 1})`, text: l, onclick: () => setLabel(it.id, it.label === v ? null : v) })));
       const dec = it.decision ? el('p', { class: `ilab-dec${miss ? ' miss' : it.decision.lane && it.decision.lane === it.label ? ' hit' : ''}` },
         it.decision.lane ? `Decider: ${it.decision.lane === 'ask' ? 'not sure' : NAME[it.decision.lane] ?? it.decision.lane}${it.decision.why ? ` — ${it.decision.why}` : ''}` : `Decider gave no usable answer${it.decision.error ? ` (${it.decision.error})` : ''}`) : null;
+      // What came just before (the decider sees it too): your previous message and the end of Neon's reply.
+      const c = it.context, ctx = !c ? null : c.hidden ? el('p', { class: 'ilab-ctx sub', text: 'What came before is private or student data, so it isn\'t shown.' })
+        : el('div', { class: 'ilab-ctx' }, el('div', { class: 'ilab-ctx-h', text: 'Just before' }),
+          el('p', { class: 'ilab-ctx-line' }, el('b', { text: 'You: ' }), c.you || '—'), el('p', { class: 'ilab-ctx-line' }, el('b', { text: 'Neon: ' }), c.neon || '(no reply)'));
       return el('li', { class: `ilab-item${it.label ? ' done' : ''}${miss ? ' miss' : ''}`, 'data-id': it.id },
-        el('div', { class: 'ilab-meta', text: day(it.at) }), text, more, pick, dec);
+        el('div', { class: 'ilab-meta', text: `${day(it.at)} · ${gapText(c)}` }), ctx, text, more, pick, dec);
     }
     function render(keepFocusAt = null) {
       const c = V.counts, labelled = c.chat + c.brainstorm + c.fix + c.job, total = V.items.length;
       if (!total) {
-        root.replaceChildren(el('p', { class: 'sub', text: 'Neon hasn\'t picked any messages yet. It picks about 60 of yours, spread over your whole chat history: only ones you typed, without files, never student or private ones, never commands. They stay on this machine; only the local model reads them.' }),
+        root.replaceChildren(el('p', { class: 'sub', text: 'Neon hasn\'t picked any messages yet. It picks about 60 of yours that start something (the first after 10 minutes of quiet, or after /new), spread over your whole chat history: only ones you typed, without files, never student or private ones, never commands. They stay on this machine; only the local model reads them.' }),
           el('button', { type: 'button', class: 'primary', text: 'Pick messages', onclick: () => act(() => send('/pipeline/intake/labels/sample', 'POST', { size: 60 }), 'Picked.') }), status);
         return;
       }
@@ -81,7 +86,7 @@
         .map(([v, l]) => el('button', { type: 'button', 'aria-pressed': String(filter === v), text: l, onclick: () => { filter = v; render(); } })));
       root.replaceChildren(...[
         routeBox(),
-        el('p', { class: 'sub', text: 'Before the decider routes your messages, check it against yours. For each message, pick what Neon should have done with it, judging it as if it arrived on its own (that\'s all the decider sees). If you can\'t tell without the conversation around it, Skip.' }),
+        el('p', { class: 'sub', text: 'Only messages that start something are ever routed: the first after 10 minutes of quiet, or after /new. Everything else stays with the conversation it carries on. Each card shows what came just before (the decider sees that too). Pick what Neon should have done with the new message. Skip only if you still can\'t tell.' }),
         el('dl', { class: 'ilab-means' }, MEANS.map(([t, d]) => [el('dt', { text: t }), el('dd', { text: d })])),
         el('div', { class: 'ilab-bar' },
           el('div', { class: 'ilab-progress' }, el('span', {}, el('b', { text: String(labelled) }), ` of ${total} labelled${c.skip ? ` · ${c.skip} skipped` : ''}`),

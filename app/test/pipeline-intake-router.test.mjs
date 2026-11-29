@@ -159,3 +159,25 @@ test('a student-data job\'s cards, checklist and messages are all marked student
   const n = await w.control.start({ lane: 'job', request: { text: 'y', from: 'owner' }, plan: { ...PLAN, goal: 'Printer page' } }); await w.control.settled(n);
   assert.equal(w.events.filter((e) => e.type === 'ask.question').at(-1).dataClass, 'normal', 'an ordinary job stays normal');
 });
+
+test('a message that carries on the conversation is never routed or even asked about; a starter gets its context', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'intake-cont-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const now = Date.now(), at = (minAgo) => new Date(now - minAgo * 60000).toISOString();
+  const ev = (minAgo, role, text, seg = 's1') => ({ type: 'message', at: at(minAgo), segment: seg, actor: role === 'user' ? { kind: 'user', id: 'owner' } : { kind: 'agent', id: 'codex' }, data: { role, text } });
+  let events = [];
+  const shadowed = [], decided = [];
+  const intake = { shadow: (text, o) => shadowed.push([text, o.context]), decide: async (text, o) => { decided.push([text, o.context]); return { ok: true, decision: { lane: 'chat', consult: null, build: false, confidence: 1, why: 'x' }, ms: 1 }; }, record() {} };
+  const r = createIntakeRouter({ file: join(dir, 'm.json'), intake, labels: { get: () => ({ results: GOOD }) }, control: {}, cards: { note() {}, laneCard() {} }, recent: () => events });
+  events = [ev(5, 'user', 'deploy the editor'), ev(4, 'assistant', 'Deployed. Push too?'), ev(0, 'user', 'yes push it')];
+  assert.deepEqual(await r.handle('yes push it'), { acted: 'continuation' });
+  assert.deepEqual([shadowed, decided], [[], []], 'shadow does not even log it');
+  events = [ev(45, 'user', 'deploy the editor'), ev(44, 'assistant', 'Deployed.'), ev(0, 'user', 'build a printer page')];
+  await r.handle('build a printer page');
+  assert.deepEqual(shadowed, [['build a printer page', { you: 'deploy the editor', neon: 'Deployed.', gapMin: 45, newSegment: false }]]);
+  r.setMode('live', 'owner');
+  events = [ev(3, 'user', 'deploy the editor'), ev(2, 'assistant', 'Deployed.'), ev(0, 'user', 'and the next one', 's2')];
+  assert.deepEqual(await r.handle('and the next one'), { acted: 'chat' }, 'first after /new counts as a starter');
+  assert.equal(decided[0][1].newSegment, true);
+  events = [ev(3, 'user', 'deploy the editor'), ev(2, 'assistant', 'Deployed.')]; // the chat hasn't stored the new message yet
+  assert.deepEqual(await r.handle('push'), { acted: 'continuation' }, 'still judged against the previous message');
+});

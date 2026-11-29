@@ -35,3 +35,20 @@ test('shadow: decides in the background, one at a time, and logs the answer with
   broken.shadow('x'); await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(broken.recent().lanes, { invalid: 1 }); assert.equal(broken.recent().recent[0].error, 'HTTP 503');
 });
+
+test('only a message that starts something is routed; the decider sees the exchange just before it', async () => {
+  const { starterOf, deciderPrompt, QUIET_MIN } = await import('../core/pipeline/intake.mjs');
+  const m = (min, text, seg = 's1', role = 'user') => ({ at: new Date(Date.UTC(2026, 10, 29, 12) + min * 60000).toISOString(), segment: seg, data: { role, text } });
+  assert.equal(QUIET_MIN, 10);
+  assert.deepEqual(starterOf(null, null, m(0, 'hi')), { starter: true, gapMin: null, context: null });
+  const prev = m(0, 'deploy the editor'), reply = m(1, 'Deployed. Say "push" to push it.', 's1', 'assistant');
+  const cont = starterOf(prev, reply, m(3, 'push'));
+  assert.equal(cont.starter, false); assert.deepEqual(cont.context, { you: 'deploy the editor', neon: 'Deployed. Say "push" to push it.', gapMin: 3, newSegment: false });
+  assert.equal(starterOf(prev, reply, m(12, 'new idea')).starter, true, 'after 10 quiet minutes');
+  assert.equal(starterOf(prev, reply, m(2, 'new idea', 's2')).starter, true, 'first in a new segment (/new)');
+  assert.equal(starterOf(prev, { ...reply, data: { text: 'x'.repeat(900) } }, m(20, 'y')).context.neon.length, 601, 'the end of a long reply');
+  const p = deciderPrompt('push it', cont.context);
+  assert.match(p, /What came just before \(3 minutes earlier\), for context only:\nThe user: """deploy the editor"""\nNeon: """Deployed\. Say "push" to push it\."""\nIf the new message carries on from that exchange.*answer "chat"/s);
+  assert.ok(p.indexOf('What came just before') < p.indexOf('Message:\n"""\npush it'));
+  assert.doesNotMatch(deciderPrompt('hello'), /What came just before/);
+});

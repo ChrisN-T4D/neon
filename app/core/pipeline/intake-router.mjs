@@ -8,8 +8,12 @@
 //   - chat: nothing.
 // A message from a private or local engine, or from a chat marked /student, starts its lane local-only. `/chat <message>` and the
 // other lane commands never reach the decider (routes/chat.mjs).
+// Only a message that STARTS something is considered (intake.mjs starterOf: the first after 10 minutes of quiet, or in a new chat
+// segment). Anything else carries on the conversation in progress and stays with it, in shadow too. The decider also gets the
+// exchange just before the message, as context.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { starterOf } from './intake.mjs';
 
 export const BAR = Object.freeze({ agree: 0.9, chatToWork: 0, minChecked: 30 });
 export const MIN_CONFIDENCE = 0.7;
@@ -25,7 +29,17 @@ export function meetsBar(r, bar = BAR) {
   return { ok: true, why: `It agrees with you on ${Math.round(pct * 100)}% of ${r.valid} and turned no chat into work.` };
 }
 
-export function createIntakeRouter({ file, intake, labels = null, control, brainstorm = null, cards, bar = BAR, minConfidence = MIN_CONFIDENCE, now = () => Date.now(), log = () => {} }) {
+// What came before a message the chat just took: the latest main-chat events (oldest first), ending with it.
+export function situation(events, text, { users = ['owner', 'owner'] } = {}) {
+  const own = (e) => e.type === 'message' && e.data?.role === 'user' && e.actor?.kind === 'user' && users.includes(e.actor?.id);
+  let i = events.length - 1; while (i >= 0 && !(own(events[i]) && String(events[i].data?.text ?? '').trim() === String(text).trim())) i -= 1;
+  const msg = i >= 0 ? events[i] : { at: new Date().toISOString(), segment: events.at(-1)?.segment ?? null };
+  let prev = null, reply = null;
+  for (let k = (i >= 0 ? i : events.length) - 1; k >= 0; k -= 1) { const e = events[k]; if (own(e)) { prev = e; break; } if (!reply && e.type === 'message' && e.data?.role === 'assistant' && e.data?.text) reply = e; }
+  return starterOf(prev, reply, msg);
+}
+
+export function createIntakeRouter({ file, intake, labels = null, control, brainstorm = null, cards, recent = () => [], bar = BAR, minConfidence = MIN_CONFIDENCE, now = () => Date.now(), log = () => {} }) {
   let state = existsSync(file) ? (() => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } })() : null;
   state ??= { mode: 'shadow', setBy: null, setAt: null };
   const save = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, `${JSON.stringify(state)}\n`, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
@@ -51,8 +65,10 @@ export function createIntakeRouter({ file, intake, labels = null, control, brain
     start,
     // A main-chat message that went to the chat. cancel(): stops the chat's reply. localRunner: the chat itself is on a local model.
     async handle(text, { user = 'owner', local = false, localRunner = false, cancel = async () => {} } = {}) {
-      if (state.mode !== 'live') { if (!localRunner) intake.shadow(text, { user }); return { acted: 'shadow' }; } // shadow never competes with a local chat for the one slot
-      const d = await intake.decide(text);
+      const { starter, context } = situation(recent(), text);
+      if (!starter) return { acted: 'continuation' }; // carries on the conversation in progress: never routed, never even asked
+      if (state.mode !== 'live') { if (!localRunner) intake.shadow(text, { user, context }); return { acted: 'shadow' }; } // shadow never competes with a local chat for the one slot
+      const d = await intake.decide(text, { context });
       if (!d.ok) { intake.record?.(text, d, { user, acted: 'none' }); return { acted: 'none' }; }
       const { lane, confidence } = d.decision;
       if (lane === 'chat') { intake.record?.(text, d, { user, acted: 'chat' }); return { acted: 'chat' }; }

@@ -94,3 +94,37 @@ test('Settings > Intake routes: read, pick, label, check; the signed-in owner on
   assert.equal((await call('op', 'GET', '/pipeline/intake/labels')).status, 403, 'the operator key never sees the messages');
   assert.equal((await call('nobody', 'GET', '/pipeline/intake/labels')).status, 401);
 });
+
+test('only starter messages are picked, each with what came just before; private context is hidden; an old set upgrades itself', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'intake-starters-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const at = (min) => new Date(Date.UTC(2026, 10, 10) + min * 60000).toISOString();
+  const u = (min, text, extra = {}) => ({ v: 1, id: `u${min}`, at: at(min), type: 'message', actor: { kind: 'user', id: 'owner' }, dataClass: 'normal', segment: 's1', data: { role: 'user', text }, ...extra });
+  const a = (min, text, extra = {}) => ({ v: 1, id: `a${min}`, at: at(min), type: 'message', actor: { kind: 'agent', id: 'codex' }, dataClass: 'normal', segment: 's1', data: { role: 'assistant', text }, ...extra });
+  const lines = [u(0, 'start the printer page'), a(1, 'Planned. Want me to build it?'), u(3, 'yes build it'), a(4, 'Done.'),
+    u(60, 'what about the garden sensors'), a(61, 'Here are ideas.'), u(62, 'go with the second'),
+    u(200, 'grades for Maya', { dataClass: 'student' }), a(201, 'Here are the grades.', { dataClass: 'student' }), u(230, 'now fix the header typo'),
+    u(231, 'and the footer', { segment: 's2' })];
+  const chatLog = join(dir, 'main.jsonl'); writeFileSync(chatLog, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const L = createIntakeLabels({ chatLog, file: join(dir, 'labels.json') });
+  const v = await L.sample({ size: 60 });
+  assert.deepEqual(v.items.map((i) => i.text), ['start the printer page', 'what about the garden sensors', 'now fix the header typo', 'and the footer'], 'continuations are never picked');
+  assert.equal(v.items[0].context, null, 'the very first message has nothing before it');
+  assert.deepEqual(v.items[1].context, { you: 'yes build it', neon: 'Done.', gapMin: 57, newSegment: false });
+  assert.deepEqual(v.items[2].context, { gapMin: 30, newSegment: false, hidden: true }, 'the exchange before was student data: not kept');
+  assert.equal(v.items[3].context.newSegment, true);
+  // an old (v1) set: a fix label on a starter stays; a skip on a starter comes back; a label on a continuation goes
+  const old = { v: 1, sampledAt: null, check: null, items: [
+    { id: fingerprint('what about the garden sensors'), at: at(60), text: 'what about the garden sensors', label: 'fix' },
+    { id: fingerprint('now fix the header typo'), at: at(230), text: 'now fix the header typo', label: 'skip' },
+    { id: fingerprint('yes build it'), at: at(3), text: 'yes build it', label: 'job' }] };
+  writeFileSync(join(dir, 'old.json'), JSON.stringify(old));
+  const U = createIntakeLabels({ chatLog, file: join(dir, 'old.json') });
+  await U.ready();
+  const items = Object.fromEntries(U.get().items.map((i) => [i.text, i.label]));
+  assert.deepEqual(items, { 'start the printer page': null, 'what about the garden sensors': 'fix', 'now fix the header typo': null, 'and the footer': null });
+  assert.equal(U.get().items.find((i) => i.label === 'fix').context.you, 'yes build it', 'kept labels get their context');
+  const decided = [];
+  const C = createIntakeLabels({ chatLog, file: join(dir, 'old.json'), decide: async (text, o) => { decided.push([text, o.context]); return { ok: true, decision: { lane: 'fix', consult: null, build: false, confidence: 1, why: 'x' }, ms: 1 }; } });
+  C.check(); await until(() => !C.get().check.running);
+  assert.deepEqual(decided, [['what about the garden sensors', { you: 'yes build it', neon: 'Done.', gapMin: 57, newSegment: false }]], 'the check gives the decider the context too');
+});

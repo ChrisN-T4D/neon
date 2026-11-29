@@ -27,6 +27,7 @@ export class SessionStore {
     return stored;
   }
   since(session, seq = 0) { return this.#log(session).filter((e) => e.seq > seq); }
+  recent(session, n = 200) { return this.#log(session).slice(-n); } // the latest n events, oldest first
   cursor(user, session) { return this.cursors[user]?.[session] ?? 0; }
   markRead(user, session, upTo) {
     const top = this.#log(session).length;

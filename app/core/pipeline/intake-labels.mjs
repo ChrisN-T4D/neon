@@ -3,10 +3,13 @@
 // the main chat log, spread over its whole span; only messages the owner typed, marked normal, without files, and not a
 // command or a scheduled reminder are picked (never student or private ones, never the Board's notices). They are kept in
 // DATA on this machine. Only the local decider reads them: never a cloud engine, memory or the vault.
+// Only messages that START something are picked (intake.mjs starterOf: the first after 10 minutes of quiet or in a new chat
+// segment), because only those are ever routed; each comes with the exchange just before it, which the decider sees too.
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
+import { starterOf } from './intake.mjs';
 
 export const LANES = Object.freeze(['chat', 'brainstorm', 'fix', 'job']);
 const LABELS = new Set([...LANES, 'skip']);
@@ -24,20 +27,32 @@ export function eligible(e, { users = ['owner', 'owner'] } = {}) {
 
 export function createIntakeLabels({ chatLog, file, decide = null, users, now = () => Date.now(), log = () => {} }) {
   let state = existsSync(file) ? (() => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } })() : null;
-  state ??= { v: 1, sampledAt: null, items: [], check: null };
+  state ??= { v: 2, sampledAt: null, items: [], check: null };
   const save = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, `${JSON.stringify(state)}\n`, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
   const iso = () => new Date(now()).toISOString();
 
-  // Every eligible message in the log, oldest first, each text once (its latest time). The log is large: read line by line.
+  // Every eligible message in the log that starts something, oldest first, each text once (its latest time), with the exchange
+  // just before it. The exchange is kept only when both its halves are ordinary (never student or private). The log is large: read
+  // line by line.
   async function candidates() {
     if (!existsSync(chatLog)) return [];
-    const seen = new Map();
+    const seen = new Map(); let prev = null, reply = null;
     const rl = createInterface({ input: createReadStream(chatLog, { encoding: 'utf8' }), crlfDelay: Infinity });
     for await (const line of rl) {
-      if (!line.includes('"role":"user"')) continue;
+      if (!line.includes('"type":"message"')) continue;
       let e; try { e = JSON.parse(line); } catch { continue; }
-      const m = eligible(e, { users }); if (!m) continue;
-      const id = fingerprint(m.text); seen.delete(id); seen.set(id, { id, ...m });
+      if (e.type !== 'message') continue;
+      if (e.data?.role === 'assistant') { if (e.data.text) reply = e; continue; }
+      if (e.data?.role !== 'user' || e.actor?.kind !== 'user' || !(users ?? ['owner', 'owner']).includes(e.actor?.id)) continue;
+      const m = eligible(e, { users });
+      if (m) {
+        const { starter, gapMin, context } = starterOf(prev, reply, e);
+        if (starter) {
+          const clean = context && prev.dataClass === 'normal' && (!reply || reply.dataClass === 'normal') ? context : context ? { gapMin, newSegment: context.newSegment, hidden: true } : null;
+          const id = fingerprint(m.text); seen.delete(id); seen.set(id, { id, ...m, context: clean });
+        }
+      }
+      prev = e; reply = null;
     }
     return [...seen.values()];
   }
@@ -61,20 +76,27 @@ export function createIntakeLabels({ chatLog, file, decide = null, users, now = 
   }
   const view = () => {
     const counts = Object.fromEntries([...LABELS].map((l) => [l, state.items.filter((i) => i.label === l).length]));
-    return { items: state.items.map(({ id, at, text, label, decision }) => ({ id, at, text, label: label ?? null, decision: decision ?? null })), counts, unlabelled: state.items.filter((i) => !i.label).length,
+    return { items: state.items.map(({ id, at, text, context, label, decision }) => ({ id, at, text, context: context ?? null, label: label ?? null, decision: decision ?? null })), counts, unlabelled: state.items.filter((i) => !i.label).length,
       sampledAt: state.sampledAt, check: state.check, results: results(), decider: !!decide };
   };
 
-  return {
+  // A set picked before messages were limited to starters (v1): pick again in the background. Labels on starter messages stay;
+  // skips are cleared, because those were skipped for want of the context the cards now show.
+  const upgrading = state.v !== 2 && state.items.length ? Promise.resolve().then(() => api.sample({ size: 60, clearSkips: true })).then(() => log('intake labels: re-picked as starter messages with context')).catch((e) => log(`intake labels: re-pick failed: ${e.message}`)) : null;
+  const api = {
     get: view,
-    // Pick messages: keep every labelled one, and fill up to `size` with fresh ones spread over the log's whole span.
-    async sample({ size = 60 } = {}) {
-      const all = await candidates(), keep = state.items.filter((i) => i.label), have = new Set(keep.map((i) => i.id));
+    ready: () => upgrading ?? Promise.resolve(),
+    // Pick messages: keep every labelled one that still starts something (with its context refreshed), and fill up to `size` with
+    // fresh ones spread over the log's whole span. clearSkips: skipped ones come back (they were skipped for want of context).
+    async sample({ size = 60, clearSkips = false } = {}) {
+      const all = await candidates(), byId = new Map(all.map((m) => [m.id, m]));
+      const keep = state.items.filter((i) => i.label && !(clearSkips && i.label === 'skip') && byId.has(i.id)).map((i) => ({ ...i, context: byId.get(i.id).context })), have = new Set(keep.map((i) => i.id));
       const pool = all.filter((m) => !have.has(m.id)), want = Math.max(0, Math.min(200, size) - keep.length), picked = [];
-      for (let k = 0; k < want && k < pool.length; k += 1) picked.push(pool[Math.floor((k * pool.length) / want)]);
-      const fresh = [...new Map(picked.map((m) => [m.id, m])).values()].map(({ id, at, text }) => ({ id, at, text, label: null }));
+      if (pool.length <= want) picked.push(...pool); // fewer than wanted: all of them
+      else for (let k = 0; k < want; k += 1) picked.push(pool[Math.floor((k * pool.length) / want)]); // else spread evenly over the whole span
+      const fresh = [...new Map(picked.map((m) => [m.id, m])).values()].map(({ id, at, text, context }) => ({ id, at, text, context, label: null }));
       state.items = [...keep, ...fresh].sort((a, b) => String(a.at).localeCompare(String(b.at)));
-      state.sampledAt = iso(); save();
+      state.v = 2; state.sampledAt = iso(); save();
       log(`intake labels: ${keep.length} kept, ${fresh.length} picked from ${all.length} eligible messages`);
       return view();
     },
@@ -93,7 +115,7 @@ export function createIntakeLabels({ chatLog, file, decide = null, users, now = 
       state.check = { running: true, startedAt: iso(), done: 0, total: todo.length }; save();
       (async () => {
         for (const item of todo) {
-          const d = await Promise.resolve(decide(item.text)).catch((e) => ({ ok: false, error: e.message, ms: 0 }));
+          const d = await Promise.resolve(decide(item.text, { context: item.context?.hidden ? null : item.context })).catch((e) => ({ ok: false, error: e.message, ms: 0 }));
           item.decision = d.ok ? { lane: d.decision.lane, consult: d.decision.consult ?? null, build: !!d.decision.build, confidence: d.decision.confidence, why: d.decision.why, ms: d.ms, at: iso() } : { lane: null, error: String(d.error ?? 'no answer').slice(0, 200), ms: d.ms, at: iso() };
           state.check.done += 1; save();
         }
@@ -101,4 +123,5 @@ export function createIntakeLabels({ chatLog, file, decide = null, users, now = 
       return view();
     },
   };
+  return api;
 }
