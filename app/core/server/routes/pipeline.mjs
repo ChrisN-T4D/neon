@@ -14,7 +14,7 @@ const summary = (j) => ({
   blocked: j.blocked ? { reason: j.blocked.reason } : null, outcome: j.outcome, counters: j.counters,
 });
 
-export async function pipelineRoutes({ pipeline, pipelineChat, json, body }, { req, res, parts, who }) {
+export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, json, body }, { req, res, parts, who }) {
   if (parts[0] !== 'pipeline' || !['jobs', 'intake', 'config'].includes(parts[1])) return NEXT;
   if (parts[1] === 'config') { // Settings > Pipeline: read, check (the runner's own validator) and save versions of the pipeline. The signed-in owner only.
     if (who.kind !== 'ui') return json(res, 403, { error: 'the pipeline settings are for the signed-in user only' });
@@ -33,6 +33,15 @@ export async function pipelineRoutes({ pipeline, pipelineChat, json, body }, { r
       }
       return json(res, 405, { error: 'method not allowed' });
     } catch (e) { return json(res, e.issues ? 400 : 500, { error: String(e.message).slice(0, 2000), ...(e.issues ? { issues: e.issues } : {}) }); }
+  }
+  if (parts[1] === 'intake' && parts[2] === 'mode') { // Settings > Intake: shadow or live routing; live only past the bar (intake-router.mjs). The signed-in owner only.
+    if (who.kind !== 'ui') return json(res, 403, { error: 'intake routing is for the signed-in user only' });
+    if (!intakeRouter) return json(res, 404, { error: 'the intake decider is not running' });
+    try {
+      if (req.method === 'GET') return json(res, 200, intakeRouter.status());
+      if (req.method === 'PUT') { const b = (await body(req, 1000)) ?? {}; return json(res, 200, intakeRouter.setMode(b.mode, who.user)); }
+      return json(res, 405, { error: 'method not allowed' });
+    } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
   }
   if (parts[1] === 'intake' && parts[2] === 'labels') { // Settings > Intake: label real messages, then check the decider against them. The signed-in owner only.
     if (who.kind !== 'ui') return json(res, 403, { error: 'labelling is for the signed-in user only' });

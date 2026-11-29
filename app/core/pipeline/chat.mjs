@@ -13,6 +13,7 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
   blocked: [['Retry', 'retry'], ['Cancel the job', 'cancel']],
   diff: [['Apply and ship', 'apply_ship'], ['Apply only', 'apply'], ['Discard', 'discard'], ['Make it a job', 'make_job']],
   build: [['Build it', 'build'], ['Build it as a job', 'job'], ['Keep brainstorming', 'keep']],
+  lane: [['Make it a job', 'job'], ['Quick fix', 'fix'], ['Brainstorm it', 'brainstorm'], ['Just chat', 'chat']], // live intake, when the decider isn't sure
 };
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
@@ -22,8 +23,10 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   const open = new Map(); // askId -> { job, kind }
   const lastRow = new Map(); // job id -> the checklist last shown, so an unchanged one isn't posted again
   const iso = () => new Date(now()).toISOString(), newId = (p) => `${p}-${now().toString(36)}-${randomBytes(3).toString('hex')}`;
-  const ev = (type, data, { id = newId('pl'), actor = ACTOR } = {}) => ({ v: 1, id, at: iso(), workspace: 'chat', type, actor, dataClass: 'normal', data });
-  const say = (text) => publish('main', ev('message', { role: 'assistant', text }));
+  const ev = (type, data, { id = newId('pl'), actor = ACTOR, dataClass = 'normal' } = {}) => ({ v: 1, id, at: iso(), workspace: 'chat', type, actor, dataClass, data });
+  const sayAs = (text, { local = false } = {}) => publish('main', ev('message', { role: 'assistant', text }, { dataClass: local ? 'student' : 'normal' })), say = sayAs;
+  const classOf = (c) => (c?.local || (c?.job && control.get(c.job)?.local) ? 'student' : 'normal'); // an open card's data class
+  let laneStarter = null; // set by the intake router: (lane, text, user, local) => starts that lane
   const roleText = (job, roleId) => {
     const cfg = store.at(job.pipelineVersion) ?? store.get().config, r = cfg.roles[roleId];
     return r ? `${r.name} (${ENGINES[r.engine]?.label ?? r.engine}${r.model && r.model !== 'default' ? ` ${r.model}` : ''})` : roleId;
@@ -68,7 +71,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   const showRow = (job) => {
     const r = row(job), key = JSON.stringify(r);
     if (lastRow.get(job.id) === key) return; lastRow.set(job.id, key);
-    publish('main', ev('plan.set', { steps: r }));
+    publish('main', ev('plan.set', { steps: r }, { dataClass: job.local ? 'student' : 'normal' })); // step titles can quote a student-data job
   };
 
   return {
@@ -76,11 +79,18 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     card({ id, job, kind, data }) {
       const { question, details } = describe(job, kind, data);
       open.set(id, { job: job.id, kind });
-      publish('main', ev('ask.question', { askId: id, kind: 'question', question, options: CHOICES[kind].map(([label]) => label), details }, { id }));
+      publish('main', ev('ask.question', { askId: id, kind: 'question', question, options: CHOICES[kind].map(([label]) => label), details }, { id, dataClass: job.local ? 'student' : 'normal' })); // a student-data job's cards never reach a cloud engine
     },
     // An answer from the chat (or the phone) to a pipeline card. Typed words on a plan card mean "change it like this".
     async answer(askId, { choice, text } = {}, user = 'owner') {
       const c = open.get(askId); if (!c) throw Object.assign(new Error('That card is no longer current.'), { status: 409 });
+      if (c.kind === 'lane') { // not a job yet: the answer picks what to do with the message
+        const pick = CHOICES.lane.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
+        open.delete(askId);
+        publish('main', ev('ask.answer', { askId, text: choice, choice, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: c.local ? 'student' : 'normal' }));
+        if (pick !== 'chat') Promise.resolve().then(() => laneStarter(pick, c.text, c.user ?? user, c.local)).catch((e) => { log(`intake: starting ${pick} failed: ${e.message}`); say(`That didn't start: ${e.message}`, { local: c.local }); });
+        return { ok: true, text: choice };
+      }
       const job = control.get(c.job);
       if (!job || job.card?.id !== askId) { open.delete(askId); throw Object.assign(new Error('That card is no longer current.'), { status: 409 }); }
       let pick = null, note = '';
@@ -89,21 +99,30 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       else throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
       open.delete(askId);
       const label = pick === 'change' ? `Change: ${note}` : choice;
-      publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user } }));
+      publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) }));
       // The runner may take a while (a commit, a ship); the answer is in, so the chat doesn't wait for it.
       control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`); });
       return { ok: true, text: label };
     },
-    // A plain line from the pipeline in the chat (for example: a leftover card was made).
-    note: (text) => say(text),
+    // A plain line from the pipeline in the chat (for example: a leftover card was made). local: it's about a student-data message.
+    note: (text, opts) => say(text, opts),
+    setLaneStarter: (fn) => { laneStarter = fn; },
+    // Live intake wasn't sure what a message is: offer the lanes under it. The message was already shown in the chat.
+    laneCard({ text, user = 'owner', local = false, suggest = 'ask' }) {
+      const askId = newId('pcard-lane');
+      open.set(askId, { kind: 'lane', text, user, local });
+      publish('main', ev('ask.question', { askId, kind: 'question', question: 'Should this be more than a chat reply?', options: CHOICES.lane.map(([label]) => label),
+        details: [cut(`Your message: ${text}`, 240), ['job', 'fix', 'brainstorm'].includes(suggest) ? `The decider leans to ${({ job: 'a job', fix: 'a quick fix', brainstorm: 'a brainstorm' })[suggest]}, but isn't sure.` : 'The decider isn\'t sure.', 'The chat answers either way; pick one to start it as well.'] }, { id: askId, dataClass: local ? 'student' : 'normal' }));
+      return askId;
+    },
     isCard: (askId) => open.has(askId) || /^pcard-/.test(String(askId)),
     // A card answered somewhere else (/pipeline/jobs): close it in the chat too, showing what was chosen.
-    answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = CHOICES[c.kind].find(([, v]) => v === pick)?.[0] ?? pick; publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user } })); },
+    answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = CHOICES[c.kind].find(([, v]) => v === pick)?.[0] ?? pick; publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) })); },
     // A card nobody needs any more (its job ended, or a restart showed it again): close it so its buttons don't linger.
-    retire(askId, why) { if (!open.has(askId) && !/^pcard-/.test(String(askId))) return; open.delete(askId); publish('main', ev('ask.answer', { askId, text: why, outcome: 'answered' }, { id: `ans-${askId}` })); },
+    retire(askId, why) { if (!open.has(askId) && !/^pcard-/.test(String(askId))) return; const c = open.get(askId); open.delete(askId); publish('main', ev('ask.answer', { askId, text: why, outcome: 'answered' }, { id: `ans-${askId}`, dataClass: classOf(c) })); },
     // ports.progress: a job changed. { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' }.
     progress(job, change) {
-      const j = short(job.id);
+      const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local }); // a student-data job's lines stay marked
       if (change.type === 'card-retired') { this.retire(change.card, 'Shown again below (Neon restarted).'); return; }
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }

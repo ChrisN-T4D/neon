@@ -15,19 +15,18 @@
   const NAME = Object.fromEntries(CHOICES), LANES = ['chat', 'brainstorm', 'fix', 'job'];
   const MEANS = [['Chat', 'answered in a reply, or a one-off action: look something up, check or restart a thing'], ['Brainstorm', 'exploring ideas or options, no single answer'],
     ['Fix', 'one small change to a file or code'], ['Job', 'build or change something over several steps or files, tested and shipped']];
-  const BAR = 0.9; // the suggested bar for switching the decider on (the owner decides)
   const day = (at) => { try { return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); } catch { return ''; } };
 
   function tab(host) {
     const root = el('div', { class: 'ilab' }); host.replaceChildren(root);
-    let V = null, filter = 'todo', busy = false, poll = null;
+    let V = null, R = null, filter = 'todo', busy = false, poll = null; // V: the labelled set; R: routing (shadow or live, and whether the bar is met)
     const status = el('div', { class: 'ilab-status', role: 'status', 'aria-live': 'polite' });
     const say = (t, bad = false) => { status.className = `ilab-status${bad ? ' bad' : ''}`; status.textContent = t; };
 
     function resultBox(r, check) {
       if (check?.running) return el('div', { class: 'ilab-result' }, el('p', { class: 'ilab-big', text: `Checking ${check.done} of ${check.total}…` }), el('p', { class: 'sub', text: 'Strata reads each labelled message as the decider would, one at a time (a few seconds each). You can keep labelling.' }));
       if (!r) return null;
-      const pct = r.valid ? r.right / r.valid : 0, pass = pct >= BAR && r.chatToWork === 0;
+      const pct = r.valid ? r.right / r.valid : 0, pass = !!R?.meets?.ok; // the server decides whether the bar is met
       return el('div', { class: `ilab-result ${pass ? 'pass' : 'short'}` },
         el('p', { class: 'ilab-big' }, `The decider agrees with you on ${r.right} of ${r.valid}`, el('span', { class: 'ilab-pct', text: ` (${Math.round(pct * 100)}%)` })),
         el('ul', { class: 'ilab-per' }, LANES.filter((l) => r.per[l].n).map((l) => el('li', {}, el('b', { text: NAME[l] }), ` ${r.per[l].right} of ${r.per[l].n}`))),
@@ -37,7 +36,26 @@
           r.unsure ? el('li', {}, `Not sure (it would ask): ${r.unsure}`) : null,
           r.invalid ? el('li', { class: 'bad' }, `No usable answer: ${r.invalid}`) : null,
           r.medianMs ? el('li', {}, `Typical time: ${(r.medianMs / 1000).toFixed(1)} s`) : null),
-        el('p', { class: 'sub', text: `Suggested bar for switching it on: ${Math.round(BAR * 100)}% or better, and no chat message turned into work. ${pass ? 'This check meets it.' : 'Not met yet: the misses below show where it goes wrong.'}${r.checked < V.counts.chat + V.counts.brainstorm + V.counts.fix + V.counts.job ? ' Some labels are newer than this check; run it again to include them.' : ''}` }));
+        el('p', { class: 'sub', text: `${R ? barText(R.bar) : ''} ${pass ? 'This check meets it.' : `Not met yet: ${R?.meets?.why ?? ''}`}${r.checked < V.counts.chat + V.counts.brainstorm + V.counts.fix + V.counts.job ? ' Some labels are newer than this check; run it again to include them.' : ''}` }));
+    }
+    const barText = (b) => `The bar for going live: at least ${b.minChecked} messages checked, ${Math.round(b.agree * 100)}% agreement, and no chat message turned into work.`;
+    // Routing: shadow (the decider only notes what it would do) or live (it acts). Live unlocks only past the bar.
+    function routeBox() {
+      if (!R) return null;
+      const live = R.mode === 'live', locked = !live && !R.meets.ok;
+      const btn = (m, label) => el('button', { type: 'button', 'aria-pressed': String(R.mode === m), disabled: busy || (m === 'live' && locked), text: label, onclick: () => { if (R.mode !== m) setMode(m); } }); // the current one shows as pressed, not faded
+      return el('div', { class: `ilab-route${live ? ' live' : ''}` },
+        el('div', { class: 'ilab-route-head' }, el('b', { text: 'Routing' }), el('div', { class: 'ilab-seg', role: 'group', 'aria-label': 'Routing' }, btn('shadow', 'Shadow'), btn('live', locked ? 'Live (locked)' : 'Live'))),
+        el('p', { class: 'sub', text: live
+          ? `Live: when the decider is sure (${Math.round(R.minConfidence * 100)}% or more) a message is a job, a quick fix or a brainstorm, Neon stops the chat reply and starts it; when it isn't sure, a card under the reply offers the lanes. /chat <message> always skips it.`
+          : 'Shadow: the decider only notes what it would have done with each message; nothing acts on it.' }),
+        el('p', { class: 'sub', text: live ? `${R.setBy ? `Turned on by ${R.setBy}${R.setAt ? ` on ${new Date(R.setAt).toLocaleString()}` : ''}. ` : ''}Switch back to Shadow at any time.` : R.meets.ok ? `Live is unlocked: ${R.meets.why}` : `Live unlocks when a check meets the bar. ${R.meets.why}` }));
+    }
+    async function setMode(m) {
+      if (m === 'live' && !confirm('Turn on live routing? When the decider is sure a message is a job, a quick fix or a brainstorm, Neon will stop the chat reply and start it. You can switch back to Shadow at any time.')) return;
+      busy = true; say('Saving…');
+      try { R = await send('/pipeline/intake/mode', 'PUT', { mode: m }); say(m === 'live' ? 'Routing is live.' : 'Back to shadow.'); } catch (e) { say(e.message, true); }
+      finally { busy = false; render(); }
     }
     function item(it) {
       const miss = it.decision?.lane && LANES.includes(it.label) && it.decision.lane !== it.label;
@@ -62,6 +80,7 @@
       const seg = el('div', { class: 'ilab-seg', role: 'group', 'aria-label': 'Show' }, [['todo', `To label (${V.unlabelled})`], ['misses', `Misses (${misses.length})`], ['all', `All (${total})`]]
         .map(([v, l]) => el('button', { type: 'button', 'aria-pressed': String(filter === v), text: l, onclick: () => { filter = v; render(); } })));
       root.replaceChildren(...[
+        routeBox(),
         el('p', { class: 'sub', text: 'Before the decider routes your messages, check it against yours. For each message, pick what Neon should have done with it, judging it as if it arrived on its own (that\'s all the decider sees). If you can\'t tell without the conversation around it, Skip.' }),
         el('dl', { class: 'ilab-means' }, MEANS.map(([t, d]) => [el('dt', { text: t }), el('dd', { text: d })])),
         el('div', { class: 'ilab-bar' },
@@ -88,7 +107,7 @@
       clearInterval(poll);
       poll = setInterval(async () => {
         if (!root.isConnected) { clearInterval(poll); return; }
-        try { const v = await api('/pipeline/intake/labels'); const was = V.check?.done; V = v; if (!v.check?.running) { clearInterval(poll); render(); say('Check finished.'); } else if (v.check.done !== was) { const box = root.querySelector('.ilab-result'); const nb = resultBox(v.results, v.check); if (box && nb) box.replaceWith(nb); } }
+        try { const v = await api('/pipeline/intake/labels'); const was = V.check?.done; V = v; if (!v.check?.running) { clearInterval(poll); R = await api('/pipeline/intake/mode').catch(() => R); render(); say('Check finished.'); } else if (v.check.done !== was) { const box = root.querySelector('.ilab-result'); const nb = resultBox(v.results, v.check); if (box && nb) box.replaceWith(nb); } }
         catch { /* try again next tick */ }
       }, 1500);
     }
@@ -98,7 +117,7 @@
       const k = Number(ev.key); if (!(k >= 1 && k <= 5)) return;
       ev.preventDefault(); setLabel(li.dataset.id, CHOICES[k - 1][0]);
     });
-    api('/pipeline/intake/labels').then((v) => { V = v; render(); if (v.check?.running) watch(); }, (e) => root.replaceChildren(el('div', { class: 'warnbar', role: 'alert', text: `Could not load the intake set: ${e.message}` })));
+    Promise.all([api('/pipeline/intake/labels'), api('/pipeline/intake/mode').catch(() => null)]).then(([v, r]) => { V = v; R = r; render(); if (v.check?.running) watch(); }, (e) => root.replaceChildren(el('div', { class: 'warnbar', role: 'alert', text: `Could not load the intake set: ${e.message}` })));
     return { dirty: () => false };
   }
   S.register({ id: 'intake', label: 'Intake', mount: tab });

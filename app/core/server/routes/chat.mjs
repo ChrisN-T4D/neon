@@ -4,7 +4,7 @@ import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
 
-export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline, brainstorm }, { req, res, url, parts, who }) {
+export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline, brainstorm, intakeRouter }, { req, res, url, parts, who }) {
       if (parts[0] === 'chat') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'chat is for the signed-in user only' });
         if (parts[1] === 'answer' && req.method === 'POST') {
@@ -64,13 +64,19 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
               if (brainstorm.active() && /^\/student(\s+on)?$/i.test(said)) await brainstorm.markLocal(); // and the chat marks its segment, below
             } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
+          // `/chat <message>` goes to the chat as it is, and never to the intake decider.
+          const direct = document == null ? /^\/chat\s+([\s\S]+)$/i.exec(String(text ?? '').trim()) : null, msg = direct ? direct[1] : text;
           try {
             if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });
             const mgr = managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
-            const sent = await mgr.send(text, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
-            // The intake decider, in shadow (core/pipeline/intake.mjs): it reads a main-chat message after it was sent and only logs its answer. A message
-            // going to a local model is skipped, so it never competes with that chat for the local model's one slot.
-            if (document == null && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !/direct-local|opencode|private/i.test(String(runner ?? ''))) pipeline?.intake?.shadow(text, { user: who.user });
+            const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
+            // The intake decider (core/pipeline/intake-router.mjs) reads a main-chat message after it was sent. Shadow: it only logs its answer (and skips
+            // a message going to a local model, so it never competes with that chat for the local model's one slot). Live: it may stop the reply and start a lane.
+            if (document == null && !direct && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !attIds?.length) {
+              const localRunner = /direct-local|opencode|private/i.test(String(runner ?? ''));
+              if (intakeRouter) intakeRouter.handle(text, { user: who.user, localRunner, local: localRunner || !!mgr.isStudent, cancel: async () => mgr.cancel() }).catch((e) => console.log(`intake: ${e.message}`));
+              else if (!localRunner) pipeline?.intake?.shadow(text, { user: who.user });
+            }
             return json(res, 202, sent);
           } catch (e) { return json(res, e.status ?? 500, { error: e.message, ...(e.code ? { code: e.code } : {}) }); }
         }

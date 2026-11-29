@@ -53,18 +53,17 @@ export function createIntake({ llm, file, fetchImpl = fetch, now = () => Date.no
     } catch (e) { return { ok: false, error: e?.name === 'TimeoutError' ? 'timed out' : String(e.message).slice(0, 200), ms: now() - t0 }; }
   }
   const fingerprint = (text) => createHash('sha256').update(String(text)).digest('hex').slice(0, 12);
+  const write = (entry) => { try { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 }); } catch (e) { log(`intake: could not log: ${e.message}`); } };
+  const row = (text, user, d, extra = {}) => ({ at: new Date(now()).toISOString(), user, len: String(text).length, fingerprint: fingerprint(text), ms: d.ms, ...(d.ok ? { valid: true, ...d.decision } : { valid: false, error: d.error }), ...extra });
   return {
     decide,
+    // Live routing (intake-router.mjs) logs its decisions here too, with what it did, so the numbers stay complete.
+    record: (text, d, { user = 'owner', acted = null } = {}) => write(row(text, user, d, { acted })),
     // Fire and forget: decide in the background, one at a time, and log it. A burst beyond the queue is skipped, not delayed.
     shadow(text, { user = 'owner' } = {}) {
       if (waiting >= maxQueue) return false;
       waiting += 1;
-      const at = new Date(now()).toISOString(), entry = { at, user, len: String(text).length, fingerprint: fingerprint(text) };
-      tail = tail.then(async () => {
-        const d = await decide(text);
-        try { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `${JSON.stringify({ ...entry, ms: d.ms, ...(d.ok ? { valid: true, ...d.decision } : { valid: false, error: d.error }) })}\n`, { mode: 0o600 }); }
-        catch (e) { log(`intake shadow: could not log: ${e.message}`); }
-      }).catch(() => {}).finally(() => { waiting -= 1; });
+      tail = tail.then(async () => { write(row(text, user, await decide(text))); }).catch(() => {}).finally(() => { waiting -= 1; });
       return true;
     },
     // The latest decisions and how they split, for GET /pipeline/intake.

@@ -49,3 +49,6 @@
   .ilab-actions{width:100%}
   .ilab-actions button{flex:1}
 }
+.ilab-route{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--panel);display:flex;flex-direction:column;gap:6px}
+.ilab-route.live{border-color:var(--ok);background:var(--ok-soft)}
+.ilab-route-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}

@@ -202,14 +202,15 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
     // /student in the chat while a thread is open: the thread goes local-only too.
     markLocal: async () => { const a = active(); if (a && !a.local) { await control.markLocal(a.id); say(control.get(a.id), 'This brainstorm now stays on local models (student data).'); } },
     // `/brainstorm <topic>`. local: the chat is on a private or local engine, so the thread starts local-only.
-    async start(topic, user = 'owner', { local = false } = {}) {
+    // echo: false when the message is already in the chat (live intake handed it over).
+    async start(topic, user = 'owner', { local = false, echo = true } = {}) {
       const t = String(topic ?? '').trim();
       if (!t) throw err(400, 'Say what to think about: /brainstorm <topic>');
       if (busy) throw err(409, 'The brainstorm is still answering. Send again when it has finished, or press Stop.');
       const old = active(); if (old) await control.endBrainstorm(old.id, 'Brainstorm ended: you started a new one.');
       const id = await control.start({ lane: 'brainstorm', request: { text: t, from: user }, local });
       const job = control.get(id), members = (cfgOf(job).panel ?? []).map((m) => { const i = m.indexOf(':'); return modelLabel(m.slice(0, i), m.slice(i + 1)); });
-      showUser(job, `/brainstorm ${t}`, user);
+      if (echo) showUser(job, `/brainstorm ${t}`, user);
       say(job, `Brainstorming with ${thinkerLabel(job)}${job.local ? ' (local only: this touches student data)' : ''}. Everything you send goes to it until you end the thread with /chat. It can read your repos, the vault and the web, but it won't change anything.\n\n`
         + `- Say "build it" (or /build) when you're ready, and you'll get a card to start the build.\n- /panel asks the panel${members.length ? ` (${members.join(', ')})` : ''}; name a model ("what does Claude think?") to ask just that one.\n- /save proposes what you settled as a vault note.`);
       work(job, () => think(id, t));

@@ -23,6 +23,7 @@ import { NEXT } from './routes/next.mjs';
 import { pipelineRoutes } from './routes/pipeline.mjs';
 import { createPipelineChat } from '../pipeline/chat.mjs';
 import { createBrainstorm } from '../pipeline/brainstorm.mjs';
+import { createIntakeRouter } from '../pipeline/intake-router.mjs';
 import { pagesRoutes } from './routes/pages.mjs';
 import { pairRoutes, devicesRoutes } from './routes/devices.mjs';
 import { phoneRoutes } from './routes/phone.mjs';
@@ -147,7 +148,10 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const pipelineChat = pipeline?.control ? createPipelineChat({ publish, control: pipeline.control, store: pipeline.store, log: (m) => console.log(m) }) : null;
   // A brainstorm thread in the main chat (core/pipeline/brainstorm.mjs): /brainstorm, then the thinker answers until /chat.
   const brainstorm = pipelineChat && pipeline?.brainstorm ? createBrainstorm({ publish, control: pipeline.control, store: pipeline.store, cards: pipelineChat, ...pipeline.brainstorm, log: (m) => console.log(m) }) : null;
-  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm };
+  // Live intake (core/pipeline/intake-router.mjs): shadow until the owner switches it on in Settings > Intake, past the bar.
+  const intakeRouter = pipelineChat && pipeline?.intake && pipeline?.intakeModeFile ? createIntakeRouter({ file: pipeline.intakeModeFile, intake: pipeline.intake, labels: pipeline.intakeLabels ?? null, control: pipeline.control, brainstorm, cards: pipelineChat, log: (m) => console.log(m) }) : null;
+  if (intakeRouter) pipelineChat.setLaneStarter((lane, text, user, local) => intakeRouter.start(lane, text, user, local));
+  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm, intakeRouter };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
     if (oidc && (await oidc.handle(req, res, url))) return;
@@ -225,7 +229,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (!ok) return refuse(403, 'cross-origin request refused');
     px.upgrade(req, socket, head, url);
   });
-  server.pipelineChat = pipelineChat; server.brainstorm = brainstorm;
+  server.pipelineChat = pipelineChat; server.brainstorm = brainstorm; server.intakeRouter = intakeRouter;
   server.store = store; server.chat = chatMgr; server.nodes = nodes; server.documents = documents; server.sweepAsks = sweepAsks; server.on('close', () => { boardNotices?.stop(); if (ticker) clearInterval(ticker); if (expirer) clearInterval(expirer); documents?.closeAll(); });
   return server;
 }
