@@ -9,6 +9,7 @@
 // around this run's key, so it reaches only its run's tools, behind the fence. Its built-in tools are off, as in chat.
 import { redact } from '../policy/policy.mjs';
 import { promptFor } from './prompts.mjs';
+import { SUBMIT_TOOLS } from './contracts.mjs';
 
 const TEXT_SYSTEM = 'You are a careful programmer doing exactly one task. Output only what the format asks for: no preamble, no commentary, no markdown fences around the format.';
 const FILE_RE = /^=== FILE: (.+?) ===\n([\s\S]*?)\n?=== END FILE ===$/gm;
@@ -101,7 +102,7 @@ export function createAgentWorker({ forRun, allowedTools = ['mcp__shell'], log =
   return {
     run({ job, run, role, key, task }) {
       const rid = RUNNER_ID[role.engine]; if (!rid) throw new Error(`no agent runner for the ${role.engine} engine`);
-      const { factories, cleanup } = forRun(run.id, Object.fromEntries(ENGINE_USERS.map((u) => [u, key])));
+      const { factories, cleanup } = forRun(run.id, Object.fromEntries(ENGINE_USERS.map((u) => [u, key])), { tools: SUBMIT_TOOLS });
       let h;
       try {
         const runner = factories[rid](); if (!runner) throw new Error(`the ${role.engine} engine is not available here`);
