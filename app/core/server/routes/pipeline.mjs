@@ -39,7 +39,7 @@ export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, jso
     if (!intakeRouter) return json(res, 404, { error: 'the intake decider is not running' });
     try {
       if (req.method === 'GET') return json(res, 200, intakeRouter.status());
-      if (req.method === 'PUT') { const b = (await body(req, 1000)) ?? {}; return json(res, 200, intakeRouter.setMode(b.mode, who.user)); }
+      if (req.method === 'PUT') { const b = (await body(req, 1000)) ?? {}; if (b.threshold != null) intakeRouter.setThreshold(b.threshold, who.user); return json(res, 200, b.mode ? intakeRouter.setMode(b.mode, who.user) : intakeRouter.status()); }
       return json(res, 405, { error: 'method not allowed' });
     } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
   }

@@ -11,7 +11,17 @@ const ATTACHMENT_SEARCH_TOOL = {
   inputSchema: { type: 'object', properties: { attachment_id: { type: 'string', description: 'Attachment ID shown in the current message' }, query: { type: 'string', description: 'A focused phrase or terms to find' } }, required: ['attachment_id', 'query'] },
 };
 
-export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, attachments, asPrivate, publish, json, body, pipeline }, { req, res, parts, who }) {
+// hand_off: the main chat's engine proposes starting the user's request in the build pipeline. It never starts anything itself:
+// it puts a card in the chat (core/pipeline/chat.mjs handoffCard), and only the user's tap starts it.
+const HANDOFF_TOOL = {
+  name: 'hand_off',
+  description: 'Offer to start the user\'s request in Neon\'s build pipeline: as a job (planned, then built step by step, checked and shipped), a quick fix (one small change, sized first), or a brainstorm (thinking it through with the thinker before building). It does not start anything: it shows the user a card, and only their tap starts it. Use it when the user wants that, for example after you asked and they said yes. Don\'t do that work yourself as well.',
+  inputSchema: { type: 'object', properties: {
+    lane: { type: 'string', enum: ['job', 'fix', 'brainstorm'] },
+    request: { type: 'string', description: 'What to do, standing on its own: the goal, where (repo or app), and what was decided in this conversation. 20 to 4000 characters.' } }, required: ['lane', 'request'] },
+};
+
+export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, publish, json, body, pipeline, pipelineChat }, { req, res, parts, who }) {
       if (parts[0] === 'mcp' && parts[1] === 'shell') { // the screen-switching tool for the chat assistants (JSON-RPC over HTTP)
         if (who.kind !== 'agent') return json(res, 403, { error: 'this endpoint is for the assistants' });
         if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
@@ -27,13 +37,25 @@ export async function mcpRoutes({ chat, asks, gateway, nodes, here, store, attac
           if (scope.submit.includes(name)) { if (!pipeline) return text('The job runner is not running.', true); try { return text(await pipeline.submit(scope, name, rq.params.arguments ?? {}), false); } catch (e) { return text(e.message, true); } }
           if (!scope.tools.includes(name) || !gateway?.has(name)) return text(`refused: this step's key can't use ${name}. It can use: ${scope.tools.filter((t) => scope.submit.includes(t) || gateway?.has(t)).join(', ')}.`, true);
         }
-        if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
+        if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
         // Where this engine's tool output goes: the session its token belongs to (main, or one document session; document events are always private).
         const toolSession = who.docSession ?? 'main', toSession = (ev) => (toolSession === 'main' ? ev : asPrivate(ev));
         const publishTool = (ev) => publish(toolSession, toSession(ev));
         if (rq.method === 'tools/call' && asks) { // a card is waiting for the user: this engine may not do anything else, whatever the tool (also catches the rest of a parallel batch)
           const p = asks.checkPaused(who);
           if (p) return rpc({ content: [{ type: 'text', text: pausedText(p.kind) }], isError: true });
+        }
+        if (rq.method === 'tools/call' && rq.params?.name === 'hand_off') {
+          const out = (t, isError) => rpc({ content: [{ type: 'text', text: t }], isError });
+          if (!pipelineChat) return out('The build pipeline is not running on this Neon.', true);
+          if (toolSession !== 'main') return out('hand_off works in the main Neon chat only, not in a document chat.', true);
+          const a = rq.params.arguments ?? {}, request = String(a.request ?? '').trim();
+          if (!['job', 'fix', 'brainstorm'].includes(a.lane)) return out('lane is job, fix or brainstorm.', true);
+          if (request.length < 20 || request.length > 4000) return out('request must stand on its own: 20 to 4000 characters saying what to do, where, and what was decided.', true);
+          // A local engine (it may be handling student data) or a chat marked /student: what it starts stays on local models.
+          const local = who.class === 'local' || !!chatMgr?.isStudent;
+          pipelineChat.handoffCard({ lane: a.lane, request, by: `the ${who.user} chat engine`, local });
+          return out('Shown to the user as a card. Only their tap on Start begins it (or they pick Not now). Tell them in one short line, and don\'t start the work yourself.', false);
         }
         if (rq.method === 'tools/call' && rq.params?.name === 'conversation_history') {
           try {

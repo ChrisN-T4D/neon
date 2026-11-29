@@ -50,7 +50,13 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           const pl = /^\/(job|fix)\b\s*([\s\S]*)$/i.exec(String(text ?? '').trim());
           if (pl && document == null) {
             if (!pipelineChat) return json(res, 404, { error: 'The build pipeline is not running on this Neon.' });
-            try { const id = await pipelineChat.command(pl[1].toLowerCase(), pl[2], who.user); return json(res, 202, { ok: true, handled: 'pipeline', job: id }); }
+            try {
+              const id = await pipelineChat.command(pl[1].toLowerCase(), pl[2], who.user);
+              // What the owner starts is how the intake decision model learns (intake-router.mjs outcome); never from a student or private chat.
+              const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
+              try { intakeRouter?.outcome('started', { lane: pl[1].toLowerCase(), text: pl[2], local }); } catch (e) { console.log(`intake: ${e.message}`); }
+              return json(res, 202, { ok: true, handled: 'pipeline', job: id });
+            }
             catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
           // `/brainstorm <topic>` opens a brainstorm thread (core/pipeline/brainstorm.mjs); while one is open, main-chat messages go to its thinker.
@@ -59,7 +65,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
             const said = String(text ?? '').trim(), bs = /^\/brainstorm\b\s*([\s\S]*)$/i.exec(said);
             const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
             try {
-              if (bs) return json(res, 202, { ok: true, handled: 'brainstorm', job: await brainstorm.start(bs[1], who.user, { local }) });
+              if (bs) { const job = await brainstorm.start(bs[1], who.user, { local }); try { intakeRouter?.outcome('started', { lane: 'brainstorm', text: bs[1], local }); } catch {} return json(res, 202, { ok: true, handled: 'brainstorm', job }); }
               if (brainstorm.active() && said && (!said.startsWith('/') || brainstorm.handles(said))) return json(res, 202, await brainstorm.message(said, who.user, { local, attachments: Array.isArray(attIds) ? attIds : [] }));
               if (brainstorm.active() && /^\/student(\s+on)?$/i.test(said)) await brainstorm.markLocal(); // and the chat marks its segment, below
             } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
@@ -69,10 +75,14 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           try {
             if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });
             const mgr = managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
-            const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
+            // Suggest mode (intake-router.mjs): before the chat answers, the decision model may add a private note for the engine, so it can
+            // ask whether to start a job, quick fix or brainstorm. It waits at most a few seconds; the user never sees the note.
+            const plain = document == null && !direct && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !attIds?.length;
+            const note = plain && intakeRouter ? await intakeRouter.noteFor(text, { user: who.user }).catch(() => null) : null;
+            const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), ...(note ? { note } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
             // The intake decider (core/pipeline/intake-router.mjs) reads a main-chat message after it was sent. Shadow: it only logs its answer (and skips
             // a message going to a local model, so it never competes with that chat for the local model's one slot). Live: it may stop the reply and start a lane.
-            if (document == null && !direct && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !attIds?.length) {
+            if (plain) {
               const localRunner = /direct-local|opencode|private/i.test(String(runner ?? ''));
               if (intakeRouter) intakeRouter.handle(text, { user: who.user, localRunner, local: localRunner || !!mgr.isStudent, cancel: async () => mgr.cancel() }).catch((e) => console.log(`intake: ${e.message}`));
               else if (!localRunner) pipeline?.intake?.shadow(text, { user: who.user });

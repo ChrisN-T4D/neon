@@ -37,25 +37,43 @@
           r.unsure ? el('li', {}, `Not sure (it would ask): ${r.unsure}`) : null,
           r.invalid ? el('li', { class: 'bad' }, `No usable answer: ${r.invalid}`) : null,
           r.medianMs ? el('li', {}, `Typical time: ${(r.medianMs / 1000).toFixed(1)} s`) : null),
+        r.notes ? el('table', { class: 'ilab-notes' }, el('caption', { text: 'Suggest mode: notes at each threshold' }),
+          el('tr', {}, ['P(work) at least', 'Notes', 'Right (it was work)', 'Work caught', 'Notes on chat'].map((h) => el('th', { text: h }))),
+          Object.entries(r.notes).map(([t, x]) => el('tr', { class: R && Math.abs(Number(t) - R.threshold) < 0.001 ? 'cur' : '' }, [Number(t).toFixed(2), x.notes, x.right, `${x.caught} of ${x.work}`, x.chat].map((v) => el('td', { text: String(v) }))))) : null,
         el('p', { class: 'sub', text: `${R ? barText(R.bar) : ''} ${pass ? 'This check meets it.' : `Not met yet: ${R?.meets?.why ?? ''}`}${r.checked < V.counts.chat + V.counts.brainstorm + V.counts.fix + V.counts.job ? ' Some labels are newer than this check; run it again to include them.' : ''}` }));
     }
     const barText = (b) => `The bar for going live: at least ${b.minChecked} messages checked, ${Math.round(b.agree * 100)}% agreement, and no chat message turned into work.`;
     // Routing: shadow (the decider only notes what it would do) or live (it acts). Live unlocks only past the bar.
     function routeBox() {
       if (!R) return null;
-      const live = R.mode === 'live', locked = !live && !R.meets.ok;
+      const live = R.mode === 'live', locked = !live && !R.meets.ok, o = R.outcomes ?? {};
       const btn = (m, label) => el('button', { type: 'button', 'aria-pressed': String(R.mode === m), disabled: busy || (m === 'live' && locked), text: label, onclick: () => { if (R.mode !== m) setMode(m); } }); // the current one shows as pressed, not faded
-      return el('div', { class: `ilab-route${live ? ' live' : ''}` },
-        el('div', { class: 'ilab-route-head' }, el('b', { text: 'Routing' }), el('div', { class: 'ilab-seg', role: 'group', 'aria-label': 'Routing' }, btn('shadow', 'Shadow'), btn('live', locked ? 'Live (locked)' : 'Live'))),
-        el('p', { class: 'sub', text: live
-          ? `Live: when the decider is sure (${Math.round(R.minConfidence * 100)}% or more) a message is a job, a quick fix or a brainstorm, Neon stops the chat reply and starts it; when it isn't sure, a card under the reply offers the lanes. /chat <message> always skips it.`
-          : 'Shadow: the decider only notes what it would have done with each message; nothing acts on it.' }),
-        el('p', { class: 'sub', text: live ? `${R.setBy ? `Turned on by ${R.setBy}${R.setAt ? ` on ${new Date(R.setAt).toLocaleString()}` : ''}. ` : ''}Switch back to Shadow at any time.` : R.meets.ok ? `Live is unlocked: ${R.meets.why}` : `Live unlocks when a check meets the bar. ${R.meets.why}` }));
+      const who = R.decider ? `${R.decider.model ?? 'A decision model'} at ${R.decider.url.replace(/^https?:\/\//, '')}` : 'Strata (no decision model is set up)';
+      const suggested = V?.results?.suggestedThreshold;
+      const thr = el('label', { class: 'ilab-thr' }, 'Note when P(work) is at least ',
+        el('select', { disabled: busy, onchange: (e) => setThreshold(e.target.value) }, [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7].map((t) => el('option', { value: String(t), selected: Math.abs(t - R.threshold) < 0.001 ? 'selected' : null, text: t.toFixed(2) }))),
+        suggested != null ? el('span', { class: 'sub', text: ` (your labels suggest ${suggested.toFixed(2)})` }) : null);
+      return el('div', { class: `ilab-route${live || R.mode === 'suggest' ? ' live' : ''}` },
+        el('div', { class: 'ilab-route-head' }, el('b', { text: 'Routing' }), el('div', { class: 'ilab-seg', role: 'group', 'aria-label': 'Routing' }, btn('shadow', 'Shadow'), btn('suggest', 'Suggest'), btn('live', locked ? 'Live (locked)' : 'Live'))),
+        el('p', { class: 'sub', text: R.mode === 'suggest'
+          ? 'Suggest: before the chat answers, the decision model reads your message. When it thinks it is work or a brainstorm, the chat engine gets a private note and may ask whether to start a job, quick fix or brainstorm. Only your tap on its card starts one. /chat <message> skips it.'
+          : live ? `Live: when the decider is sure (${Math.round(R.minConfidence * 100)}% or more) a message is a job, a quick fix or a brainstorm, Neon stops the chat reply and starts it; when it isn't sure, a card under the reply offers the lanes. /chat <message> always skips it.`
+            : 'Shadow: the decider only notes what it would have done with each message; nothing acts on it.' }),
+        R.mode === 'suggest' ? thr : null,
+        el('p', { class: 'sub', text: `Decision model: ${who}.` }),
+        o.notes || o.started || o.declined ? el('p', { class: 'sub', text: `So far: ${o.notes} note${o.notes === 1 ? '' : 's'}; ${o.startedAfterNote} started after a note; ${Math.max(0, o.started - o.startedAfterNote)} you started without one; ${o.declined} "Not now". What you start is added to your labels below, so it learns (${V?.fromOutcomes ?? 0} so far).` }) : null,
+        live ? el('p', { class: 'sub', text: `${R.setBy ? `Turned on by ${R.setBy}${R.setAt ? ` on ${new Date(R.setAt).toLocaleString()}` : ''}. ` : ''}Switch back at any time.` }) : !R.meets.ok && R.mode !== 'suggest' ? el('p', { class: 'sub', text: `Live unlocks when a check meets the bar. ${R.meets.why}` }) : null);
+    }
+    async function setThreshold(t) {
+      busy = true; say('Saving…');
+      try { R = await send('/pipeline/intake/mode', 'PUT', { threshold: Number(t) }); say(`Notes from P(work) ${Number(t).toFixed(2)}.`); } catch (e) { say(e.message, true); }
+      finally { busy = false; render(); }
     }
     async function setMode(m) {
+      if (m === 'suggest' && !confirm('Turn on suggestions? The chat engine gets a private note when the decision model thinks a message is work or a brainstorm, and may ask you about it. Nothing starts without your tap.')) return;
       if (m === 'live' && !confirm('Turn on live routing? When the decider is sure a message is a job, a quick fix or a brainstorm, Neon will stop the chat reply and start it. You can switch back to Shadow at any time.')) return;
       busy = true; say('Saving…');
-      try { R = await send('/pipeline/intake/mode', 'PUT', { mode: m }); say(m === 'live' ? 'Routing is live.' : 'Back to shadow.'); } catch (e) { say(e.message, true); }
+      try { R = await send('/pipeline/intake/mode', 'PUT', { mode: m }); say(m === 'live' ? 'Routing is live.' : m === 'suggest' ? 'Suggestions are on.' : 'Back to shadow.'); } catch (e) { say(e.message, true); }
       finally { busy = false; render(); }
     }
     function item(it) {

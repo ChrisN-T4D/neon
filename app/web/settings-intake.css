@@ -56,3 +56,9 @@
 .ilab-ctx-h{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
 .ilab-ctx-line{margin:0;line-height:1.4;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .ilab-ctx-line b{color:var(--fg)}
+.ilab-thr{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:.86rem}
+.ilab-thr select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)}
+.ilab-notes{border-collapse:collapse;font-size:.82rem;font-variant-numeric:tabular-nums;width:100%;max-width:560px}
+.ilab-notes caption{text-align:left;font-weight:700;padding-bottom:4px}
+.ilab-notes th,.ilab-notes td{text-align:left;padding:3px 8px 3px 0;border-bottom:1px solid var(--line)}
+.ilab-notes tr.cur td{font-weight:700}

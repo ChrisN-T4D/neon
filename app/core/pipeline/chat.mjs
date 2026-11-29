@@ -14,6 +14,7 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
   diff: [['Apply and ship', 'apply_ship'], ['Apply only', 'apply'], ['Discard', 'discard'], ['Make it a job', 'make_job']],
   build: [['Build it', 'build'], ['Build it as a job', 'job'], ['Keep brainstorming', 'keep']],
   lane: [['Make it a job', 'job'], ['Quick fix', 'fix'], ['Brainstorm it', 'brainstorm'], ['Just chat', 'chat']], // live intake, when the decider isn't sure
+  handoff: [['Start it', 'start'], ['Not now', 'not_now']], // hand_off: the chat engine proposes, only this tap starts it
 };
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
@@ -27,6 +28,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   const sayAs = (text, { local = false } = {}) => publish('main', ev('message', { role: 'assistant', text }, { dataClass: local ? 'student' : 'normal' })), say = sayAs;
   const classOf = (c) => (c?.local || (c?.job && control.get(c.job)?.local) ? 'student' : 'normal'); // an open card's data class
   let laneStarter = null; // set by the intake router: (lane, text, user, local) => starts that lane
+  let onOutcome = () => {}; // set by the intake router: what the user did with a hand-off card (it learns from that)
   const roleText = (job, roleId) => {
     const cfg = store.at(job.pipelineVersion) ?? store.get().config, r = cfg.roles[roleId];
     return r ? `${r.name} (${ENGINES[r.engine]?.label ?? r.engine}${r.model && r.model !== 'default' ? ` ${r.model}` : ''})` : roleId;
@@ -84,6 +86,15 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     // An answer from the chat (or the phone) to a pipeline card. Typed words on a plan card mean "change it like this".
     async answer(askId, { choice, text } = {}, user = 'owner') {
       const c = open.get(askId); if (!c) throw Object.assign(new Error('That card is no longer current.'), { status: 409 });
+      if (c.kind === 'handoff') { // the chat engine's hand_off: Start begins it, Not now leaves it
+        const pick = CHOICES.handoff.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
+        open.delete(askId);
+        publish('main', ev('ask.answer', { askId, text: choice, choice, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: c.local ? 'student' : 'normal' }));
+        if (pick === 'not_now') { try { onOutcome('declined', { lane: c.lane, local: c.local }); } catch {} return { ok: true, text: choice }; }
+        Promise.resolve().then(() => laneStarter(c.lane, c.text, user, c.local)).then(() => { try { onOutcome('started', { lane: c.lane, local: c.local }); } catch {} })
+          .catch((e) => { log(`hand_off: starting ${c.lane} failed: ${e.message}`); say(`That didn't start: ${e.message}`, { local: c.local }); });
+        return { ok: true, text: choice };
+      }
       if (c.kind === 'lane') { // not a job yet: the answer picks what to do with the message
         const pick = CHOICES.lane.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
         open.delete(askId);
@@ -107,6 +118,17 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     // A plain line from the pipeline in the chat (for example: a leftover card was made). local: it's about a student-data message.
     note: (text, opts) => say(text, opts),
     setLaneStarter: (fn) => { laneStarter = fn; },
+    setOutcome: (fn) => { onOutcome = fn; },
+    // hand_off (routes/mcp.mjs): the chat engine proposes starting the request as a job, quick fix or brainstorm. This card is the
+    // only way it starts: nothing begins without the user's tap.
+    handoffCard({ lane, request, by = 'the chat', local = false }) {
+      const askId = newId('pcard-handoff'), what = { job: 'a job', fix: 'a quick fix', brainstorm: 'a brainstorm' }[lane];
+      const after = { job: 'Neon plans it first; you approve the plan before anything is built.', fix: 'It is sized first; you see the diff before anything changes.', brainstorm: 'Your messages go to the thinker until you send /chat.' }[lane];
+      open.set(askId, { kind: 'handoff', lane, text: request, local });
+      publish('main', ev('ask.question', { askId, kind: 'question', question: `Start this as ${what}?`, options: CHOICES.handoff.map(([label]) => label),
+        details: [cut(`What: ${request}`, 600), `Suggested by ${by}.`, after] }, { id: askId, dataClass: local ? 'student' : 'normal' }));
+      return askId;
+    },
     // Live intake wasn't sure what a message is: offer the lanes under it. The message was already shown in the chat.
     laneCard({ text, user = 'owner', local = false, suggest = 'ask' }) {
       const askId = newId('pcard-lane');
