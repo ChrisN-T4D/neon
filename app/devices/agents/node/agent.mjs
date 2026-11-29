@@ -20,6 +20,7 @@ import { desktop, guardStart, guardStop, guard, hasDesktop } from './ops/desktop
 import { startPresence, getPresence } from './ops/presence.mjs';
 import { modelReport } from './ops/engines.mjs';
 import { mcpHost, closeMcpHost } from './ops/mcp-host.mjs';
+import { update, canUpdate } from './ops/update.mjs';
 import { loadSettings, permissionFor, remoteSave, PERMISSIONS } from './lib/settings.mjs';
 
 const CFG_FILE = process.env.NEON_NODE_CONFIG || join(HOME, '.neon-node', 'config.json');
@@ -46,7 +47,7 @@ const OPS = {
   sandbox: { sandbox: (op, a) => sandboxContainer(op, a) },
   // mcp: the local MCP servers in ops/mcp-host.mjs (REA, Codebase Memory). Only the workspace container offers them: never a paired PC.
   device: { run, run_argv: runArgv, ...files, mcp: (a) => mcpHost(a) },
-  paired: { run, run_argv: runArgv, ...files, sandbox: (op, a) => sandboxIso(op, a),
+  paired: { run, run_argv: runArgv, ...files, sandbox: (op, a) => sandboxIso(op, a), update: (a) => update(a),
     desktop: (a) => desktop(a.argv), guard_start: (a) => guardStart(a.seconds, a.label), guard_stop: () => guardStop(), guard_status: () => ({ guard: guard.proc ? 'up' : 'down', halted: guard.halted }),
     // this PC's own settings, for Neon's Settings page (the tray app's Settings window edits the same file on the PC itself)
     settings_get: () => { const c = loadSettings(); return { settings: c.value, error: c.error, labels: PERMISSIONS }; },
@@ -127,7 +128,7 @@ export async function main() {
     if (CFG.mode !== 'paired') return CFG.mode === 'sandbox' ? ['sandbox'] : ['control'];
     const p = loadSettings().value.permissions;
     return [...(p.commands || p.readFiles || p.writeFiles ? ['control'] : []), ...(p.sandbox ? ['sandbox'] : []), ...(hasDesktop() && (p.desktopLook || p.desktopAct) ? ['desktop'] : []),
-      ...(WIN && CFG.presence !== false && p.presence ? ['presence'] : []), ...(CFG.caps ?? [])];
+      ...(WIN && CFG.presence !== false && p.presence ? ['presence'] : []), ...(canUpdate() ? ['update'] : []), ...(CFG.caps ?? [])];
   };
   for (;;) {
     try {

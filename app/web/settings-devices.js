@@ -59,18 +59,48 @@
       if (state === 'newer') return el('span', { class: 'chip warn', title: `This is newer than Neon (${view.neonVersion}): update Neon.`, text: `${version}: newer than Neon` });
       return el('span', { class: 'chip warn', title: `Made before Neon's parts shared one version. Update ${what}.`, text: version ? `${version}: old, update` : 'version unknown' });
     }
-    const updateHow = { windows: 'with the Windows installer (Download Neon for Windows below)', linux: 'by copying the node folder again (app/devices/agents/node)', macos: 'by copying the node folder again (app/devices/agents/node)' };
+    // A node from before self-update needs this once; after that its Update button does it.
+    const byHand = {
+      windows: 'run the Windows installer on that PC once (Download Neon for Windows below); the pairing is kept',
+      linux: 'on that machine, copy the node folder (app/devices/agents/node) from this Neon again and run sh install-linux.sh; the pairing is kept',
+      macos: 'on that machine, copy the node folder (app/devices/agents/node) from this Neon again and restart it; the pairing is kept',
+    };
+    async function updateOne(id) {
+      say(`Updating ${id}… (a Windows PC downloads the installer first, which can take a minute)`);
+      updatingNow.add(id); render();
+      try { const r = await api(`/settings/devices/${encodeURIComponent(id)}/update`, send('POST')); view = { ...view, ...r }; say(r.result?.already ? `${id} is already on ${view.neonVersion}.` : `${id} is updating to ${view.neonVersion}: it restarts by itself and shows the new version here when it is back.`); }
+      catch (e) { say(`Could not update ${id}: ${e.message}`, true); }
+      updatingNow.delete(id); render();
+    }
+    async function updateAll() {
+      say('Updating every device that can update itself…');
+      try {
+        const r = await api('/settings/devices/update-all', send('POST')); view = { ...view, ...r };
+        const bad = r.results.filter((x) => !x.ok), good = r.results.length - bad.length;
+        say([good ? `${good} updating` : '', bad.length ? `${bad.length} could not: ${bad.map((x) => x.error).join('; ')}` : '', r.phonesNotified ? 'the phone was asked to update (a notification)' : ''].filter(Boolean).join('. ') || 'Nothing to update.', bad.length > 0);
+      } catch (e) { say(`Could not update: ${e.message}`, true); }
+      render();
+    }
+    const updatingNow = new Set();
+    function updateLine(d) {
+      const u = d.update ?? { how: 'none' };
+      if (u.how === 'none' || u.how === 'with-neon') return null;
+      if (u.how === 'updating' || updatingNow.has(d.id)) return el('div', { class: 'sub' }, el('span', { class: 'chip', text: `updating to ${u.to ?? view.neonVersion}…` }), ' it restarts by itself; the new version shows here when it is back.');
+      if (u.how === 'by-hand') return el('div', { class: 'sub', text: `This device's node is from before Neon could update devices. Update it by hand once: ${byHand[d.platform] ?? byHand.linux}. After that, Update does it from here.` });
+      if (u.how === 'offline') return el('div', { class: 'sub', text: 'Offline: it can be updated when it is back online.' });
+      return el('div', {}, u.error ? el('div', { class: 'sub bad', text: `The last update did not work: ${u.error}` }) : null,
+        el('button', { class: 'btn pri', type: 'button', text: `Update to ${view.neonVersion}`, onclick: () => updateOne(d.id) }));
+    }
     function row(d) {
       const state = d.online ? el('span', { class: 'chip', text: 'online' }) : el('span', { class: 'chip bad', text: 'offline' });
       const details = el('div', { class: 'sub', text: d.caps.length ? d.caps.join(', ') : 'no extra abilities' });
       if (d.lastSeen) details.append(' · last seen ', when(d.lastSeen));
-      const ver = el('div', { class: 'sub' }, 'version ', versionChip(d.version, d.versionState, d.builtin ? 'Neon' : 'this device'));
-      if (!d.builtin && d.versionState !== 'same' && d.versionState !== 'newer') ver.append(` Update it ${updateHow[d.platform] ?? 'from its installer'}.`);
+      const ver = el('div', { class: 'sub' }, 'version ', versionChip(d.version, d.versionState, d.builtin ? 'Neon' : 'this device'), d.builtin && d.versionState !== 'same' ? ' (updates with Neon: ./neon up)' : null);
       const act = d.builtin ? el('div', { class: 'sub', text: 'part of Neon' }) : el('button', { class: 'btn', type: 'button', text: 'Remove', onclick: () => remove(d.id) });
       return el('tr', {},
         el('td', {}, el('strong', { text: d.id }), el('div', { class: 'sub', text: `${d.platform}${d.hostname ? ' · ' + d.hostname : ''}` })),
         el('td', {}, state, presenceLine(d.presence)),
-        el('td', {}, details, ver),
+        el('td', {}, details, ver, updateLine(d)),
         el('td', {}, act));
     }
 
@@ -78,12 +108,21 @@
     function phonesBlock() {
       const ph = view.phones; if (!ph) return null;
       if (!ph.known) return el('p', { class: 'sub', text: 'Phone versions: the phone gateway did not answer, or does not let Neon ask (phone_status).' });
-      const getApp = view.phoneApp?.available ? el('a', { href: view.phoneApp.url, download: true, text: 'download the app' }) : 'Settings > Add-ons > Phone';
+      const me = inApp() ? appInfo() : {};
+      // Android never installs an app silently: on this phone the app downloads the update and Android asks you to tap Install; any other
+      // phone gets a notification asking it to.
+      const phoneUpdate = (p) => {
+        if (p.versionState === 'same' || p.versionState === 'newer') return null;
+        if (me.deviceName && me.deviceName === p.name) {
+          if (typeof window.NeonApp?.updateApp !== 'function') return el('div', { class: 'sub', text: 'This app is too old to update itself. Open Neon in Chrome on this phone, go to Settings > Add-ons > Phone, tap Download the app and install it over this one (the pairing is kept).' });
+          return el('button', { class: 'btn pri', type: 'button', text: 'Update this app', onclick: () => updateThisApp() });
+        }
+        return view.phoneNotice ? el('button', { class: 'btn', type: 'button', text: 'Ask the phone to update', onclick: () => askPhone() }) : el('span', { class: 'sub', text: ' Update it from the Neon app on the phone (Settings > Devices).' });
+      };
       return el('div', {},
         el('h3', { text: 'Phones' }),
-        el('p', { class: 'sub' }, 'Phone gateway ', versionChip(ph.gatewayVersion, ph.gatewayState, 'the phone gateway (rebuild its container with Neon)')),
-        ph.list.length ? el('ul', {}, ph.list.map((p) => el('li', {}, el('strong', { text: p.name || 'phone' }), ' · app ', versionChip(p.version, p.versionState, 'the phone app'),
-          p.versionState === 'same' || p.versionState === 'newer' ? null : el('span', { class: 'sub' }, ' Update it: ', getApp, ', then install it over this one (the pairing is kept).'))))
+        el('p', { class: 'sub' }, 'Phone gateway ', versionChip(ph.gatewayVersion, ph.gatewayState, 'the phone gateway'), ph.gatewayState === 'same' ? null : ' (the gateway updates with Neon: ./neon up, or where it runs)'),
+        ph.list.length ? el('ul', {}, ph.list.map((p) => el('li', {}, el('strong', { text: p.name || 'phone' }), ' · app ', versionChip(p.version, p.versionState, 'the phone app'), ' ', phoneUpdate(p))))
           : el('p', { class: 'sub', text: 'No phone is connected to the gateway right now, so its app version is not known.' }));
     }
 
@@ -169,6 +208,17 @@
       } catch (e) { say(`Could not make a phone code: ${e.message}`, true); }
     }
 
+    async function askPhone() {
+      say('Sending the phone a notification…');
+      try { await api('/settings/devices/phone-update-notice', send('POST')); say('The phone was asked to update: on it, open the notification or the Neon app, then Settings > Devices > Update this app.'); }
+      catch (e) { say(`Could not reach the phone: ${e.message}`, true); }
+    }
+    function updateThisApp() {
+      say('Downloading the update…');
+      window.neonUpdateResult = (r) => { say(r?.message || (r?.ok ? 'Android will ask you to tap Install.' : 'The update did not work.'), !r?.ok); };
+      window.NeonApp.updateApp();
+    }
+
     // Made once and kept, so the 15-second refresh does not wipe a name being typed.
     function phoneForm() {
       if (phoneFormEl) return phoneFormEl;
@@ -202,6 +252,8 @@
       fill(box,
         el('p', { class: 'sub', text: "Devices are the computers Neon can work on. Neon's own containers are always here. To add your PC or another Linux machine, give it a name, make a pairing code, and enter the code on that machine within 10 minutes." }),
         view.neonVersion ? el('p', { class: 'sub' }, 'Neon ', el('strong', { text: view.neonVersion }), '. The phone app, the phone gateway and every PC should run this same version; one that does not is marked.') : null,
+        (() => { const n = view.devices.filter((d) => d.update?.how === 'button').length, ph = (view.phones?.list ?? []).filter((p) => p.versionState === 'older' || p.versionState === 'unknown').length;
+          return n || (ph && view.phoneNotice) ? el('div', { class: 'roles-actions' }, el('button', { class: 'btn pri', type: 'button', text: `Update all${n ? ` (${n} device${n === 1 ? '' : 's'})` : ''}${ph && view.phoneNotice ? ' and ask the phone' : ''}`, onclick: updateAll })) : null; })(),
         view.devices.length ? el('div', { class: 'tw' }, el('table', { class: 'roles-table' },
           el('thead', {}, el('tr', {}, ['Device', 'State', 'Details', ''].map((h) => el('th', { text: h })))),
           el('tbody', {}, view.devices.map(row)))) : el('p', { class: 'sub', text: 'No devices yet.' }),

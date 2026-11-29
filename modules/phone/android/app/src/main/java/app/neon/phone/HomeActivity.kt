@@ -47,6 +47,15 @@ class HomeActivity : Activity() {
     private var pairingFromPage = false
     private val MIC_REQ = 4712
     private val NOTIF_REQ = 4713
+    private var apkDownload = -1L          // the app update being downloaded (its installer opens when it is done)
+    private var pendingInstall: Uri? = null // waiting for "Install unknown apps" to be allowed for Neon
+    private var downloadsWatched = false
+    private val downloadDone = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            val id = i.getLongExtra(android.app.DownloadManager.EXTRA_DOWNLOAD_ID, -1)
+            if (id >= 0 && id == apkDownload) { apkDownload = -1; installDownloaded(id) }
+        }
+    }
     private var micAsked = false // the permission prompt is up: a second NeonVoice.start() meanwhile must not stack another
     private val voiceListener = VoiceSession.Listener { state, level -> pushVoice(state, level) }
 
@@ -154,6 +163,9 @@ class HomeActivity : Activity() {
              *  window.neonPairResult({ok, message}). Only Neon's own page may ask. */
             @android.webkit.JavascriptInterface
             fun pairGateway(json: String) { runOnUiThread { pairFromPage(json) } }
+            /** Neon's Settings > Devices "Update this app": download the app from this Neon and open Android's installer. */
+            @android.webkit.JavascriptInterface
+            fun updateApp() { runOnUiThread { if (trustedPage()) download("${base.trimEnd('/')}/downloads/neon-phone.apk", "attachment; filename=\"neon-phone.apk\"", "application/vnd.android.package-archive", fromPage = true) } }
             /** What Neon's page shows about this app: its version and whether (and as what) it is paired. Nothing for any other page. */
             @android.webkit.JavascriptInterface
             fun appInfo(): String {
@@ -173,6 +185,12 @@ class HomeActivity : Activity() {
             fun stop() { runOnUiThread { VoiceSession.stop("the page asked") } }
         }, "NeonVoice")
         VoiceSession.addListener(voiceListener)
+
+        // Links to files on Neon (the add-ons' downloads, the app's own update) download with the page's sign-in; a bare web view ignores them.
+        webView.setDownloadListener { url, _, disposition, mime, _ -> download(url, disposition, mime) }
+        val filter = android.content.IntentFilter(android.app.DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(downloadDone, filter, RECEIVER_EXPORTED) else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(downloadDone, filter)
+        downloadsWatched = true
 
         // The page's paperclip (<input type=file>) needs a chooser, which a bare WebView does not provide.
         webView.webChromeClient = object : WebChromeClient() {
@@ -284,6 +302,67 @@ class HomeActivity : Activity() {
         if (!this::webView.isInitialized || !trustedPage()) return
         val js = org.json.JSONObject().put("ok", ok).put("message", message).toString()
         webView.evaluateJavascript("window.neonPairResult && window.neonPairResult($js)", null)
+    }
+
+    /** Downloads a file Neon's page offers, with the page's sign-in, through Android's download manager. Only Neon's own files come this way;
+     *  any other link opens in the browser. The app's own update (.apk) opens Android's installer when it is done: you tap Install, because
+     *  Android never installs an app silently. */
+    private fun download(url: String, disposition: String?, mime: String?, fromPage: Boolean = false) {
+        val uri = Uri.parse(url)
+        if (uri.host != baseHost || (uri.scheme != "https" && !(uri.scheme == "http" && base.startsWith("http://")))) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }; return }
+        val name = URLUtil.guessFileName(url, disposition, mime)
+        val apk = name.endsWith(".apk") || mime == "application/vnd.android.package-archive"
+        val req = android.app.DownloadManager.Request(uri)
+            .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url) ?: "")
+            .addRequestHeader("User-Agent", webView.settings.userAgentString)
+            .setTitle(name)
+            .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        if (apk) {
+            java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), name).delete() // not neon-phone-1.apk next time
+            req.setDestinationInExternalFilesDir(this, android.os.Environment.DIRECTORY_DOWNLOADS, name)
+        } else req.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name)
+        val id = runCatching { (getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager).enqueue(req) }.getOrElse {
+            if (fromPage) replyUpdate(false, "The download could not start: ${it.message}") else Toast.makeText(this, "The download could not start", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (apk) apkDownload = id
+        if (fromPage) replyUpdate(true, "Downloading the update… Android will then ask you to tap Install.")
+        else Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun installDownloaded(id: Long) {
+        val dm = getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager
+        val ok = dm.query(android.app.DownloadManager.Query().setFilterById(id))?.use { c ->
+            c.moveToFirst() && c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS)) == android.app.DownloadManager.STATUS_SUCCESSFUL } ?: false
+        val uri = if (ok) dm.getUriForDownloadedFile(id) else null
+        if (uri == null) { replyUpdate(false, "The download did not finish. Check you are signed in to Neon in this app, and that this Neon offers the app (Settings > Add-ons > Phone)."); return }
+        if (!packageManager.canRequestPackageInstalls()) { // Android asks once whether Neon may install apps
+            pendingInstall = uri
+            Toast.makeText(this, "Allow Neon to install apps, then go back", Toast.LENGTH_LONG).show()
+            replyUpdate(true, "Allow Neon to install apps (Android asks this once), then go back: the installer opens.")
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }
+            return
+        }
+        openInstaller(uri)
+    }
+
+    private fun openInstaller(uri: Uri) {
+        val ok = runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        replyUpdate(ok, if (ok) "Tap Install. The app restarts on the new version and keeps its pairing." else "Android's installer did not open.")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        pendingInstall?.let { if (packageManager.canRequestPackageInstalls()) { pendingInstall = null; openInstaller(it) } }
+    }
+
+    /** How the app update goes: on screen, and on Neon's page when it is open (window.neonUpdateResult). */
+    private fun replyUpdate(ok: Boolean, message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        if (!this::webView.isInitialized || !trustedPage()) return
+        val js = org.json.JSONObject().put("ok", ok).put("message", message).toString()
+        webView.evaluateJavascript("window.neonUpdateResult && window.neonUpdateResult($js)", null)
     }
 
     /** Neon is sending the page to a server the person has not confirmed: ask whether it is their own sign-in page before it opens in the app. */
@@ -410,6 +489,7 @@ class HomeActivity : Activity() {
 
     override fun onDestroy() {
         VoiceSession.removeListener(voiceListener)
+        if (downloadsWatched) runCatching { unregisterReceiver(downloadDone) }
         super.onDestroy()
         if (this::webView.isInitialized) webView.destroy()
     }
