@@ -45,3 +45,30 @@ test('/pipeline/jobs: start from a hand-written plan, read it, answer its card, 
   assert.equal((await call('eng', 'GET', '/pipeline/jobs')).status, 403);
   assert.equal((await call('nobody', 'GET', '/pipeline/jobs')).status, 401);
 });
+
+test('/pipeline/config: Settings > Pipeline reads, checks with the runner\'s own validator, and saves versions; owner only', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pipeline-config-route-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createPipelineStore({ file: join(dir, 'p.json') });
+  const srv = createSessionServer({ dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, op: { user: 'operator', kind: 'operator', scope: 'pipeline' } }, pipeline: { keys: { resolve: () => undefined }, toolDefs: () => [], submit: async () => '', store, engineDown: () => ({ agy: 'not signed in yet' }) } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const call = async (token, method, path, b) => { const r = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(b ? { body: JSON.stringify(b) } : {}) }); return { status: r.status, body: await r.json() }; };
+  const got = await call('ui-1', 'GET', '/pipeline/config');
+  assert.equal(got.status, 200); assert.equal(got.body.version, 0);
+  assert.deepEqual(got.body.engines.claude.models, ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5']);
+  assert.equal(got.body.engines.agy.down, 'not signed in yet'); assert.equal(got.body.kinds.length, 9);
+  assert.match(got.body.issues.map((i) => i.text).join(), /Antigravity \(Gemini\) is not signed in yet/);
+  assert.deepEqual(got.body.defaults.roles.orchestrator.model, 'claude-opus-5-5');
+  const cfg = structuredClone(got.body.config); cfg.roles.decider.engine = 'claude'; cfg.roles.decider.model = 'claude-haiku-5-5';
+  const checked = await call('ui-1', 'POST', '/pipeline/config/check', { config: cfg });
+  assert.match(checked.body.issues.filter((i) => i.level === 'error').map((i) => i.text).join(), /decider reads every message/);
+  const refused = await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: cfg });
+  assert.equal(refused.status, 400); assert.match(refused.body.error, /decider reads every message/);
+  const good = structuredClone(got.body.config); good.roles.orchestrator.model = 'claude-fable-5-2';
+  assert.match((await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: { ...good, roles: { ...good.roles, reviewer: { ...good.roles.reviewer, model: 'gpt-9' } } } })).body.error, /gpt-9 isn't a model of codex/);
+  const saved = await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: good });
+  assert.equal(saved.status, 200); assert.equal(saved.body.version, 1); assert.equal(store.get().config.roles.orchestrator.model, 'claude-fable-5-2');
+  const stale = await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: good });
+  assert.equal(stale.status, 409); assert.match(stale.body.error, /changed since you opened it \(now version 1\)/);
+  assert.equal((await call('op', 'GET', '/pipeline/config')).status, 403, 'the operator key can run jobs but not change the pipeline');
+});

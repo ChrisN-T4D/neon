@@ -4,6 +4,7 @@
 // for Settings and scripts. Returns NEXT when the request is not one of these.
 import { NEXT } from './next.mjs';
 import { CARD_CHOICES } from '../../pipeline/runner.mjs';
+import { ENGINES, ENGINE_MODELS, KIND_LABELS, STEP_KINDS, defaultPipeline, validatePipeline } from '../../pipeline/config.mjs';
 
 const summary = (j) => ({
   id: j.id, lane: j.lane, state: j.state, createdAt: j.createdAt, updatedAt: j.updatedAt, request: { text: j.request.text },
@@ -14,7 +15,25 @@ const summary = (j) => ({
 });
 
 export async function pipelineRoutes({ pipeline, pipelineChat, json, body }, { req, res, parts, who }) {
-  if (parts[0] !== 'pipeline' || !['jobs', 'intake'].includes(parts[1])) return NEXT;
+  if (parts[0] !== 'pipeline' || !['jobs', 'intake', 'config'].includes(parts[1])) return NEXT;
+  if (parts[1] === 'config') { // Settings > Pipeline: read, check (the runner's own validator) and save versions of the pipeline. The signed-in owner only.
+    if (who.kind !== 'ui') return json(res, 403, { error: 'the pipeline settings are for the signed-in user only' });
+    const store = pipeline?.store; if (!store) return json(res, 404, { error: 'the pipeline is not running' });
+    const down = pipeline.engineDown?.() ?? {};
+    try {
+      if (!parts[2] && req.method === 'GET') { const { version, config } = store.get(); return json(res, 200, { version, config, issues: validatePipeline(config, { down }), engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { ...e, models: ENGINE_MODELS[k], down: down[k] ?? null }])), kinds: STEP_KINDS.map((id) => ({ id, label: KIND_LABELS[id] })), defaults: defaultPipeline() }); }
+      if (parts[2] === 'check' && req.method === 'POST') { const b = await body(req, 200000); return json(res, 200, { issues: validatePipeline(b.config, { down }) }); }
+      if (!parts[2] && req.method === 'PUT') {
+        const b = await body(req, 200000), cur = store.get();
+        if (b.version !== cur.version) return json(res, 409, { error: `The pipeline changed since you opened it (now version ${cur.version}). Reload to see it.` });
+        const badModel = Object.entries(b.config?.roles ?? {}).find(([, r]) => ENGINE_MODELS[r.engine] && !ENGINE_MODELS[r.engine].includes(r.model));
+        if (badModel) return json(res, 400, { error: `${badModel[1].name ?? badModel[0]}: ${badModel[1].model} isn't a model of ${badModel[1].engine}.` });
+        const version = store.save(b.config, { by: who.user });
+        return json(res, 200, { version, issues: validatePipeline(b.config, { down }) });
+      }
+      return json(res, 405, { error: 'method not allowed' });
+    } catch (e) { return json(res, e.issues ? 400 : 500, { error: String(e.message).slice(0, 2000), ...(e.issues ? { issues: e.issues } : {}) }); }
+  }
   if (parts[1] === 'intake') { // the intake decider's shadow log: what it would have done with each message (no message text is kept)
     if (!(who.kind === 'ui' || who.scope === 'pipeline')) return json(res, 403, { error: 'the pipeline is for the signed-in user only' });
     if (!pipeline?.intake) return json(res, 404, { error: 'the intake decider is not running' });

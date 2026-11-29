@@ -15,6 +15,11 @@ export const ENGINES = Object.freeze({
 });
 
 // The kinds of step a plan can contain. The orchestrator gives each step a kind; Neon, not the orchestrator, picks the role.
+// The models offered for each engine in Settings > Pipeline (a role's model must be one of these; 'default' = the engine's own default).
+export const ENGINE_MODELS = Object.freeze({
+  local: ['strata'], opencode: ['local/strata'], claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+  codex: ['gpt-6-sol'], qwen: ['default'], agy: ['default'],
+});
 export const STEP_KINDS = Object.freeze(['code1', 'codeN', 'boiler', 'tests', 'tables', 'docs', 'ui', 'writing', 'research']);
 export const KIND_LABELS = Object.freeze({ code1: 'Code, one file', codeN: 'Code, several files', boiler: 'Boilerplate and renames', tests: 'Test scaffolding', tables: 'Tables and data', docs: 'Docs and summaries', ui: 'UI, layout and CSS', writing: 'Creative writing', research: 'Research and long reading' });
 // Kinds that change code: they must list their files and run at least one command check.
