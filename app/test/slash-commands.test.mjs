@@ -10,8 +10,8 @@ import { translate } from '../core/engines/runners/claude.mjs';
 
 const ctx = {}; runInNewContext(readFileSync(new URL('../web/slash-menu.js', import.meta.url), 'utf8'), ctx); const slashGroups = (d, t) => JSON.parse(JSON.stringify(ctx.neonSlashMenu.slashGroups(d, t))); // plain arrays: the vm context has its own Array
 
-test('Neon\'s own commands are the four the shell handles itself', () => {
-  assert.deepEqual(NEON_COMMANDS.map((c) => c.name), ['new', 'recover', 'student', 'authorize']);
+test('Neon\'s own commands are the six the shell handles itself (job and fix start pipeline work)', () => {
+  assert.deepEqual(NEON_COMMANDS.map((c) => c.name), ['new', 'recover', 'student', 'authorize', 'job', 'fix']);
   for (const c of NEON_COMMANDS) assert.ok(c.about.length > 10, c.name);
 });
 

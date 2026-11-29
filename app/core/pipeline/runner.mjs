@@ -25,6 +25,7 @@
 //   repoChecks(job) -> [command]                                                      a quick fix's checks (the repo's tests)
 //   isWalled(path, job) -> reason | null                                              secrets; student data unless the job is local
 //   report(job) -> void                                                               a job ended (chat summary, Board card)
+//   progress(job, { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' })   a job changed (the chat's checklist)
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { ENGINES, validatePipeline } from './config.mjs';
@@ -55,7 +56,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const jdir = (job) => `${dir}/${job.id}`;
   const save = (job) => { job.updatedAt = iso(); mkdirSync(jdir(job), { recursive: true }); writeFileSync(`${jdir(job)}/state.json.tmp`, JSON.stringify(job, null, 1), { mode: 0o600 }); renameSync(`${jdir(job)}/state.json.tmp`, `${jdir(job)}/state.json`); };
   const event = (job, type, data = {}) => { mkdirSync(jdir(job), { recursive: true }); appendFileSync(`${jdir(job)}/events.jsonl`, `${JSON.stringify({ at: iso(), lane: job.lane, state: job.state, type, ...data })}\n`, { mode: 0o600 }); };
-  const to = (job, state, reason, data = {}) => { const from = job.state; job.state = state; event(job, 'state', { from, to: state, reason, ...data }); save(job); log(`pipeline ${job.id}: ${from} -> ${state} (${reason})`); };
+  // Tells the chat (ports.progress). Never allowed to break the job.
+  const tell = (job, change) => { try { ports.progress?.(snapshot(job), change); } catch (e) { log(`pipeline ${job.id}: progress failed: ${e.message}`); } };
+  const to = (job, state, reason, data = {}) => { const from = job.state; job.state = state; event(job, 'state', { from, to: state, reason, ...data }); save(job); log(`pipeline ${job.id}: ${from} -> ${state} (${reason})`); tell(job, { type: 'state', from, to: state }); };
 
   // ---- one queue per job: submits, run ends, card answers and continuations never interleave
   const enqueue = (id, fn) => {
@@ -193,7 +196,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     // (A step left 'running' with no run going is one an error interrupted before its run started: it is picked up again.)
     const s = job.steps.find((x) => (x.state === 'pending' || (x.state === 'running' && !job.run)) && x.depends_on.every((d) => stepOf(job, d)?.state === 'passed'));
     if (!s) return block(job, 'No step can run: the steps left are waiting on each other.', { resume: 'continue' });
-    s.state = 'running'; s.roleAttempts += 1; save(job);
+    s.state = 'running'; s.roleAttempts += 1; save(job); tell(job, { type: 'step' });
     if (!job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
     return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, root: job.worktree.root, device: job.worktree.device, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, defects: s.defects, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
   }
@@ -226,14 +229,14 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (defects.length) return ladder(job, s, defects);
     if (s.review) {
       const reviewer = reviewerFor(job, s.currentRole);
-      if (reviewer) { const patch = (await ports.patch?.({ job: snapshot(job), step: { id: s.id, files: s.files } })) ?? ''; s.state = 'reviewing'; save(job); return dispatch(job, 'review', { role: reviewer, step: s, task: { goal: job.plan.goal, step: { id: s.id, title: s.title, spec: s.spec, files: s.files }, summary: s.result.summary, diff, patch, root: job.worktree?.root, device: job.worktree?.device } }); }
+      if (reviewer) { const patch = (await ports.patch?.({ job: snapshot(job), step: { id: s.id, files: s.files } })) ?? ''; s.state = 'reviewing'; save(job); tell(job, { type: 'step' }); return dispatch(job, 'review', { role: reviewer, step: s, task: { goal: job.plan.goal, step: { id: s.id, title: s.title, spec: s.spec, files: s.files }, summary: s.result.summary, diff, patch, root: job.worktree?.root, device: job.worktree?.device } }); }
       event(job, 'review-skipped', { step: s.id, why: 'no reviewer on a different engine' });
     }
     return passStep(job, s);
   }
   async function passStep(job, s) {
     await ports.stepPassed?.({ job: snapshot(job), step: { id: s.id, title: s.title, files: s.files } });
-    s.state = 'passed'; event(job, 'passed', { step: s.id }); save(job);
+    s.state = 'passed'; event(job, 'passed', { step: s.id }); save(job); tell(job, { type: 'step' });
     return next(job);
   }
 
@@ -346,7 +349,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (job.worktree) { await ports.worktree.discard(snapshot(job)); job.worktree = null; }
     const cfg = cfgOf(job);
     job.promotedFrom = { lane: job.lane, reason, scope: job.scope, defects: job.fix?.defects ?? [], diff: job.fix?.diff ?? null };
-    job.lane = 'job'; job.budget = { ...cfg.budget }; job.card = null; event(job, 'promoted', { reason });
+    job.lane = 'job'; job.budget = { ...cfg.budget }; job.card = null; event(job, 'promoted', { reason }); tell(job, { type: 'promoted', reason });
     to(job, 'planning', `became a job: ${reason}`);
     return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, promotedFrom: job.promotedFrom } });
   }
@@ -434,7 +437,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // restart killed it; that doesn't count against it); a card is shown again; a step's checks run again. Shipping is
   // never repeated blindly: the owner is asked first.
   async function resume(job) {
-    if (job.card) { const c = job.card; job.card = null; return raise(job, c.kind, c.data ?? {}); }
+    if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, c.data ?? {}); }
     if (job.op?.name === 'ship' || job.state === 'shipping') return block(job, 'Neon restarted while shipping. Check the target, then retry to ship again.', { resume: 'ship' });
     if (job.run) {
       const r = job.run; job.run = null; event(job, 'redispatch', { purpose: r.purpose, role: r.role, step: r.step });

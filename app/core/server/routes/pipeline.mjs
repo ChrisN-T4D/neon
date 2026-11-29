@@ -13,7 +13,7 @@ const summary = (j) => ({
   blocked: j.blocked ? { reason: j.blocked.reason } : null, outcome: j.outcome, counters: j.counters,
 });
 
-export async function pipelineRoutes({ pipeline, json, body }, { req, res, parts, who }) {
+export async function pipelineRoutes({ pipeline, pipelineChat, json, body }, { req, res, parts, who }) {
   if (parts[0] !== 'pipeline' || parts[1] !== 'jobs') return NEXT;
   const ctl = pipeline?.control;
   if (!ctl) return json(res, 404, { error: 'the pipeline is not running' });
@@ -30,7 +30,7 @@ export async function pipelineRoutes({ pipeline, json, body }, { req, res, parts
     const job = ctl.get(id);
     if (!job) return json(res, 404, { error: 'no such job' });
     if (!action && req.method === 'GET') return json(res, 200, { job, events: ctl.events(id).slice(-300) });
-    if (action === 'answer' && req.method === 'POST') { const b = await body(req, 20000); await ctl.answer(id, String(b.card ?? ''), String(b.choice ?? ''), { note: String(b.note ?? '') }); await ctl.settled(id); return json(res, 200, { job: summary(ctl.get(id)) }); }
+    if (action === 'answer' && req.method === 'POST') { const b = await body(req, 20000); await ctl.answer(id, String(b.card ?? ''), String(b.choice ?? ''), { note: String(b.note ?? '') }); pipelineChat?.answered(String(b.card), String(b.choice), who.user); await ctl.settled(id); return json(res, 200, { job: summary(ctl.get(id)) }); }
     if (action === 'cancel' && req.method === 'POST') { await ctl.cancel(id, `Cancelled by ${who.user}.`); return json(res, 200, { job: summary(ctl.get(id)) }); }
     return json(res, 405, { error: 'method not allowed' });
   } catch (e) { return json(res, 400, { error: String(e?.message ?? e).slice(0, 2000) }); }

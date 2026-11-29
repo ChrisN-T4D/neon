@@ -13,6 +13,8 @@ export const NEON_COMMANDS = [
   { name: 'recover', args: '', about: 'Recover the chat after a run got stuck.' },
   { name: 'student', args: '[on|off]', about: 'Mark this segment as student data (only the private engine may answer it), or unmark it.' },
   { name: 'authorize', args: '[minutes] [code|secrets] <admin code>', about: 'Start admin elevation with your admin code. Main chat only; the code never reaches an engine or the log.' },
+  { name: 'job', args: '<what you want built>', about: 'Plan and build it as a job: a plan to approve, each step to the model that does it best, checks, review, then ship.' },
+  { name: 'fix', args: '<the small change>', about: 'A quick fix: sized first, made in a scratch copy, then one card with the diff to apply.' },
 ];
 const NEON_NAMES = new Set(NEON_COMMANDS.map((c) => c.name));
 

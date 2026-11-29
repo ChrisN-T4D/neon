@@ -517,10 +517,12 @@ const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_D
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),
-  // Phase 3 puts these cards in the chat. Until then they wait on the job (GET /pipeline/jobs) and are answered there.
-  cards: ({ id, job, kind }) => console.log(`pipeline ${job.id}: ${kind} card ${id} is waiting`),
+  // A job's cards and progress show in the main chat (core/pipeline/chat.mjs); /pipeline/jobs can answer them too.
+  cards: (c) => { console.log(`pipeline ${c.job.id}: ${c.kind} card ${c.id} is waiting`); srv?.pipelineChat?.card(c); },
+  progress: (job, change) => srv?.pipelineChat?.progress(job, change),
   report: (job) => console.log(`pipeline ${job.id}: ${job.state}. ${job.outcome?.text ?? ''}`) });
-pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: createPipelineStore({ file: `${CFG}/pipeline.json` }), keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
+const pipelineStore = createPipelineStore({ file: `${CFG}/pipeline.json` });
+pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: pipelineStore, keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
 pipelinePorts.bind(pipelineRunner);
 // The operator key: lets a script inside the container drive /pipeline/* (the server refuses it from anywhere else). Kept like the tool tokens.
 { const f = `${CFG}/pipeline-operator.token`; if (!existsSync(f)) writeFileSync(f, randomBytes(24).toString('base64url'), { mode: 0o600 });
@@ -634,7 +636,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner } });
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore } });
 const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[0]; // upgrade = WebSockets (the terminal)
 // Inside the container this listens on the container's own interface; only Traefik on the compose network reaches it (no port is published).
 for (const h of (process.env.NEON_HOSTS || '0.0.0.0').split(',')) createServer(handler).on('upgrade', upgrade).listen(PORT, h, () => console.log(`neon listening on ${h}:${PORT}`));

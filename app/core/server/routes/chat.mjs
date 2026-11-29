@@ -4,12 +4,14 @@ import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
 
-export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor }, { req, res, url, parts, who }) {
+export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat }, { req, res, url, parts, who }) {
       if (parts[0] === 'chat') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'chat is for the signed-in user only' });
         if (parts[1] === 'answer' && req.method === 'POST') {
-          if (!asks) return json(res, 404, { error: 'asks not configured' }); // The user answers a question or decides on a proposal
           const b = await body(req);
+          // A pipeline card (core/pipeline/chat.mjs): its answer goes to the job runner, not to an engine.
+          if (pipelineChat?.isCard(b.askId)) { try { const r = await pipelineChat.answer(String(b.askId), { choice: b.choice, text: b.text }, who.user); return json(res, 200, { ok: true, outcome: 'answered', text: r.text, delivered: true }); } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); } }
+          if (!asks) return json(res, 404, { error: 'asks not configured' }); // The user answers a question or decides on a proposal
           try {
             const r = await asks.answer(String(b.askId ?? ''), { choice: b.choice, text: b.text }, who.user, registerDecision(res));
             const delivered = await settleAnswer(r, who.user);
@@ -43,6 +45,13 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
               const st = grantFor({ scopes: [auth.scope], ...(auth.minutes != null ? { minutes: auth.minutes } : {}) }, auth.code, who);
               return json(res, 200, { ok: true, handled: 'authorize', text: `Authorized. Admin elevation is ON for ${Math.max(1, Math.round(st.remainingMs / 60000))} minutes (${st.scopes.join(' + ')}).`, elevation: st });
             } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300), handled: 'authorize' }); }
+          }
+          // `/job <what>` and `/fix <what>` start pipeline work (core/pipeline/chat.mjs). Main chat only; the message shows in the conversation, and no engine gets it.
+          const pl = /^\/(job|fix)\b\s*([\s\S]*)$/i.exec(String(text ?? '').trim());
+          if (pl && document == null) {
+            if (!pipelineChat) return json(res, 404, { error: 'The build pipeline is not running on this Neon.' });
+            try { const id = await pipelineChat.command(pl[1].toLowerCase(), pl[2], who.user); return json(res, 202, { ok: true, handled: 'pipeline', job: id }); }
+            catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
           try {
             if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });

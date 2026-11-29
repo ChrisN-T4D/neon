@@ -21,6 +21,7 @@ import { parseAuthorize } from '../policy/admin-code.mjs';
 import { BoardNotices } from '../chat/board-notices.mjs';
 import { NEXT } from './routes/next.mjs';
 import { pipelineRoutes } from './routes/pipeline.mjs';
+import { createPipelineChat } from '../pipeline/chat.mjs';
 import { pagesRoutes } from './routes/pages.mjs';
 import { pairRoutes, devicesRoutes } from './routes/devices.mjs';
 import { phoneRoutes } from './routes/phone.mjs';
@@ -141,7 +142,9 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const tokenFor = (bearer) => (typeof bearer === 'string' ? (Object.hasOwn(tokens, bearer) ? tokens[bearer] : scoped.get(bearer) ?? pipeline?.keys.resolve(bearer)) : undefined);
   // Everything the route groups (routes/*.mjs) share.
   if (home && homeWarmMs > 0) { const kick = () => refreshHome({ cache, home }).catch(() => {}); setTimeout(kick, 4000).unref?.(); setInterval(kick, homeWarmMs).unref?.(); } // keep Home warm (routes/home.mjs)
-  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline };
+  // The pipeline's face in the main chat (core/pipeline/chat.mjs): its cards, their answers, the job checklist, /job and /fix.
+  const pipelineChat = pipeline?.control ? createPipelineChat({ publish, control: pipeline.control, store: pipeline.store, log: (m) => console.log(m) }) : null;
+  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
     if (oidc && (await oidc.handle(req, res, url))) return;
@@ -219,6 +222,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (!ok) return refuse(403, 'cross-origin request refused');
     px.upgrade(req, socket, head, url);
   });
+  server.pipelineChat = pipelineChat;
   server.store = store; server.chat = chatMgr; server.nodes = nodes; server.documents = documents; server.sweepAsks = sweepAsks; server.on('close', () => { boardNotices?.stop(); if (ticker) clearInterval(ticker); if (expirer) clearInterval(expirer); documents?.closeAll(); });
   return server;
 }

@@ -19,7 +19,7 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 // A job's commits use the repo's own git identity; a repo (or machine) with none gets this one, for that command only.
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, cards = () => {}, report = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   const sh = (cmd, timeout = 120000) => devices.runCommand(device, cmd, { approved: true, timeout });
@@ -120,6 +120,7 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
 
     async card({ job, kind, data, choices }) { const id = newCardId(); await cards({ id, job, kind, data, choices }); return id; },
     async report(job) { await report(job); },
+    progress(job, change) { progress(job, change); },
   };
   return ports;
 }

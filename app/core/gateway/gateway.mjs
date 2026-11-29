@@ -75,6 +75,9 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
   const withStudentCard = (tool, run) => async (a, caller) => { try { return await run(a, caller); } catch (e) { if (e.studentRule) return studentCard(caller, tool, { device: a.device, path: a.path, reason: a.reason }, e.studentRule); throw e; } };
   // `forceAsk` rides on the caller only inside one call (see call() below): a tool the user marked "always ask" that checks its own walls first and then asks instead of running.
   const approve = async (caller, tool, args, say) => {
+    // A pipeline run never raises a card: the plan card already approved its files and commands (the fence lets those through without one), and
+    // anything else would wait on a card that no screen shows. It is refused, so the step fails and the job's ladder deals with it.
+    if (caller?.pipeline) bad(`refused: ${tool} would need the user's approval, and a pipeline run can't ask. Stay within your step's files and commands; anything else needs a re-plan.`);
     const { forceAsk, ...who } = caller;
     const ev = await asks.buildApproval({ type: 'gateway_call', args: { tool, args, caller: who, say }, reason: args.reason }, who);
     return { ev, text: 'This needs the user\'s approval, so I put it on a card. End your turn now; the result will arrive as their next message once they decide. Do not claim it is done.' };

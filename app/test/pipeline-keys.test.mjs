@@ -72,7 +72,7 @@ async function world(t) {
   const base = `http://127.0.0.1:${srv.address().port}`;
   const rpc = async (token, method, params = {}) => { const r = await fetch(`${base}/mcp/shell`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }); return { status: r.status, body: r.status === 200 ? await r.json() : null }; };
   const call = async (token, name, args) => { const r = await rpc(token, 'tools/call', { name, arguments: args }); return r.status === 200 ? { text: r.body.result.content[0].text, isError: r.body.result.isError } : { status: r.status }; };
-  return { pipeline, keyring, runs, cards, ran, wrote, asks, rpc, call, last: (p) => runs.filter((r) => r.purpose === p).at(-1) };
+  return { pipeline, keyring, gateway, runs, cards, ran, wrote, asks, rpc, call, last: (p) => runs.filter((r) => r.purpose === p).at(-1) };
 }
 
 const PLAN = { goal: 'Add a greeting', repo: '/home/owner/demo', steps: [{ id: 's1', kind: 'code1', title: 'Add greet()', spec: 'export function greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test test/greet.test.js' }] }], ship: { profile: 'demo' } };
@@ -123,4 +123,35 @@ test('/mcp/shell with a worker key: the fence holds through the real gateway; a 
   assert.equal(w.ran.length, 1);
   assert.match((await w.call(key, 'submit_result', { summary: 'Added greet()' })).text, /running the step's checks/);
   assert.equal((await w.rpc(key, 'tools/list')).status, 401);
+});
+
+test('the job grant: a fenced write or command runs without a card even where one would normally be raised; a pipeline key never raises a card', async (t) => {
+  const w = await world(t);
+  const plan = { ...PLAN, steps: [{ id: 's1', kind: 'codeN', title: 'Add greet and its script', spec: 'greet + an npm script', files: ['src/greet.js', 'package.json'], checks: [{ type: 'command', run: 'node --test > out.txt' }] }] };
+  const id = await w.pipeline.start({ lane: 'job', request: { text: 'x' } }); await w.pipeline.settled(id);
+  await w.call(w.last('plan').key, 'submit_plan', plan); w.last('plan').end(); await w.pipeline.settled(id);
+  await w.pipeline.answer(id, 'card-1', 'approve'); await w.pipeline.settled(id);
+  const key = w.last('work').key, root = `/home/owner/neon-jobs/${id}`;
+  const cardsBefore = w.asks.open().length;
+  // package.json normally needs a card (it runs as code); the plan card already approved it.
+  const pkg = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/package.json`, content: '{"scripts":{"test":"node --test"}}' });
+  assert.equal(pkg.isError, false, pkg.text); assert.ok(w.wrote.includes(`mainhost:${root}/package.json`));
+  // A redirect into a file normally makes a command risky (a card); this exact command was on the plan card.
+  const risky = await w.call(key, 'run_command', { device: 'mainhost', command: 'node --test > out.txt' });
+  assert.equal(risky.isError, false, risky.text); assert.deepEqual(w.ran.at(-1), `mainhost: cd '${root}' && node --test > out.txt`);
+  assert.equal(w.asks.open().length, cardsBefore, 'no card was raised');
+});
+
+test('a pipeline key never raises a card: what would need one is refused (here a student-data path, which for anyone else is an override card)', async (t) => {
+  const w = await world(t);
+  const plan = { ...PLAN, steps: [{ id: 's1', kind: 'code1', title: 'x', spec: 'x', files: ['students/a.txt'], checks: [{ type: 'command', run: 'node --test' }] }] };
+  // The plan check refuses a walled file in a cloud job; a local job may list it, and the gateway's wall still stops a cloud key.
+  const id = await w.pipeline.start({ lane: 'job', request: { text: 'x' }, local: true }); await w.pipeline.settled(id);
+  await w.call(w.last('plan').key, 'submit_plan', plan); w.last('plan').end(); await w.pipeline.settled(id);
+  await w.pipeline.answer(id, 'card-1', 'approve'); await w.pipeline.settled(id);
+  const before = w.asks.open().length, root = `/home/owner/neon-jobs/${id}`;
+  const scope = w.keyring.resolve(w.last('work').key).pipeline;
+  const r = await w.gateway.call('write_file', { device: 'mainhost', path: `${root}/students/a.txt`, content: 'x' }, { user: 'codex', class: 'cloud', docSession: `job:${id}`, pipeline: scope }).catch((e) => e);
+  assert.match(String(r.message ?? r.text), /refused/); assert.equal(w.asks.open().length, before, 'no card');
+  assert.equal(w.wrote.length, 0);
 });

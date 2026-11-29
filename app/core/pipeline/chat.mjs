@@ -1,0 +1,124 @@
+// The pipeline in the main chat. Its cards are ordinary question cards (the chat already draws them: a question, detail
+// lines, a button per choice, and a box to type your own), but their answers go to the job runner, never to an engine.
+// A job's progress shows as a checklist row (plan.set) when its steps change, and short messages from "pipeline" when
+// it starts and ends. `/job <what>` and `/fix <what>` start work from the chat.
+import { randomBytes } from 'node:crypto';
+import { ENGINES, KIND_LABELS } from './config.mjs';
+
+const ACTOR = { kind: 'system', id: 'pipeline' };
+const CHOICES = { // the buttons on each kind of card, and the runner's choice each one means
+  plan: [['Approve', 'approve'], ['Approve, but ask before shipping', 'approve_ask_ship'], ['Cancel', 'cancel']],
+  delta: [['Approve the change', 'approve'], ['Cancel the job', 'cancel']],
+  ship: [['Ship it', 'ship'], ['Don\'t ship', 'skip_ship'], ['Cancel', 'cancel']],
+  blocked: [['Retry', 'retry'], ['Cancel the job', 'cancel']],
+  diff: [['Apply and ship', 'apply_ship'], ['Apply only', 'apply'], ['Discard', 'discard'], ['Make it a job', 'make_job']],
+  build: [['Build it', 'build'], ['Build it as a job', 'job'], ['Keep brainstorming', 'keep']],
+};
+const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const short = (id) => String(id).replace(/^job-/, '');
+const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
+
+export function createPipelineChat({ publish, control, store, now = () => Date.now(), log = () => {} }) {
+  const open = new Map(); // askId -> { job, kind }
+  const lastRow = new Map(); // job id -> the checklist last shown, so an unchanged one isn't posted again
+  const iso = () => new Date(now()).toISOString(), newId = (p) => `${p}-${now().toString(36)}-${randomBytes(3).toString('hex')}`;
+  const ev = (type, data, { id = newId('pl'), actor = ACTOR } = {}) => ({ v: 1, id, at: iso(), workspace: 'chat', type, actor, dataClass: 'normal', data });
+  const say = (text) => publish('main', ev('message', { role: 'assistant', text }));
+  const roleText = (job, roleId) => {
+    const cfg = store.at(job.pipelineVersion) ?? store.get().config, r = cfg.roles[roleId];
+    return r ? `${r.name} (${ENGINES[r.engine]?.label ?? r.engine}${r.model && r.model !== 'default' ? ` ${r.model}` : ''})` : roleId;
+  };
+
+  // The question and the detail lines a card shows.
+  function describe(job, kind, data) {
+    const j = short(job.id);
+    switch (kind) {
+      case 'plan': return {
+        question: cut(`Plan for job ${j}: ${data.goal}`, 400),
+        details: [`Repo: ${data.repo}${data.local ? ' (touches student data: local models only)' : ''}`,
+          ...data.steps.map((s, i) => cut(`${i + 1}. ${s.title} — ${roleText(job, s.role)}, ${KIND_LABELS[s.kind] ?? s.kind}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}; checks: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}${s.review ? '; reviewed' : ''}`, 500)),
+          ...(data.final_checks?.length ? [`Then: ${data.final_checks.map((c) => c.run).join(', ')}`] : []),
+          `Ship: ${data.ship?.profile ?? 'none'} (push and deploy arrive with the ship stage; until then the job ends committed on its own branch).`,
+          'Approving covers these files, commands and the ship step; anything else asks again. To change the plan, type what should change.'] };
+      case 'delta': return { question: cut(`Job ${j} wants to change its plan: step ${data.replaced} kept failing and is being replaced.`, 400),
+        details: [...(data.steps ?? []).map((s) => cut(`New step ${s.id}: ${s.title}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}`, 400)),
+          ...(data.files?.length ? [`New files: ${data.files.join(', ')}`] : []), ...(data.commands?.length ? [`New commands: ${data.commands.join(', ')}`] : [])] };
+      case 'ship': return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship profile: ${data.ship?.profile ?? 'none'}`] };
+      case 'blocked': return { question: cut(`Job ${j} is stuck: ${data.reason ?? ''}`, 400), details: ['Retry picks it up where it stopped.'] };
+      case 'diff': return { question: cut(`Quick fix ready: ${data.change ?? job.request.text}`, 400),
+        details: [`Repo: ${data.repo}`, ...(data.diff ?? []).map((d) => `${d.path}: +${d.added} −${d.removed}`), data.checks?.length ? `Checks passed: ${data.checks.join(', ')}` : 'No tests to run in this repo; a reviewer checked it.'] };
+      case 'build': return { question: cut(`Build this? ${data.brief?.goal ?? ''}`, 400),
+        details: [...(data.brief?.decided ?? []).map((d) => `Decided: ${d}`), ...(data.brief?.open ?? []).map((d) => `Open: ${d}`), `Looks like: ${data.brief?.suggest === 'job' ? 'a job' : 'a quick fix'}`] };
+      default: return { question: `Job ${j}: ${kind}`, details: [] };
+    }
+  }
+
+  // The checklist row for a job: one chip per step (or per phase of a quick fix).
+  function row(job) {
+    if (job.lane === 'fix') {
+      const at = { scoping: 0, fixing: 1, fix_checking: 2, fix_reviewing: 2, awaiting_diff_card: 3, shipping: 3, done: 4 }[job.state] ?? 0;
+      return ['Size the fix', 'Make the change', 'Checks', 'Your OK'].map((text, i) => ({ text: i === 0 ? `Fix ${short(job.id)}: ${text}` : text, status: i < at ? 'done' : i === at ? 'doing' : 'todo' }));
+    }
+    const status = (s) => (s.state === 'passed' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : 'todo');
+    const cfg = store.at(job.pipelineVersion) ?? store.get().config;
+    return [{ text: `Job ${short(job.id)}`, status: FINAL.includes(job.state) ? 'done' : 'doing' },
+      ...job.steps.map((s) => ({ text: `${s.title} · ${cfg.roles[s.currentRole]?.name ?? s.currentRole}${s.state === 'reviewing' ? ' (in review)' : s.state === 'checking' ? ' (checks)' : ''}`, status: status(s) })),
+      ...(job.steps.length ? [{ text: 'Final checks and sign-off', status: job.state === 'accepting' ? 'doing' : ['awaiting_ship_card', 'shipping', 'done'].includes(job.state) ? 'done' : 'todo' }] : [])];
+  }
+  const showRow = (job) => {
+    const r = row(job), key = JSON.stringify(r);
+    if (lastRow.get(job.id) === key) return; lastRow.set(job.id, key);
+    publish('main', ev('plan.set', { steps: r }));
+  };
+
+  return {
+    // ports.card: put a job's card in the chat.
+    card({ id, job, kind, data }) {
+      const { question, details } = describe(job, kind, data);
+      open.set(id, { job: job.id, kind });
+      publish('main', ev('ask.question', { askId: id, kind: 'question', question, options: CHOICES[kind].map(([label]) => label), details }, { id }));
+    },
+    // An answer from the chat (or the phone) to a pipeline card. Typed words on a plan card mean "change it like this".
+    async answer(askId, { choice, text } = {}, user = 'owner') {
+      const c = open.get(askId); if (!c) throw Object.assign(new Error('That card is no longer current.'), { status: 409 });
+      const job = control.get(c.job);
+      if (!job || job.card?.id !== askId) { open.delete(askId); throw Object.assign(new Error('That card is no longer current.'), { status: 409 }); }
+      let pick = null, note = '';
+      if (choice != null) { pick = CHOICES[c.kind].find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('That is not one of the choices.'), { status: 400 }); }
+      else if (c.kind === 'plan' && String(text ?? '').trim()) { pick = 'change'; note = String(text).trim().slice(0, 2000); }
+      else throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
+      open.delete(askId);
+      const label = pick === 'change' ? `Change: ${note}` : choice;
+      publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user } }));
+      // The runner may take a while (a commit, a ship); the answer is in, so the chat doesn't wait for it.
+      control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`); });
+      return { ok: true, text: label };
+    },
+    isCard: (askId) => open.has(askId) || /^pcard-/.test(String(askId)),
+    // A card answered somewhere else (/pipeline/jobs): close it in the chat too, showing what was chosen.
+    answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = CHOICES[c.kind].find(([, v]) => v === pick)?.[0] ?? pick; publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user } })); },
+    // A card nobody needs any more (its job ended, or a restart showed it again): close it so its buttons don't linger.
+    retire(askId, why) { if (!open.has(askId) && !/^pcard-/.test(String(askId))) return; open.delete(askId); publish('main', ev('ask.answer', { askId, text: why, outcome: 'answered' }, { id: `ans-${askId}` })); },
+    // ports.progress: a job changed. { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' }.
+    progress(job, change) {
+      const j = short(job.id);
+      if (change.type === 'card-retired') { this.retire(change.card, 'Shown again below (Neon restarted).'); return; }
+      if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
+      if (change.type === 'step') { showRow(job); return; }
+      const { from, to } = change;
+      if (from === 'new' && to === 'planning') say(`Job ${j}: planning with ${roleText(job, 'orchestrator')}. You'll get the plan to approve.`);
+      if (from === 'new' && to === 'scoping') say(`Fix ${j}: sizing the change with ${roleText(job, 'fixer')} before anything is edited.`);
+      if (FINAL.includes(to)) { for (const [askId, c] of open) if (c.job === job.id) this.retire(askId, 'No longer needed: the job ended.');
+        showRow(job); lastRow.delete(job.id); say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} ${({ done: 'is done', failed: 'failed', stopped: 'stopped', cancelled: 'was cancelled' })[to]}: ${job.outcome?.text ?? ''}`); return; }
+      if (['executing', 'accepting', 'fixing', 'fix_checking', 'fix_reviewing', 'awaiting_diff_card', 'shipping'].includes(to)) showRow(job);
+    },
+    // `/job <what>` and `/fix <what>` from the chat. The message itself shows in the conversation like any other.
+    async command(lane, text, user) {
+      const what = String(text ?? '').trim();
+      if (!what) throw Object.assign(new Error(`Say what to do: /${lane === 'job' ? 'job' : 'fix'} <what you want done>`), { status: 400 });
+      publish('main', ev('message', { role: 'user', text: `/${lane} ${what}` }, { actor: { kind: 'user', id: user } }));
+      const id = await control.start({ lane, request: { text: what, from: user } });
+      return id;
+    },
+  };
+}
