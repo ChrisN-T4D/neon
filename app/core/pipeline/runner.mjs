@@ -286,7 +286,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const defects = await runChecks(job, null, job.plan.final_checks);
     job.op = null; save(job);
     if (defects.length) return block(job, `The final checks failed: ${defects.map((d) => d.what).join(' | ')}`, { resume: 'accept' });
-    return dispatch(job, 'accept', { role: 'orchestrator', task: { goal: job.plan.goal, steps: job.steps.map(({ id, title, result }) => ({ id, title, summary: result?.summary })), final_checks: job.plan.final_checks.map((c) => c.run) } });
+    return dispatch(job, 'accept', { role: 'orchestrator', task: { goal: job.plan.goal, repo: job.repo, root: job.worktree?.root, device: job.worktree?.device, branch: job.worktree?.branch, steps: job.steps.map(({ id, title, files, result }) => ({ id, title, files, summary: result?.summary })), final_checks: job.plan.final_checks.map((c) => c.run) } });
   }
   function onAcceptance(job, a) {
     accepted(job); event(job, 'acceptance', { accept: a.accept, reasons: a.reasons }); save(job);

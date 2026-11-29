@@ -68,7 +68,8 @@ Call submit_review: "pass", or "fail" with defects (severity blocker | major | m
     }
     case 'accept': {
       const system = `${COMMON}\n\nYou are the orchestrator, signing off a finished job.`;
-      return { system, prompt: `The job: ${task.goal}\n\nEvery step passed its checks and review:\n${list(task.steps.map((s) => `${s.id} ${s.title}: ${s.summary ?? ''}`))}\nFinal checks passed: ${task.final_checks.join(' | ') || 'none'}.\n\nRead the result if you need to. Does the job do what it was for? Call submit_acceptance with accept true or false and your reasons. A false sends it to the user, not back to work.` };
+      const where = task.root ? `\n\nWhere the work is: the job's own working copy, ${task.root} on device ${task.device} (git branch ${task.branch}). The repo's usual checkout (${task.repo}) is deliberately left untouched: the work only lands there when the job ships, after you sign off. So read the files in ${task.root}, not in ${task.repo}.` : '';
+      return { system, prompt: `The job: ${task.goal}\n\nEvery step passed its checks and review:\n${list(task.steps.map((s) => `${s.id} ${s.title}${s.files?.length ? ` (${s.files.join(', ')})` : ''}: ${s.summary ?? ''}`))}\nFinal checks passed: ${task.final_checks.join(' | ') || 'none'}.${where}\n\nRead the result if you need to. Does the job do what it was for? Call submit_acceptance with accept true or false and your reasons. A false sends it to the user, not back to work.` };
     }
     default: throw new Error(`no prompt for a ${purpose} run`);
   }

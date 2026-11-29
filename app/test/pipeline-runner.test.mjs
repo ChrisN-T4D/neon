@@ -86,6 +86,7 @@ test('job, happy path: plan, one card, each step handed to its role, checks, rev
   const acc = w.last('accept');
   assert.deepEqual(w.calls.checks.at(-1), { step: null, runs: ['npm test'] }, 'final checks run before sign-off');
   assert.equal(acc.roleId, 'orchestrator');
+  assert.deepEqual([acc.task.root, acc.task.branch, acc.task.repo], [`/home/owner/neon-jobs/${id}`, undefined, '/home/owner/demo'], 'sign-off is told where the work is (the fake worktree has no branch)');
   await hand(w, id, acc, 'submit_acceptance', { accept: true, reasons: 'Both steps do what the goal says.' });
   const job = w.job(id);
   assert.equal(job.state, 'done'); assert.equal(job.outcome.text, 'Pushed, deployed and verified.');

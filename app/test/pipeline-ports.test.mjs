@@ -133,7 +133,7 @@ test('end to end on a real repo: a hand-written 2-step plan, Strata (stand-in) w
     const key = tokens[rid === 'codex' ? 'codex' : 'claude'], scope = keyring.resolve(key).pipeline; engineRuns.push({ rid, purpose: scope.purpose, prompt: opts.prompt });
     const events = (async function* () {
       if (scope.purpose === 'review') { assert.match(opts.prompt, /\+export const greet/); await pipeline.mcp.submit(scope, 'submit_review', { verdict: 'pass', defects: [] }); }
-      if (scope.purpose === 'accept') await pipeline.mcp.submit(scope, 'submit_acceptance', { accept: true, reasons: 'greet works and is documented' });
+      if (scope.purpose === 'accept') { assert.match(opts.prompt, /read the files in \/.*\/neon-jobs\/job-[a-f0-9]+, not in \/.*\/demo/); await pipeline.mcp.submit(scope, 'submit_acceptance', { accept: true, reasons: 'greet works and is documented' }); }
       yield { type: 'run.finished' };
     })(); return { events, cancel() {} }; } })])) });
   const cards = [];
