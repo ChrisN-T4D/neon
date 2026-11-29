@@ -73,6 +73,7 @@ export class ChatManager {
   }
   listCommands() { return this.commands.list(); } // the composer's / list
   get status() { return { session: this.session, document: !!this.binding, running: !!this.run, segment: this.seg?.id ?? null, runner: this.runner?.id ?? null, turns: this.seg?.turns ?? 0, contextTokens: this.seg?.contextTokens ?? null, waiting: this.seg?.waiting ?? null, defaultRunner: this.defaultRunner, runners: this.runnerInfo, current: this.run ? this.runMeta : null, lastRun: this.lastRun }; }
+  get isStudent() { return !!this.seg?.student; } // /student marked this segment: a brainstorm started here stays on local models
 
   async #closeSegment(reason) {
     if (!this.seg) return;

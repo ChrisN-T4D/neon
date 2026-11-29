@@ -15,6 +15,7 @@ export const NEON_COMMANDS = [
   { name: 'authorize', args: '[minutes] [code|secrets] <admin code>', about: 'Start admin elevation with your admin code. Main chat only; the code never reaches an engine or the log.' },
   { name: 'job', args: '<what you want built>', about: 'Plan and build it as a job: a plan to approve, each step to the model that does it best, checks, review, then ship.' },
   { name: 'fix', args: '<the small change>', about: 'A quick fix: sized first, made in a scratch copy, then one card with the diff to apply.' },
+  { name: 'brainstorm', args: '<topic>', about: 'Think it through with the thinker (read-only). Inside: "build it" or /build, /panel, /save; /chat ends it.' },
 ];
 const NEON_NAMES = new Set(NEON_COMMANDS.map((c) => c.name));
 

@@ -1,7 +1,7 @@
 // The pipeline in the main chat. Its cards are ordinary question cards (the chat already draws them: a question, detail
 // lines, a button per choice, and a box to type your own), but their answers go to the job runner, never to an engine.
 // A job's progress shows as a checklist row (plan.set) when its steps change, and short messages from "pipeline" when
-// it starts and ends. `/job <what>` and `/fix <what>` start work from the chat.
+// it starts and ends. `/job <what>` and `/fix <what>` start work from the chat; a brainstorm thread is brainstorm.mjs.
 import { randomBytes } from 'node:crypto';
 import { ENGINES, KIND_LABELS } from './config.mjs';
 
@@ -108,6 +108,10 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }
       const { from, to } = change;
+      // A brainstorm thread talks for itself (core/pipeline/brainstorm.mjs); here only its cards are closed when it ends.
+      if (job.lane === 'brainstorm') { if (FINAL.includes(to)) for (const [askId, c] of open) if (c.job === job.id) this.retire(askId, 'No longer needed: the brainstorm ended.'); return; }
+      if (from === 'awaiting_build_card' && to === 'scoping') { say(`Building it as a quick fix (fix ${j}): sizing the change with ${roleText(job, 'fixer')} first. The brainstorm is over, so your messages go to the chat again.`); return; }
+      if (from === 'awaiting_build_card' && to === 'planning') { say(`Building it as a job (job ${j}): planning with ${roleText(job, 'orchestrator')}. You'll get the plan to approve. The brainstorm is over, so your messages go to the chat again.`); return; }
       if (from === 'new' && to === 'planning') say(`Job ${j}: planning with ${roleText(job, 'orchestrator')}. You'll get the plan to approve.`);
       if (from === 'new' && to === 'scoping') say(`Fix ${j}: sizing the change with ${roleText(job, 'fixer')} before anything is edited.`);
       if (FINAL.includes(to)) { for (const [askId, c] of open) if (c.job === job.id) this.retire(askId, 'No longer needed: the job ended.');

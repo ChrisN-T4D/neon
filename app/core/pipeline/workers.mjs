@@ -94,8 +94,8 @@ You may only change: ${s.files.join(', ')}.`;
 }
 
 // Engines and the runner id each one has in runners.mjs.
-const RUNNER_ID = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy' };
-const ENGINE_USERS = ['claude', 'codex', 'opencode', 'qwen', 'agy', 'directlocal'];
+export const RUNNER_ID = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy' };
+export const ENGINE_USERS = ['claude', 'codex', 'opencode', 'qwen', 'agy', 'directlocal'];
 
 // forRun(id, tokens) -> { factories, cleanup } (runners.mjs). Every engine's config gets this run's key; only one is used.
 export function createAgentWorker({ forRun, allowedTools = ['mcp__shell'], log = () => {} }) {

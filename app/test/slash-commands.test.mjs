@@ -10,8 +10,8 @@ import { translate } from '../core/engines/runners/claude.mjs';
 
 const ctx = {}; runInNewContext(readFileSync(new URL('../web/slash-menu.js', import.meta.url), 'utf8'), ctx); const slashGroups = (d, t) => JSON.parse(JSON.stringify(ctx.neonSlashMenu.slashGroups(d, t))); // plain arrays: the vm context has its own Array
 
-test('Neon\'s own commands are the six the shell handles itself (job and fix start pipeline work)', () => {
-  assert.deepEqual(NEON_COMMANDS.map((c) => c.name), ['new', 'recover', 'student', 'authorize', 'job', 'fix']);
+test('Neon\'s own commands are the seven the shell handles itself (job, fix and brainstorm start pipeline work)', () => {
+  assert.deepEqual(NEON_COMMANDS.map((c) => c.name), ['new', 'recover', 'student', 'authorize', 'job', 'fix', 'brainstorm']);
   for (const c of NEON_COMMANDS) assert.ok(c.about.length > 10, c.name);
 });
 
@@ -95,7 +95,7 @@ test('the composer list: filters by what is typed, Neon first, engines labelled 
   assert.deepEqual(slashGroups(data, '/').map((g) => g.label), ['Neon', 'Claude Code (passes through)']);
   assert.deepEqual(slashGroups(data, '/co').flatMap((g) => g.items.map((i) => i.name)), ['recover', 'compact', 'context', 'cost'], 'two or more letters also match inside a name');
   assert.deepEqual(slashGroups(data, '/c').flatMap((g) => g.items.map((i) => i.name)), ['compact', 'context', 'cost'], 'one letter matches the start only');
-  assert.deepEqual(slashGroups(data, '/st').flatMap((g) => g.items.map((i) => i.name)), ['student', 'cost'], 'a longer query also matches inside a name');
+  assert.deepEqual(slashGroups(data, '/st').flatMap((g) => g.items.map((i) => i.name)), ['student', 'brainstorm', 'cost'], 'a longer query also matches inside a name');
   assert.deepEqual(slashGroups(data, '/new please'), [], 'closed once arguments start');
   assert.deepEqual(slashGroups(data, 'hello /'), []);
   assert.deepEqual(slashGroups(null, '/'), []);

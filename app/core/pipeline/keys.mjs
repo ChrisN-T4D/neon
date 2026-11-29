@@ -17,6 +17,7 @@ export const TOOLSETS = Object.freeze({
   scope: [...READ_TOOLS, 'submit_scope'],
   fix: [...READ_TOOLS, ...EDIT_TOOLS, 'submit_result'],
   think: [...READ_TOOLS, 'submit_brief'],
+  consult: [...READ_TOOLS], // a panel member or a model named in a brainstorm: one read-only answer
 });
 const EDITS = new Set(['work', 'fix']);
 

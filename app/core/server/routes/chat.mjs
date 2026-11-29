@@ -4,7 +4,7 @@ import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
 
-export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline }, { req, res, url, parts, who }) {
+export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline, brainstorm }, { req, res, url, parts, who }) {
       if (parts[0] === 'chat') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'chat is for the signed-in user only' });
         if (parts[1] === 'answer' && req.method === 'POST') {
@@ -53,6 +53,17 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
             try { const id = await pipelineChat.command(pl[1].toLowerCase(), pl[2], who.user); return json(res, 202, { ok: true, handled: 'pipeline', job: id }); }
             catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
+          // `/brainstorm <topic>` opens a brainstorm thread (core/pipeline/brainstorm.mjs); while one is open, main-chat messages go to its thinker.
+          // A message sent while the chat is on a private or local engine marks the thread as touching student data: local models only from then on.
+          if (document == null && brainstorm) {
+            const said = String(text ?? '').trim(), bs = /^\/brainstorm\b\s*([\s\S]*)$/i.exec(said);
+            const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
+            try {
+              if (bs) return json(res, 202, { ok: true, handled: 'brainstorm', job: await brainstorm.start(bs[1], who.user, { local }) });
+              if (brainstorm.active() && said && (!said.startsWith('/') || brainstorm.handles(said))) return json(res, 202, await brainstorm.message(said, who.user, { local, attachments: Array.isArray(attIds) ? attIds : [] }));
+              if (brainstorm.active() && /^\/student(\s+on)?$/i.test(said)) await brainstorm.markLocal(); // and the chat marks its segment, below
+            } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
+          }
           try {
             if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });
             const mgr = managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
@@ -92,7 +103,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           try { return json(res, 200, await managerFor(who, docPath).recover()); }
           catch (e) { return json(res, e.status ?? 500, { error: e.message }); }
         }
-        if (parts[1] === 'cancel' && req.method === 'POST') { try { return json(res, 200, { cancelled: managerFor(who, docPath).cancel() }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        if (parts[1] === 'cancel' && req.method === 'POST') { try { if (!docPath && brainstorm?.cancel()) return json(res, 200, { cancelled: true, brainstorm: true }); return json(res, 200, { cancelled: managerFor(who, docPath).cancel() }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
         return json(res, 404, { error: 'not found' });
       }
   return NEXT;

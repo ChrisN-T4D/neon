@@ -494,6 +494,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
 
   const stepOf = (job, id) => job.steps.find((s) => s.id === id);
   const snapshot = (job) => JSON.parse(JSON.stringify(job));
+  // A brainstorm turn: the thinker's role (Strata when the thread touches student data) and a read-only key with submit_brief.
+  function thinkTurn(jobId) {
+    const job = jobs.get(jobId); if (!job || job.state !== 'thinking') throw new Error('not a brainstorm that is thinking');
+    const cfg = cfgOf(job), roleId = roleFor(job, 'thinker'), r = cfg.roles[roleId];
+    finishRun(job); job.run = { id: newId('run'), purpose: 'think', role: roleId, step: null, task: {}, startedAt: iso(), badSubmits: 0, submitted: false }; save(job);
+    return { run: job.run.id, role: { id: roleId, ...r }, key: keyring.mint({ job: job.id, run: job.run.id, purpose: 'think', engine: ENGINE_USER[r.engine], cls: ENGINES[r.engine].cls }) };
+  }
 
   // Load unfinished jobs from disk (call once at startup, then resumeAll()).
   for (const id of existsSync(dir) ? readdirSync(dir) : []) {
@@ -524,12 +531,22 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       return job.id;
     },
     // The thinker's key for a brainstorm thread: read-only tools plus submit_brief.
-    thinkerKey(jobId) {
-      const job = jobs.get(jobId); if (!job || job.state !== 'thinking') throw new Error('not a brainstorm that is thinking');
-      const cfg = cfgOf(job), roleId = roleFor(job, 'thinker'), r = cfg.roles[roleId];
-      finishRun(job); job.run = { id: newId('run'), purpose: 'think', role: roleId, step: null, task: {}, startedAt: iso(), badSubmits: 0, submitted: false }; save(job);
-      return keyring.mint({ job: job.id, run: job.run.id, purpose: 'think', engine: ENGINE_USER[r.engine], cls: ENGINES[r.engine].cls });
+    thinkerKey: (jobId) => thinkTurn(jobId).key,
+    thinkTurn,
+    // The thinker's turn is over (it answered, failed or was stopped): its key goes, and the thread keeps thinking.
+    thinkEnded: (jobId, runId) => enqueue(jobId, () => { const job = jobs.get(jobId); return job ? runEnded(job, runId, {}) : undefined; }),
+    // A panel member or a model named in a brainstorm: a read-only key of its own (no submit tool) for one answer; revokeRun after.
+    consultKey(jobId, engine) {
+      const job = jobs.get(jobId); if (!job || job.lane !== 'brainstorm' || FINAL.includes(job.state)) throw new Error('not a brainstorm');
+      if (!ENGINES[engine]) throw new Error(`unknown engine ${engine}`);
+      if (job.local && ENGINES[engine].cls !== 'local') throw new Error('this brainstorm touches student data, so only local models may see it');
+      const run = newId('consult'); return { run, key: keyring.mint({ job: job.id, run, purpose: 'consult', engine: ENGINE_USER[engine], cls: ENGINES[engine].cls }) };
     },
+    revokeRun: (run) => keyring.revokeRun(run),
+    // A brainstorm that touched student data stays on local models from then on.
+    markLocal: (jobId) => enqueue(jobId, () => { const job = jobs.get(jobId); if (!job || job.local || FINAL.includes(job.state)) return; job.local = true; event(job, 'local', {}); save(job); }),
+    // End a brainstorm (the user moved on): a running turn is stopped, and the thread is done.
+    endBrainstorm: (jobId, text = 'Brainstorm ended.') => enqueue(jobId, async () => { const job = jobs.get(jobId); if (!job || job.lane !== 'brainstorm' || FINAL.includes(job.state)) return; stopRun(job); return finish(job, 'done', text); }),
     submit, answer,
     cancel: (jobId, why = 'Cancelled.') => enqueue(jobId, async () => { const job = jobs.get(jobId); if (!job || FINAL.includes(job.state)) return; if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', why); }),
     resumeAll: () => Promise.all([...jobs.values()].filter((j) => !FINAL.includes(j.state)).map((j) => enqueue(j.id, () => { event(j, 'resumed', {}); return resume(j); }))),
