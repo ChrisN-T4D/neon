@@ -17,7 +17,7 @@ function localDevices(home) {
   const wrote = [];
   return { wrote, homeOf: () => home,
     // (NODE_TEST_CONTEXT is the test runner's own: a nested `node --test` that inherits it talks to the outer runner and never finishes.)
-    runCommand: async (d, cmd, { timeout = 30000 } = {}) => { const { NODE_TEST_CONTEXT, ...env } = process.env; void NODE_TEST_CONTEXT; const r = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', timeout, env: { ...env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@x' } }); return { ok: r.status === 0, code: r.status ?? 124, output: `${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}` }; },
+    runCommand: async (d, cmd, { timeout = 30000 } = {}) => { const { NODE_TEST_CONTEXT, ...env } = process.env; void NODE_TEST_CONTEXT; const r = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', timeout, env: { ...env, HOME: home, GIT_CONFIG_NOSYSTEM: '1' } }); /* no git identity anywhere: commits must still work */ return { ok: r.status === 0, code: r.status ?? 124, output: `${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}` }; },
     readFile: async (d, p) => readFileSync(p, 'utf8'),
     writeFile: async (d, p, content) => { wrote.push(p); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, content); return { bytes: content.length }; } };
 }
@@ -64,6 +64,7 @@ test('apply, diff, commit: only the step\'s files are written and committed; lef
   assert.deepEqual(await ports.diff({ job: j }), [], 'the worktree is back to the step\'s commit');
   assert.equal(existsSync(`${w.root}/coverage.txt`), false);
   assert.equal(bash('git show --name-only --format=%s HEAD', w.root).trim(), 'Neon job job-t1, step s1: Add greet\n\nsrc/greet.js');
+  assert.equal(bash('git log -1 --format=%an', w.root).trim(), 'Neon pipeline', 'a repo with no git identity gets the pipeline\'s own');
   assert.ok(existsSync(`${w.root}/node_modules/dep`), 'the ignored node_modules link survives the clean');
   // A unified diff from a worker is checked file by file before it is applied.
   const patch = bash('git diff', (bash(`printf 'export const add = (a, b) => a + b + 0;\\n' > src/add.js`, w.root), w.root)); bash('git checkout -q -- src/add.js', w.root);

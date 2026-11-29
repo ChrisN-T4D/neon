@@ -16,6 +16,8 @@ const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const stdout = (r) => String(r.output ?? '').split('\n[stderr]\n')[0];
 const tail = (s, n = 600) => { const t = String(s ?? '').trim(); return t.length > n ? `…${t.slice(-n)}` : t; };
 const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
+// A job's commits use the repo's own git identity; a repo (or machine) with none gets this one, for that command only.
+const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
 
 export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, cards = () => {}, report = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
@@ -30,7 +32,7 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
   // Commit just these files (the ones changed among them), then put the worktree back to that commit.
   const commitFiles = async (job, files, message) => {
     const root = job.worktree.root, changed = (await diffOf(root)).map((d) => d.path).filter((p) => files.includes(p));
-    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}git commit -q --allow-empty --no-verify -m ${q(message)} && git reset -q --hard && git clean -fdq`, 'committing');
+    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}${commitCmd(message)} && git reset -q --hard && git clean -fdq`, 'committing');
   };
 
   let pipeline = null;
