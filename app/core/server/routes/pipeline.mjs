@@ -14,7 +14,12 @@ const summary = (j) => ({
 });
 
 export async function pipelineRoutes({ pipeline, pipelineChat, json, body }, { req, res, parts, who }) {
-  if (parts[0] !== 'pipeline' || parts[1] !== 'jobs') return NEXT;
+  if (parts[0] !== 'pipeline' || !['jobs', 'intake'].includes(parts[1])) return NEXT;
+  if (parts[1] === 'intake') { // the intake decider's shadow log: what it would have done with each message (no message text is kept)
+    if (!(who.kind === 'ui' || who.scope === 'pipeline')) return json(res, 403, { error: 'the pipeline is for the signed-in user only' });
+    if (!pipeline?.intake) return json(res, 404, { error: 'the intake decider is not running' });
+    return req.method === 'GET' ? json(res, 200, pipeline.intake.recent(50)) : json(res, 405, { error: 'method not allowed' });
+  }
   const ctl = pipeline?.control;
   if (!ctl) return json(res, 404, { error: 'the pipeline is not running' });
   if (!(who.kind === 'ui' || who.scope === 'pipeline')) return json(res, 403, { error: 'the pipeline is for the signed-in user only' });

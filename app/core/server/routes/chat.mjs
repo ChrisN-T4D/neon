@@ -4,7 +4,7 @@ import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
 
-export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat }, { req, res, url, parts, who }) {
+export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline }, { req, res, url, parts, who }) {
       if (parts[0] === 'chat') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'chat is for the signed-in user only' });
         if (parts[1] === 'answer' && req.method === 'POST') {
@@ -56,7 +56,11 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           try {
             if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });
             const mgr = managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
-            return json(res, 202, await mgr.send(text, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), attachments: Array.isArray(attIds) ? attIds : [] }));
+            const sent = await mgr.send(text, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
+            // The intake decider, in shadow (core/pipeline/intake.mjs): it reads a main-chat message after it was sent and only logs its answer. A message
+            // going to a local model is skipped, so it never competes with that chat for the local model's one slot.
+            if (document == null && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !/direct-local|opencode|private/i.test(String(runner ?? ''))) pipeline?.intake?.shadow(text, { user: who.user });
+            return json(res, 202, sent);
           } catch (e) { return json(res, e.status ?? 500, { error: e.message, ...(e.code ? { code: e.code } : {}) }); }
         }
         // Attachments: same sign-in as /chat/send. POST /chat/upload?name=x with the raw file as the body; the file is kept under shell/data/uploads
