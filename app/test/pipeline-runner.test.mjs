@@ -246,8 +246,8 @@ test('job: "approve, but ask me before shipping", a refused sign-off, and a fail
   await answer(w, id, 'retry');
   await hand(w, id, w.last('accept'), 'submit_acceptance', { accept: true, reasons: 'ok now' });
   assert.equal(w.job(id).state, 'awaiting_ship_card'); assert.equal(w.calls.ship, 0);
-  await answer(w, id, 'skip_ship');
-  assert.equal(w.job(id).state, 'done'); assert.match(w.job(id).outcome.text, /not shipped/);
+  await answer(w, id, 'skip_ship'); // Merge only: the shipper merges, and pushes or deploys nothing
+  assert.equal(w.job(id).state, 'done'); assert.equal(w.calls.ship, 1); assert.equal(w.job(id).landOnly, true);
   const id2 = await approved(w);
   await finishSteps(id2);
   w.shipQueue.push({ ok: false, text: 'Health check failed; rolled back to the previous image.' });
@@ -320,8 +320,8 @@ test('fix: review stands in when the repo has no tests; the diff card\'s other c
   assert.deepEqual([w.last('review').roleId, w.last('review').engine], ['reviewer', 'codex']);
   await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
   assert.equal(w.job(id).state, 'awaiting_diff_card');
-  await answer(w, id, 'apply');
-  assert.equal(w.job(id).state, 'done'); assert.deepEqual([w.calls.commit, w.calls.ship], [1, 0]);
+  await answer(w, id, 'apply'); // Apply only: merged, not pushed or deployed
+  assert.equal(w.job(id).state, 'done'); assert.deepEqual([w.calls.commit, w.calls.ship, w.job(id).landOnly], [1, 1, true]);
   const id2 = await run(); await hand(w, id2, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
   await answer(w, id2, 'discard');
   assert.equal(w.job(id2).state, 'cancelled'); assert.equal(w.calls.discard, 1);

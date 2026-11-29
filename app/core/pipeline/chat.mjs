@@ -9,7 +9,7 @@ const ACTOR = { kind: 'system', id: 'pipeline' };
 const CHOICES = { // the buttons on each kind of card, and the runner's choice each one means
   plan: [['Approve', 'approve'], ['Approve, but ask before shipping', 'approve_ask_ship'], ['Cancel', 'cancel']],
   delta: [['Approve the change', 'approve'], ['Cancel the job', 'cancel']],
-  ship: [['Ship it', 'ship'], ['Don\'t ship', 'skip_ship'], ['Cancel', 'cancel']],
+  ship: [['Ship it', 'ship'], ['Merge only: no push or deploy', 'skip_ship'], ['Cancel', 'cancel']],
   blocked: [['Retry', 'retry'], ['Cancel the job', 'cancel']],
   diff: [['Apply and ship', 'apply_ship'], ['Apply only', 'apply'], ['Discard', 'discard'], ['Make it a job', 'make_job']],
   build: [['Build it', 'build'], ['Build it as a job', 'job'], ['Keep brainstorming', 'keep']],
@@ -38,15 +38,15 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
         details: [`Repo: ${data.repo}${data.local ? ' (touches student data: local models only)' : ''}`,
           ...data.steps.map((s, i) => cut(`${i + 1}. ${s.title} — ${roleText(job, s.role)}, ${KIND_LABELS[s.kind] ?? s.kind}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}; checks: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}${s.review ? '; reviewed' : ''}`, 500)),
           ...(data.final_checks?.length ? [`Then: ${data.final_checks.map((c) => c.run).join(', ')}`] : []),
-          `Ship: ${data.ship?.profile ?? 'none'} (push and deploy arrive with the ship stage; until then the job ends committed on its own branch).`,
+          `Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`,
           'Approving covers these files, commands and the ship step; anything else asks again. To change the plan, type what should change.'] };
       case 'delta': return { question: cut(`Job ${j} wants to change its plan: step ${data.replaced} kept failing and is being replaced.`, 400),
         details: [...(data.steps ?? []).map((s) => cut(`New step ${s.id}: ${s.title}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}`, 400)),
           ...(data.files?.length ? [`New files: ${data.files.join(', ')}`] : []), ...(data.commands?.length ? [`New commands: ${data.commands.join(', ')}`] : [])] };
-      case 'ship': return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship profile: ${data.ship?.profile ?? 'none'}`] };
+      case 'ship': return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`, 'Merge only puts the work in the checkout and stops there. Cancel leaves it on the job\'s branch.'] };
       case 'blocked': return { question: cut(`Job ${j} is stuck: ${data.reason ?? ''}`, 400), details: ['Retry picks it up where it stopped.'] };
       case 'diff': return { question: cut(`Quick fix ready: ${data.change ?? job.request.text}`, 400),
-        details: [`Repo: ${data.repo}`, ...(data.diff ?? []).map((d) => `${d.path}: +${d.added} −${d.removed}`), data.checks?.length ? `Checks passed: ${data.checks.join(', ')}` : 'No tests to run in this repo; a reviewer checked it.'] };
+        details: [`Repo: ${data.repo}`, ...(data.diff ?? []).map((d) => `${d.path}: +${d.added} −${d.removed}`), data.checks?.length ? `Checks passed: ${data.checks.join(', ')}` : 'No tests to run in this repo; a reviewer checked it.', ...(data.shipText ? [`Apply and ship: ${data.shipText}`] : [])] };
       case 'build': return { question: cut(`Build this? ${data.brief?.goal ?? ''}`, 400),
         details: [...(data.brief?.decided ?? []).map((d) => `Decided: ${d}`), ...(data.brief?.open ?? []).map((d) => `Open: ${d}`), `Looks like: ${data.brief?.suggest === 'job' ? 'a job' : 'a quick fix'}`] };
       default: return { question: `Job ${j}: ${kind}`, details: [] };

@@ -184,7 +184,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })) };
       job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
       to(job, 'awaiting_plan_card', 'plan accepted');
-      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, ship: job.plan.ship, local: job.local }));
+      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local }));
       return 'Plan accepted. Neon shows it to the user for approval. End your turn now.';
     }
     // A re-plan swaps the failing step for its replacement steps; anything that depended on it now depends on the last of them.
@@ -291,14 +291,19 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   function onAcceptance(job, a) {
     accepted(job); event(job, 'acceptance', { accept: a.accept, reasons: a.reasons }); save(job);
     if (!a.accept) { later(job, () => block(job, `The orchestrator didn't sign off: ${a.reasons}`, { resume: 'accept' })); return 'Received. End your turn now.'; }
-    later(job, async () => { job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job); return job.grant.askBeforeShip ? (to(job, 'awaiting_ship_card', 'signed off; the owner asked to be asked before shipping'), raise(job, 'ship', { ship: job.plan.ship })) : ship(job); });
+    later(job, async () => { job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job); return job.grant.askBeforeShip ? (to(job, 'awaiting_ship_card', 'signed off; the owner asked to be asked before shipping'), raise(job, 'ship', { ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null })) : ship(job); });
     return 'Signed off. Neon ships it now. End your turn.';
   }
 
   async function ship(job) {
     to(job, 'shipping', 'approved');
     job.op = { name: 'ship' }; save(job);
-    const r = await ports.ship({ job: snapshot(job) });
+    let r;
+    try { r = await ports.ship({ job: snapshot(job) }); } catch (e) { job.op = null; return block(job, `Shipping stopped before anything changed: ${e.message}`, { resume: 'ship' }); }
+    // Deploying Neon itself: the restart ends this process. The op is saved first, so the restarted Neon checks the new image (resume).
+    if (r.swap) { job.op = { name: 'neon-swap', swap: r.swap, text: r.text }; event(job, 'neon-restart', { image: r.swap.image, rollback: r.swap.rollback }); save(job);
+      try { await ports.restartNeon(r.swap); } catch (e) { job.op = null; return finish(job, 'failed', `Shipping stopped: ${r.text}; restarting Neon failed (${e.message}). The new image ${r.swap.image} is built; nothing was restarted.`); }
+      return; }
     job.op = null; save(job);
     return r.ok ? finish(job, 'done', r.text ?? 'Shipped.') : finish(job, 'failed', `Shipping failed: ${r.text ?? 'no details'}`);
   }
@@ -343,7 +348,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
   function diffCard(job) {
     to(job, 'awaiting_diff_card', 'the fix passed');
-    return raise(job, 'diff', { change: job.scope.change, repo: job.repo, diff: job.fix.diff, checks: job.fixCommands, ship: job.ship ?? null });
+    return raise(job, 'diff', { change: job.scope.change, repo: job.repo, diff: job.fix.diff, checks: job.fixCommands, shipText: ports.shipDescribe?.(snapshot(job)) ?? null });
   }
   // The quick fix's ladder: retry, then the fixer's fallback, then it becomes a job (no re-plan: a fix has no plan).
   async function fixLadder(job, defects, phase) {
@@ -417,7 +422,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled on the plan card.');
         if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', 'the owner asked for changes'); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
         const files = [...new Set(job.steps.flatMap((s) => s.files))], commands = [...new Set([...job.steps.flatMap((s) => s.checks.filter((c) => c.type === 'command').map((c) => c.run)), ...job.plan.final_checks.map((c) => c.run)])];
-        job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask', at: iso() };
+        // A production repo (Methods Market, Horde store) always gets its own ship card (the owner, 2026-11-29).
+        job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask' || !!ports.shipProfile?.(job)?.production, at: iso() };
         to(job, 'executing', 'plan approved'); return next(job);
       }
       if (kind === 'delta') {
@@ -425,6 +431,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         job.grant.files.push(...job.pendingDelta.files); job.grant.commands.push(...job.pendingDelta.commands); job.pendingDelta = null;
         to(job, 'executing', 'change approved'); return next(job);
       }
+      if (kind === 'ship' && choice === 'skip_ship') { job.landOnly = true; return ship(job); }
       if (kind === 'ship') return choice === 'ship' ? ship(job) : finish(job, choice === 'cancel' ? 'cancelled' : 'done', choice === 'cancel' ? 'Cancelled before shipping; the work is on the job branch.' : 'Done; the work is committed on the job branch and was not shipped.');
       if (kind === 'blocked') {
         if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', `Cancelled while blocked: ${job.blocked.reason}`); }
@@ -438,8 +445,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       if (kind === 'diff') {
         if (choice === 'make_job') return promote(job, 'the owner asked for a job');
         if (choice === 'discard') { await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Discarded; nothing changed in the repo.'); }
+        job.landOnly = choice !== 'apply_ship';
         job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job);
-        return choice === 'apply_ship' ? ship(job) : finish(job, 'done', 'Applied on the fix branch; not shipped.');
+        return ship(job);
       }
       if (kind === 'build') {
         const request = { text: job.brief.goal, brief: job.brief, from: job.request.from };
@@ -454,6 +462,10 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // never repeated blindly: the owner is asked first.
   async function resume(job) {
     if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, c.data ?? {}); }
+    if (job.op?.name === 'neon-swap') { // Neon restarted onto the job's image: is it the one running?
+      const { swap, text } = job.op, v = await ports.verifyNeon(swap); job.op = null;
+      return v.ok ? finish(job, 'done', `Shipped: ${text}; Neon restarted on the new image and is running.`) : finish(job, 'failed', `Shipping failed: ${text}; ${v.text}.`);
+    }
     if (job.op?.name === 'ship' || job.state === 'shipping') return block(job, 'Neon restarted while shipping. Check the target, then retry to ship again.', { resume: 'ship' });
     if (job.run) {
       const r = job.run; job.run = null; event(job, 'redispatch', { purpose: r.purpose, role: r.role, step: r.step });
@@ -461,7 +473,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       return dispatch(job, r.purpose, { role: r.role, step: r.step ? stepOf(job, r.step) : null, task: r.task });
     }
     const op = job.op; job.op = null;
-    if (op?.name === 'commit') { await ports.worktree.commit(snapshot(job)); save(job); return job.lane === 'fix' || !job.grant?.askBeforeShip ? ship(job) : (to(job, 'awaiting_ship_card', 'resumed'), raise(job, 'ship', { ship: job.plan.ship })); }
+    if (op?.name === 'commit') { await ports.worktree.commit(snapshot(job)); save(job); return job.lane === 'fix' || !job.grant?.askBeforeShip ? ship(job) : (to(job, 'awaiting_ship_card', 'resumed'), raise(job, 'ship', { ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null })); }
     switch (job.state) { // nothing was going: start again from the state the job is in
       case 'planning': return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, promotedFrom: job.promotedFrom } });
       case 'replanning': { const s = stepOf(job, job.replanOf); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, repo: job.repo, replan: { step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files }, defects: s.defects } } }); }

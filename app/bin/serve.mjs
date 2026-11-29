@@ -22,6 +22,7 @@ import { createPorts } from '../core/pipeline/ports.mjs';
 import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mjs';
 import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
+import { createShipper } from '../core/pipeline/ship.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
@@ -517,7 +518,12 @@ const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`
 // Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (mainhost, the host).
 let pipelineRunner = null;
 const pipelineRecords = createRecords({ goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 30000) : null, file: `${DATA}/pipeline/records.json`, log: (m) => console.log(m) });
-const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m),
+// Shipping (core/pipeline/ship.mjs): land when safe, push, deploy by the repo's profile. Deploying Neon itself waits until the chat
+// has been idle for 5 minutes (checked every 30 s, for up to 3 hours).
+// Quiet = the chat isn't answering and no other pipeline job has a model run going (a restart would cut both off).
+const pipelineShipper = createShipper({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
+  waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
+const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, log: (m) => console.log(m),
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),

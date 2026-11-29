@@ -19,7 +19,7 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 // A job's commits use the repo's own git identity; a repo (or machine) with none gets this one, for that command only.
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   const sh = (cmd, timeout = 120000) => devices.runCommand(device, cmd, { approved: true, timeout });
@@ -57,9 +57,10 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
         await must(`mkdir -p ${q(jobsRoot())} && git -C ${q(repo)} worktree add -q -b ${q(branch)} ${q(root)} HEAD`, 'creating the job\'s worktree');
         await must(`if [ -d ${q(`${repo}/node_modules`)} ] && [ ! -e ${q(`${root}/node_modules`)} ]; then ln -s ${q(`${repo}/node_modules`)} ${q(`${root}/node_modules`)}; fi; true`, 'linking node_modules');
         const base = (await must(`git -C ${q(root)} rev-parse HEAD`, 'reading the base commit')).trim();
+        const baseBranch = (await must(`git -C ${q(repo)} branch --show-current`, 'reading the checkout\'s branch')).trim(); // where the work lands when it ships
         const symlinks = (await must(`cd ${q(root)} && find . -path ./.git -prune -o -type l -print`, 'listing symlinks')).split('\n').map((l) => l.trim().replace(/^\.\//, '')).filter(Boolean);
         log(`pipeline ${job.id}: worktree ${root} on ${device} (branch ${branch}, base ${base.slice(0, 7)})`);
-        return { device, repo, root, branch, base, symlinks };
+        return { device, repo, root, branch, base, baseBranch, symlinks };
       },
       async commit(job) {
         if (job.lane === 'fix') await commitFiles(job, job.scope.files, `Neon quick fix ${job.id}: ${job.scope.change}`);
@@ -115,8 +116,12 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
       } catch { return []; }
     },
 
-    // Shipping (backup, push, deploy, verify, roll back) is phase 3b. Until then a job ends committed on its own branch.
-    async ship({ job }) { return { ok: true, text: `Committed on branch ${job.worktree?.branch ?? `job/${job.id}`} in ${job.repo}. Push and deploy come with the ship stage (phase 3b).` }; },
+    // The ship stage (ship.mjs): land when safe, push, deploy by the repo's profile. Without a shipper a job ends committed on its own branch.
+    async ship({ job }) { return shipper ? shipper.ship(job) : { ok: true, text: `Committed on branch ${job.worktree?.branch ?? `job/${job.id}`} in ${job.repo}.` }; },
+    restartNeon: (swap) => shipper.restartNeon(swap),
+    verifyNeon: (swap) => shipper.verifyNeon(swap),
+    shipProfile: (job) => shipper?.profileFor(job.repo) ?? null,
+    shipDescribe: (job) => shipper?.describe(job) ?? null,
 
     async card({ job, kind, data, choices }) { const id = newCardId(); await cards({ id, job, kind, data, choices }); return id; },
     async report(job) { await report(job); },
