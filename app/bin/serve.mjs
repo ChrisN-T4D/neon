@@ -505,7 +505,8 @@ let engines = null;
 if (DOCKER && readSecret('/run/secrets/engines/token')) {
   const ec = { url: process.env.NEON_ENGINES_URL || 'http://engines:8792', token: readSecret('/run/secrets/engines/token') };
   let st = null; for (let i = 0; i < 10 && !st; i++) { st = await engineStatus(ec); if (!st) await new Promise((r) => setTimeout(r, 1500)); }
-  console.log(`engines: ${st ? JSON.stringify(st) : 'not answering yet (checked again every 30 s)'}`);
+  // Claude Code runs here in the neon container with its own sign-in, never in the engines container, so that container's claude entry is left out (it always read "loggedIn: false").
+  console.log(`engines: ${st ? JSON.stringify(Object.fromEntries(Object.entries(st).filter(([k]) => k !== 'claude'))) : 'not answering yet (checked again every 30 s)'} (Claude Code runs in this container)`);
   engines = { ...ec, spawn: makeRemoteSpawn(ec), status: st, poll: () => engineStatus(ec) };
 }
 const gatewayUrl = process.env.NEON_GATEWAY_URL || `http://127.0.0.1:${PORT}/mcp/shell`;
