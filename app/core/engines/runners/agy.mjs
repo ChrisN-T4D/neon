@@ -24,6 +24,18 @@ export function toolName(raw) {
 //   {event:'result',result:{conversation_id,status,response,error,usage}}         -> run.finished | run.error
 // Unlike Codex/OpenCode, agy reports a tool step once, when it is DONE, with its output and any error attached: the call and the
 // result are emitted together, in that order, so the chat still shows a chip that closes.
+// An answer arrives as many text_delta fragments inside one step: they are buffered per step and emitted as one message
+// when the step is DONE (or the run ends), so the chat shows a reply instead of thousands of fragments.
+// Buffer streamed answer fragments per step so one reply reaches the chat as one message, not one event per fragment.
+function flushAnswers(state, emit) {
+  const out = [];
+  for (const [key, text] of Object.entries(state.answers ?? {})) {
+    if (text.trim()) out.push(emit('message', { role: 'assistant', text }));
+    delete state.answers[key];
+  }
+  return out;
+}
+
 export function translate(msg, emit, state = { started: false }) {
   const out = [];
   switch (msg?.event) {
@@ -38,7 +50,12 @@ export function translate(msg, emit, state = { started: false }) {
     case 'step_update': {
       const s = msg.step_update ?? {};
       // user_input steps carry the prompt itself, tool steps their output, thinking steps the thought: only the rest is the answer
-      if (s.text_delta && String(s.text_delta).trim() && !['user_input', 'tool', 'thinking', 'checkpoint'].includes(s.step_type)) out.push(emit('message', { role: 'assistant', text: s.text_delta }));
+      if (s.text_delta && String(s.text_delta).trim() && !['user_input', 'tool', 'thinking', 'checkpoint'].includes(s.step_type)) {
+        state.answers = state.answers ?? {};
+        const key = String(s.step_index ?? 'answer');
+        state.answers[key] = (state.answers[key] ?? '') + s.text_delta;
+        if (s.state === 'DONE') out.push(...flushAnswers(state, emit));
+      }
       if (s.step_type === 'tool' && s.state === 'DONE') {
         const info = s.tool_info ?? {};
         const tool = toolName(s.tool_name ?? info.name);
@@ -51,6 +68,7 @@ export function translate(msg, emit, state = { started: false }) {
     }
     case 'result': {
       const r = msg.result ?? {};
+      out.push(...flushAnswers(state, emit));
       if (r.status != null && r.status !== 'SUCCESS') out.push(emit('run.error', errorData(String(r.error ?? 'agy run failed'), { source: 'provider', error: r })));
       else {
         const tokens = r.usage?.total_tokens ?? state.tokens;
@@ -85,7 +103,7 @@ export class AgyRunner {
       ...(resume ? ['--conversation', resume] : []), ...this.extraArgs];
     const L = this.launch ? this.launch(this.bin, args) : { bin: this.bin, args };
     const child = spawnImpl(L.bin, L.args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...((L.env ?? this.env) ? { env: L.env ?? this.env } : {}) });
-    const q = new EventQueue(); const state = { started: false, model: chosen, tokens: null };
+    const q = new EventQueue(); const state = { started: false, model: chosen, tokens: null, answers: {} };
     let buf = '', finished = false, cancelled = false, stderr = '', sawTerminal = false; const plain = [];
     const finish = (ev) => { if (!finished) { finished = true; if (ev) q.push(ev); q.end(); } };
     child.stdout.on('data', (d) => {
@@ -101,7 +119,7 @@ export class AgyRunner {
     child.on('error', (e) => finish(emit('run.error', { message: `cannot start ${this.bin}: ${e.message}` })));
     child.on('close', (code, signal) => {
       if (buf.trim()) keepPlain(plain, buf);
-      if (cancelled) finish(emit('run.finished', { reason: 'cancelled' }));
+      if (cancelled) { q.push(...flushAnswers(state, emit)); finish(emit('run.finished', { reason: 'cancelled' })); }
       else if (sawTerminal) finish();
       else if (code) finish(emit('run.error', errorData(exitMessage(code, stderr, plain), { source: 'runner', exitCode: code })));
       else finish(emit('run.error', errorData(code == null ? exitMessage(null, stderr, plain, { signal }) : 'agy exited without finishing its answer (exit 0)', { source: 'runner' })));
@@ -109,7 +127,7 @@ export class AgyRunner {
     return {
       id: `${this.id}-${Date.now().toString(36)}`, events: q,
       steer: () => { throw new Error('agy runner cannot be steered mid-run; cancel and restart with --conversation'); },
-      cancel: () => { cancelled = true; stopChild(child, { onForced: () => finish(emit('run.finished', { reason: 'cancelled' })) }); },
+      cancel: () => { cancelled = true; stopChild(child, { onForced: () => { q.push(...flushAnswers(state, emit)); finish(emit('run.finished', { reason: 'cancelled' })) } }); },
     };
   }
 }

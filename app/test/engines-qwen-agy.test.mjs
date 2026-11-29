@@ -99,8 +99,20 @@ test('agy: a failed status is a run.error', () => {
 test('agy: the user_input step (the prompt itself) is never shown as the answer', () => {
   const { seen, emit } = record();
   agy({ event: 'step_update', step_update: { step_index: 0, state: 'DONE', step_type: 'user_input', text_delta: 'what is a rebase?' } }, emit, { started: true });
-  agy({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'It rewrites history.' } }, emit, { started: true });
-  assert.deepEqual(seen.map((e) => [e.type, e.data.text]), [['message', 'It rewrites history.']]);
+  const state = { started: true, answers: {} };
+  agy({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'It rewrites history.' } }, emit, state);
+  agy({ event: 'result', result: { status: 'SUCCESS' } }, emit, state);
+  assert.deepEqual(seen.filter((e) => e.type === 'message').map((e) => e.data.text), ['It rewrites history.']);
+});
+
+test('agy: many text_delta fragments of one answer arrive as one message', () => {
+  const { seen, emit } = record();
+  const state = { started: true, answers: {} };
+  agy({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'A git ' } }, emit, state);
+  agy({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'rebase rewrites ' } }, emit, state);
+  agy({ event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'agent_response', text_delta: 'the history.' } }, emit, state);
+  assert.deepEqual(seen.map((e) => e.type), ['message']);
+  assert.equal(seen[0].data.text, 'A git rebase rewrites the history.');
 });
 
 test('qwen and agy sign-in checks: a subscription, an OAuth file or a chosen provider for qwen; agy\'s own "Please sign in" for agy', async () => {
