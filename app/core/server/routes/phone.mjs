@@ -1,8 +1,9 @@
 // Routes: the phone assistant (modules/phone). The phone gateway asks Neon questions (/phone/ask, the reply streams back as lines of JSON)
 // and forwards the owner's taps on approval cards (/phone/answer). Only the phone gateway's own token (kind 'phone') reaches these.
 import { NEXT } from './next.mjs';
+import { savedRunner } from '../../chat/chat-pick.mjs';
 
-export async function phoneRoutes({ asks, json, body, chatMgr, taps, settleAnswer, registerDecision }, { req, res, parts, who }) {
+export async function phoneRoutes({ asks, json, body, chatMgr, chatPick, taps, settleAnswer, registerDecision }, { req, res, parts, who }) {
       if (parts[0] === 'phone') { // the phone assistant's questions: same Neon, same conversation; the reply streams back as lines of JSON
         if (who.kind !== 'phone') return json(res, 403, { error: 'for the phone assistant only' });
         // The owner's decision on an approval card, from a phone notification (`notification`) or the card the notification opens (`overlay`).
@@ -37,7 +38,8 @@ export async function phoneRoutes({ asks, json, body, chatMgr, taps, settleAnswe
             else if (ev.type === 'run.finished') { out.push({ type: 'done' }); finish(); } else if (ev.type === 'run.error') { out.push({ type: 'error', message: String(ev.data?.message ?? 'failed').slice(0, 200) }); finish(); }
           };
           taps.add(tap);
-          let sent; try { sent = await chatMgr.send(text, { user: who.user, runner, voice: true, clientContext: { surface: 'phone-app', os: 'android' } }); } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: e.message }); }
+          // No runner from the gateway: the talk sheet answers with the same assistant the chat picker shows on every device (chat/chat-pick.mjs).
+          let sent; try { sent = await chatMgr.send(text, { user: who.user, runner: runner ?? savedRunner(chatPick, who.user, chatMgr.runnerInfo), voice: true, clientContext: { surface: 'phone-app', os: 'android' } }); } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: e.message }); }
           res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
           if (sent.steered) { taps.delete(tap); res.write(JSON.stringify({ type: 'text', text: 'Neon is already working on something, so I passed that on to it.' }) + '\n' + JSON.stringify({ type: 'done', steered: true }) + '\n'); return res.end(); }
           const timer = setTimeout(() => { out.push({ type: 'error', message: 'Neon took too long' }); finish(); }, 180000);

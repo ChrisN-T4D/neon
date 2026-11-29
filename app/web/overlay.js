@@ -13,7 +13,7 @@
     return n;
   };
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })();
-  const st = { runners: [], runner: saved.runner, explicit: !!saved.explicit, open: !!saved.open, bx: saved.bx, by: saved.by, x: saved.x, y: saved.y, w: saved.w ?? 400, h: saved.h ?? 500 };
+  const st = { runners: [], runner: saved.runner, explicit: !!saved.explicit, serverPick: null, pickDirty: false, open: !!saved.open, bx: saved.bx, by: saved.by, x: saved.x, y: saved.y, w: saved.w ?? 400, h: saved.h ?? 500 };
   const route = window.neonChatRoute ?? { select: () => ({ key: 'main', path: null }), query: () => '' };
   // One view per conversation: its own log, event state, stream, composer draft and attached files. `V` is the view an event is being drawn into, `cur` the one on screen.
   const ENDS_THINKING = new Set(['message', 'message.delta', 'tool.call', 'run.started', 'run.finished', 'run.error']);
@@ -221,7 +221,37 @@
     pick.value = st.explicit ? `engine:${st.runner}` : st.runner;
     if (pick.selectedIndex < 0 || pick.value === '') { st.explicit = false; pick.value = st.runner; }
   }
-  pick.addEventListener('change', () => { st.explicit = pick.value.startsWith('engine:'); st.runner = pick.value.replace(/^engine:/, ''); persist(); hint(); });
+  pick.addEventListener('change', () => { st.explicit = pick.value.startsWith('engine:'); st.runner = pick.value.replace(/^engine:/, ''); persist(); hint(); pushPick(); });
+  // The pick follows the user across devices: it is saved on the server (PUT /chat/pick, chat/chat-pick.mjs) and read back when a chat loads, when Neon
+  // comes back into view, when the message box gets focus, every 30 s while the chat is open, and just before a send. So Claude, OpenCode, Private or plain
+  // Neon picked on the desktop is what the phone shows and sends, and the other way round. localStorage only paints the first frame. A change made here that
+  // has not reached the server yet (offline) is pushed on the next sync instead of being overwritten by the older shared one.
+  const samePick = (a, b) => !!a && !!b && a.runner === b.runner && !!a.explicit === !!b.explicit;
+  const takePick = (p) => { st.serverPick = p; st.runner = p.runner; st.explicit = p.explicit; persist(); };
+  const applyPick = (p) => { // true when the shared pick changed since this device last saw it
+    if (!p || st.pickDirty || samePick(p, st.serverPick)) return false;
+    takePick(p); if (st.runners.length) fillPicker({ runners: st.runners }); hint();
+    return true;
+  };
+  async function pushPick() {
+    st.pickDirty = true; const want = { runner: st.runner, explicit: st.explicit };
+    try {
+      const r = await api('/chat/pick', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(want) });
+      if (r.ok) { st.serverPick = (await r.json()).pick; if (samePick(want, st)) st.pickDirty = false; }
+      else if (r.status === 400 || r.status === 404) st.pickDirty = false; // refused (an engine this Neon lacks) or an older server: nothing to retry
+    } catch {} // offline: stays dirty and goes up on the next sync
+  }
+  let pickSync = null;
+  const syncPick = () => pickSync ??= (async () => {
+    if (st.pickDirty) return pushPick();
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 2500); // a slow server never holds up a send for long
+    try {
+      const r = await api('/chat/pick', { signal: ctl.signal }); if (!r.ok) return;
+      const { pick: p } = await r.json();
+      if (!p) return pushPick(); // nothing shared yet: this device's pick becomes the shared one
+      if (applyPick(p)) note(`Now answering: ${pick.selectedOptions[0]?.text ?? 'Neon'} (picked on another device).`);
+    } catch {} finally { clearTimeout(t); }
+  })().finally(() => { pickSync = null; });
   // Running state belongs to the conversation: Stop, the working note and Neon's face follow the one on screen only.
   const paintRunning = () => { const v = cur.s.running; stop.hidden = !v; runner.hidden = !v && !cur.answered; note(v ? 'Neon is working…' : ''); if (v) setNeonState('thinking'); else if (neonNow === 'thinking' || neonNow === 'working' || neonNow === 'speaking') setNeonState('idle'); };
   const setRunning = (v) => { V.s.running = v; if (V === cur) paintRunning(); };
@@ -362,7 +392,9 @@
       const cs = await sr.json(); v.session = cs.session ?? 'main';
       const r = await api(`/sessions/${encodeURIComponent(v.session)}/tail?n=500`); if (!r.ok) throw new Error(`failed (${r.status})`);
       const { events } = await r.json(); for (const e of events) renderTo(v, e);
+      if (cs.pick && !st.pickDirty) takePick(cs.pick); // the pick shared by all devices wins over this browser's saved one
       fillPicker(cs);
+      if ('pick' in cs && !cs.pick && !v.path) pushPick(); // nothing shared yet: this device's pick becomes the shared one
       withView(v, () => { setRunning(!!cs.running); if (cs.running && cs.runner) showEngine(cs.runner, cs.current ?? {}); else if (cs.lastRun?.runner) showEngine(cs.lastRun.runner, cs.lastRun); });
       scrollEnd(v);
     } catch (e) { v.booted = false; v.retryAt = Date.now() + 5000; if (v === cur) note(`Could not open this chat: ${e.message}`, true); return; } // tried again shortly
@@ -448,6 +480,7 @@
     const failed = pending.find((p) => p.state === 'failed'); if (failed) return note(`"${failed.name}" did not upload. Remove it (×) to send the rest.`, true);
     if (!text && !pending.length) return;
     send.disabled = true;
+    await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
     const isAuth = /^\/authorize(\s|$)/i.test(text); // the admin code line: the shell handles it and never forwards it; it is cleared from the box whatever the answer
     try {
       const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}) }) });
@@ -483,7 +516,9 @@
   }
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
   stop.addEventListener('click', () => api(`/chat/cancel${query()}`, { method: 'POST' })); // stops the conversation on screen, not the other one
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) markRead(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { markRead(); syncPick(); } });
+  window.addEventListener('focus', () => syncPick()); ta.addEventListener('focus', () => syncPick());
+  setInterval(() => { if (!document.hidden && !panel.hidden) syncPick(); }, 30000);
 
   // The Chatting tab docks this same conversation into the page (one stream, one state) and gives it back when you leave.
   window.neon = {

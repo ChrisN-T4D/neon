@@ -4,7 +4,7 @@ import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
 
-export async function chatRoutes({ chat, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor }, { req, res, url, parts, who }) {
+export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor }, { req, res, url, parts, who }) {
       if (parts[0] === 'chat') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'chat is for the signed-in user only' });
         if (parts[1] === 'answer' && req.method === 'POST') {
@@ -20,7 +20,13 @@ export async function chatRoutes({ chat, asks, attachments, elevation, adminCode
         if (!chatMgr) return json(res, 404, { error: 'chat not configured' });
         // ?document=<path> on state, upload, recover and cancel (and `document` in the send body) selects that document's own session; without it they are the main chat's.
         const docPath = url.searchParams.get('document');
-        if (parts[1] === 'state' && req.method === 'GET') { try { return json(res, 200, managerFor(who, docPath).status); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        if (parts[1] === 'state' && req.method === 'GET') { try { return json(res, 200, { ...managerFor(who, docPath).status, pick: chatPick?.get(who.user) ?? null }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        // The picker's value ("Neon", "Neon · Private" or an engine by name), saved per user so every device shows and sends the same one (chat/chat-pick.mjs).
+        if (parts[1] === 'pick') {
+          if (!chatPick) return json(res, 404, { error: 'chat pick not configured' });
+          if (req.method === 'GET') return json(res, 200, { pick: chatPick.get(who.user) });
+          if (req.method === 'PUT') { try { const b = await body(req); return json(res, 200, { pick: chatPick.set(who.user, { runner: b?.runner, explicit: b?.explicit }, (chatMgr.runnerInfo ?? []).map((r) => r.id)) }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        }
         // The composer's / list: Neon's own commands, and the ones each engine CLI reported it accepts headless (names only; chat/commands.mjs).
         if (parts[1] === 'commands' && req.method === 'GET') return json(res, 200, chatMgr.listCommands?.() ?? { neon: [], engines: {} });
         if (parts[1] === 'send' && req.method === 'POST') {

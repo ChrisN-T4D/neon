@@ -15,6 +15,7 @@ import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineSta
 import { createDocumentSessions, isDocumentSession } from '../chat/document-sessions.mjs';
 import { documentPath } from '../chat/document-bridge.mjs';
 import { createLayoutStore } from '../home/layout-store.mjs';
+import { createChatPickStore } from '../chat/chat-pick.mjs';
 import { validateGrant } from '../policy/elevation.mjs';
 import { parseAuthorize } from '../policy/admin-code.mjs';
 import { BoardNotices } from '../chat/board-notices.mjs';
@@ -57,6 +58,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const cache = { home: null }; // Home's last answer: { at, value }
   const store = new SessionStore(dir);
   const layoutStore = createLayoutStore({ dir });
+  const chatPick = createChatPickStore({ file: `${dir}/chat-pick.json` }); // the chat picker's value, shared by all of a user's devices (chat/chat-pick.mjs)
   const subs = new Map(); // session -> Set<{res, who}>
   const canSee = (who) => (e) => !((e.dataClass === 'student' || e.dataClass === 'private') && who.kind === 'agent' && who.class !== 'local');
   const send = (res, ev) => res.write(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
@@ -137,7 +139,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const tokenFor = (bearer) => (typeof bearer === 'string' ? (Object.hasOwn(tokens, bearer) ? tokens[bearer] : scoped.get(bearer)) : undefined);
   // Everything the route groups (routes/*.mjs) share.
   if (home && homeWarmMs > 0) { const kick = () => refreshHome({ cache, home }).catch(() => {}); setTimeout(kick, 4000).unref?.(); setInterval(kick, homeWarmMs).unref?.(); } // keep Home warm (routes/home.mjs)
-  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor };
+  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
     if (oidc && (await oidc.handle(req, res, url))) return;
