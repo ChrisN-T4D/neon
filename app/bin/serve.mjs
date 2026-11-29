@@ -23,6 +23,7 @@ import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mj
 import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
 import { createShipper } from '../core/pipeline/ship.mjs';
+import { createIntakeLabels } from '../core/pipeline/intake-labels.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
@@ -653,6 +654,8 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
     cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake,
+    // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
+    intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineIntake ? (text) => pipelineIntake.decide(text) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and
     // named models, and memq for /save.
     brainstorm: { forRun: rr.forRun, allowedTools: rr.claudeTools, llm: () => lm, decide: pipelineIntake ? (text) => pipelineIntake.decide(text) : null, propose: taskCtx.propose, dir: `${DATA}/pipeline` } } });

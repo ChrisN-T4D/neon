@@ -34,6 +34,17 @@ export async function pipelineRoutes({ pipeline, pipelineChat, json, body }, { r
       return json(res, 405, { error: 'method not allowed' });
     } catch (e) { return json(res, e.issues ? 400 : 500, { error: String(e.message).slice(0, 2000), ...(e.issues ? { issues: e.issues } : {}) }); }
   }
+  if (parts[1] === 'intake' && parts[2] === 'labels') { // Settings > Intake: label real messages, then check the decider against them. The signed-in owner only.
+    if (who.kind !== 'ui') return json(res, 403, { error: 'labelling is for the signed-in user only' });
+    const L = pipeline?.intakeLabels; if (!L) return json(res, 404, { error: 'the intake set is not set up' });
+    try {
+      if (!parts[3] && req.method === 'GET') return json(res, 200, L.get());
+      if (parts[3] === 'sample' && req.method === 'POST') { const b = (await body(req, 1000)) ?? {}; return json(res, 200, await L.sample({ size: Number(b.size) || 60 })); }
+      if (parts[3] === 'check' && req.method === 'POST') return json(res, 202, L.check());
+      if (parts[3] && req.method === 'PUT') { const b = (await body(req, 1000)) ?? {}; return json(res, 200, L.label(decodeURIComponent(parts[3]), b.label ?? null)); }
+      return json(res, 405, { error: 'method not allowed' });
+    } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
+  }
   if (parts[1] === 'intake') { // the intake decider's shadow log: what it would have done with each message (no message text is kept)
     if (!(who.kind === 'ui' || who.scope === 'pipeline')) return json(res, 403, { error: 'the pipeline is for the signed-in user only' });
     if (!pipeline?.intake) return json(res, 404, { error: 'the intake decider is not running' });

@@ -1,0 +1,104 @@
+// The intake set (docs/NEON-PIPELINE-PLAN.md, "Intake set"): about 50 of the owner's real chat messages, each labelled chat,
+// brainstorm, fix or job by the owner, so the decider can be checked before it routes anything. Neon picks the messages from
+// the main chat log, spread over its whole span; only messages the owner typed, marked normal, without files, and not a
+// command or a scheduled reminder are picked (never student or private ones, never the Board's notices). They are kept in
+// DATA on this machine. Only the local decider reads them: never a cloud engine, memory or the vault.
+import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { createHash } from 'node:crypto';
+import { dirname } from 'node:path';
+
+export const LANES = Object.freeze(['chat', 'brainstorm', 'fix', 'job']);
+const LABELS = new Set([...LANES, 'skip']);
+// The same fingerprint as the shadow log (intake.mjs), so the two can be matched up.
+export const fingerprint = (text) => createHash('sha256').update(String(text)).digest('hex').slice(0, 12);
+
+// A chat-log event that may go in the set: { at, text } or null.
+export function eligible(e, { users = ['owner', 'owner'] } = {}) {
+  if (e?.type !== 'message' || e.data?.role !== 'user' || e.dataClass !== 'normal' || e.actor?.kind !== 'user' || !users.includes(e.actor?.id)) return null;
+  if (e.data.attachments?.length) return null;
+  const text = String(e.data.text ?? '').trim();
+  if (text.length < 3 || text.length > 2000 || text.startsWith('/') || /^\[(Scheduled|Board|Neon)\b/i.test(text)) return null;
+  return { at: e.at, text };
+}
+
+export function createIntakeLabels({ chatLog, file, decide = null, users, now = () => Date.now(), log = () => {} }) {
+  let state = existsSync(file) ? (() => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } })() : null;
+  state ??= { v: 1, sampledAt: null, items: [], check: null };
+  const save = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, `${JSON.stringify(state)}\n`, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
+  const iso = () => new Date(now()).toISOString();
+
+  // Every eligible message in the log, oldest first, each text once (its latest time). The log is large: read line by line.
+  async function candidates() {
+    if (!existsSync(chatLog)) return [];
+    const seen = new Map();
+    const rl = createInterface({ input: createReadStream(chatLog, { encoding: 'utf8' }), crlfDelay: Infinity });
+    for await (const line of rl) {
+      if (!line.includes('"role":"user"')) continue;
+      let e; try { e = JSON.parse(line); } catch { continue; }
+      const m = eligible(e, { users }); if (!m) continue;
+      const id = fingerprint(m.text); seen.delete(id); seen.set(id, { id, ...m });
+    }
+    return [...seen.values()];
+  }
+  // The results of the last check: how often the decider agrees with the labels, and where it doesn't.
+  function results() {
+    const rows = state.items.filter((i) => LANES.includes(i.label) && i.decision);
+    if (!rows.length) return null;
+    const ok = rows.filter((i) => i.decision.lane), per = {};
+    for (const l of LANES) { const r = ok.filter((i) => i.label === l); per[l] = { n: r.length, right: r.filter((i) => i.decision.lane === l).length }; }
+    const right = ok.filter((i) => i.decision.lane === i.label).length;
+    const misses = ok.filter((i) => i.decision.lane !== i.label).map((i) => ({ id: i.id, label: i.label, lane: i.decision.lane, why: i.decision.why ?? '' }));
+    const ms = ok.map((i) => i.decision.ms).filter(Number.isFinite).sort((a, b) => a - b);
+    return {
+      checked: rows.length, right, valid: ok.length, invalid: rows.length - ok.length, per, misses,
+      unsure: ok.filter((i) => i.decision.lane === 'ask').length,
+      // The costly mistake: a plain chat message turned into work (a card for something that only needed an answer).
+      chatToWork: ok.filter((i) => i.label === 'chat' && ['fix', 'job'].includes(i.decision.lane)).length,
+      workToChat: ok.filter((i) => ['fix', 'job'].includes(i.label) && i.decision.lane === 'chat').length,
+      medianMs: ms.length ? ms[Math.floor(ms.length / 2)] : null,
+    };
+  }
+  const view = () => {
+    const counts = Object.fromEntries([...LABELS].map((l) => [l, state.items.filter((i) => i.label === l).length]));
+    return { items: state.items.map(({ id, at, text, label, decision }) => ({ id, at, text, label: label ?? null, decision: decision ?? null })), counts, unlabelled: state.items.filter((i) => !i.label).length,
+      sampledAt: state.sampledAt, check: state.check, results: results(), decider: !!decide };
+  };
+
+  return {
+    get: view,
+    // Pick messages: keep every labelled one, and fill up to `size` with fresh ones spread over the log's whole span.
+    async sample({ size = 60 } = {}) {
+      const all = await candidates(), keep = state.items.filter((i) => i.label), have = new Set(keep.map((i) => i.id));
+      const pool = all.filter((m) => !have.has(m.id)), want = Math.max(0, Math.min(200, size) - keep.length), picked = [];
+      for (let k = 0; k < want && k < pool.length; k += 1) picked.push(pool[Math.floor((k * pool.length) / want)]);
+      const fresh = [...new Map(picked.map((m) => [m.id, m])).values()].map(({ id, at, text }) => ({ id, at, text, label: null }));
+      state.items = [...keep, ...fresh].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+      state.sampledAt = iso(); save();
+      log(`intake labels: ${keep.length} kept, ${fresh.length} picked from ${all.length} eligible messages`);
+      return view();
+    },
+    label(id, label) {
+      const item = state.items.find((i) => i.id === id); if (!item) throw Object.assign(new Error('That message is no longer in the set.'), { status: 404 });
+      if (label !== null && !LABELS.has(label)) throw Object.assign(new Error(`A label is one of ${[...LABELS].join(', ')}.`), { status: 400 });
+      item.label = label; save();
+      return view();
+    },
+    // Run the decider over every labelled message, one at a time, in the background. GET shows how far it got.
+    check() {
+      if (!decide) throw Object.assign(new Error('The decider needs the local model (Settings > Engines).'), { status: 409 });
+      if (state.check?.running) return view();
+      const todo = state.items.filter((i) => LANES.includes(i.label));
+      if (!todo.length) throw Object.assign(new Error('Label some messages first.'), { status: 400 });
+      state.check = { running: true, startedAt: iso(), done: 0, total: todo.length }; save();
+      (async () => {
+        for (const item of todo) {
+          const d = await Promise.resolve(decide(item.text)).catch((e) => ({ ok: false, error: e.message, ms: 0 }));
+          item.decision = d.ok ? { lane: d.decision.lane, consult: d.decision.consult ?? null, build: !!d.decision.build, confidence: d.decision.confidence, why: d.decision.why, ms: d.ms, at: iso() } : { lane: null, error: String(d.error ?? 'no answer').slice(0, 200), ms: d.ms, at: iso() };
+          state.check.done += 1; save();
+        }
+      })().catch((e) => log(`intake labels: check failed: ${e.message}`)).finally(() => { state.check = { ...state.check, running: false, finishedAt: iso() }; save(); });
+      return view();
+    },
+  };
+}
