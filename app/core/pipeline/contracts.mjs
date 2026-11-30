@@ -100,6 +100,32 @@ export function parse(name, value) {
 // A repo-relative path that stays inside the repo: no absolute paths, no "..", no backslashes, no empty segments.
 export const cleanPath = (p) => typeof p === 'string' && p.length > 0 && !p.startsWith('/') && !p.includes('\\') && !p.split('/').some((s) => s === '..' || s === '' || s === '.');
 
+// A check command runs in a shell (and a script given to `sh -c '…'` runs in another one), so "$NAME" or "${NAME:-x}" inside
+// double quotes is replaced before the program sees it. In a check that is almost always a mistake: grep "KEY: ${KEY:-flash}"
+// looks for "KEY: flash", never the literal text, so the step fails however right the work is (job 5e88d8ad00, 2026-11-30).
+// Returns the expansions found. $(…) is left alone: running a command for its output is usually meant.
+const NESTED_SHELL = /\b(?:sh|bash|dash|zsh)(?:\s+-[a-zA-Z]+)*\s+-[a-zA-Z]*c[a-zA-Z]*\s*$/;
+export function shellExpansions(cmd, depth = 0) {
+  const s = String(cmd ?? ''), found = [];
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === "'") {
+      const j = s.indexOf("'", i + 1); if (j < 0) break;
+      if (depth < 2 && NESTED_SHELL.test(s.slice(0, i))) found.push(...shellExpansions(s.slice(i + 1, j), depth + 1)); // parsed again by that shell
+      i = j; continue;
+    }
+    if (ch === '"') {
+      let j = i + 1, seg = '';
+      while (j < s.length && s[j] !== '"') { if (s[j] === '\\') { j += 2; continue; } seg += s[j]; j += 1; }
+      for (const m of seg.matchAll(/\$(\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)/g)) found.push(m[0]);
+      i = j;
+    }
+  }
+  return found;
+}
+const expansionError = (where, run, ex) => `${where}: in \`${run}\` the shell replaces ${[...new Set(ex)].join(', ')} inside double quotes before the command runs, so the check looks for something else and can never pass. To match text literally, put it in single quotes (and use grep -F), without an sh -c wrapper: the check already runs in a shell. For example: grep -nF 'KEY: \${KEY:-default}' file`;
+
 // The pipeline's rules for a plan, beyond its schema. `isWalled(path)` returns a reason when a file is behind a wall
 // (secrets; student data unless the job is local-only). `replan` is { stepId, existingIds } when re-planning one step.
 // Returns { errors, steps } where each step has the role Neon assigned and the checks Neon adds.
@@ -129,6 +155,7 @@ export function checkPlan(plan, { pipeline, local = false, isWalled = () => null
     if (CODE_KINDS.includes(s.kind) && !files.length) err(`${where}: a ${s.kind} step must list the files it changes.`);
     if (s.kind === 'code1' && files.length > 1) err(`${where}: a one-file code step lists exactly one file (use codeN for several).`);
     for (const c of s.checks) if (c.type === 'command' && !c.run) err(`${where}: a command check needs "run".`);
+    for (const c of s.checks) if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) err(expansionError(where, c.run, ex)); }
     if (!s.checks.some((c) => c.type !== 'diff_scope')) err(`${where}: add a check that proves the step worked (a command, or nonempty).`);
     if (CODE_KINDS.includes(s.kind) && !s.checks.some((c) => c.type === 'command')) err(`${where}: a code step needs at least one command check (a test or build).`);
     const checks = s.checks.filter((c) => c.type !== 'diff_scope').map((c) => ({ ...c, ...(c.type === 'command' ? { expect_exit: c.expect_exit ?? 0 } : {}) }));
@@ -136,6 +163,7 @@ export function checkPlan(plan, { pipeline, local = false, isWalled = () => null
     steps.push({ id: s.id, kind: s.kind, role, title: s.title, spec: s.spec, files, depends_on: s.depends_on ?? [], review: pipeline.review.includes(s.kind) || s.review === true, checks });
   }
   for (const c of plan.final_checks ?? []) if (c.type === 'command' && !c.run) err('A final command check needs "run".');
+  for (const c of plan.final_checks ?? []) if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) err(expansionError('A final check', c.run, ex)); }
   return { errors, steps };
 }
 

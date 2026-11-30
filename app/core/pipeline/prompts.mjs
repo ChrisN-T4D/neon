@@ -30,6 +30,7 @@ export function promptFor(purpose, { job, task, role }) {
   Kinds: ${kinds.join('; ')}.
 - Every step lists the files it may change (paths relative to the repo root). A code1 step lists exactly one file; use codeN for several. A step can change only its listed files.
 - Every step needs a check that proves it worked: a command Neon runs from the repo root (a test or build), or "nonempty". Code steps need at least one command check. Write the tests as steps too when they don't exist.
+- Check commands already run in a shell. To look for text that contains $ (like \${VAR:-default}), use single quotes and grep -F, with no sh -c wrapper: inside double quotes the shell would replace it first.
 - Steps run in order; depends_on names earlier steps only.
 - final_checks run once every step has passed (for example the full test suite).
 - ship names the repo's ship profile (use the repo's directory name if you don't know one). Shipping happens only after the user approves the plan.

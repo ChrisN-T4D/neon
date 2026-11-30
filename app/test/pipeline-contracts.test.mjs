@@ -64,3 +64,22 @@ test('checkScope and checkDiff: a quick fix stays small, on its declared files',
   assert.deepEqual(over.reasons, ['it changed files outside its scope: b.js', '71 lines changed (the limit is 60)', '2 files changed (the limit is 1)']);
   assert.equal(cleanPath('a/./b'), false); assert.equal(cleanPath('a//b'), false); assert.equal(cleanPath('a\\b'), false); assert.equal(cleanPath('src/a.js'), true);
 });
+
+test('plan lint: a check whose double quotes the shell expands can never match, so the plan goes back (job 5e88d8ad00\'s compose check)', async () => {
+  const { checkPlan, shellExpansions } = await import('../core/pipeline/contracts.mjs');
+  const { defaultPipeline } = await import('../core/pipeline/config.mjs');
+  assert.deepEqual(shellExpansions(`sh -c 'grep -n "GRADER_LLM_MODEL: \${GRADER_LLM_MODEL:-flash}" docker-compose.yml'`), ['${GRADER_LLM_MODEL:-flash}']);
+  assert.deepEqual(shellExpansions(`grep -nF 'GRADER_LLM_MODEL: \${GRADER_LLM_MODEL:-flash}' docker-compose.yml`), []);
+  assert.deepEqual(shellExpansions('grep -n "MODEL: $MODEL" a.yml'), ['$MODEL']);
+  assert.deepEqual(shellExpansions(`grep -n '"$X"' a.yml`), [], 'single quotes at the top: literal');
+  assert.deepEqual(shellExpansions(`bash -lc 'test "$HOME" = x'`), ['$HOME'], 'a script for another shell is parsed again');
+  assert.deepEqual(shellExpansions('test "$(node -v)" != ""'), [], 'command substitution is left alone');
+  assert.deepEqual(shellExpansions('echo "cost \\$5"'), []);
+  const step = (run) => ({ id: 's1', kind: 'code1', title: 't', spec: 's', files: ['docker-compose.yml'], checks: [{ type: 'command', run }] });
+  const plan = (run, fin = []) => ({ goal: 'g', repo: '/home/owner/demo', ship: { profile: 'demo' }, steps: [step(run)], final_checks: fin });
+  const bad = checkPlan(plan(`sh -c 'grep -n "KEY: \${KEY:-flash}" docker-compose.yml'`), { pipeline: defaultPipeline() });
+  assert.equal(bad.errors.length, 1);
+  assert.match(bad.errors[0], /^Step s1: in `sh -c .*` the shell replaces \$\{KEY:-flash\} inside double quotes .* can never pass\. To match text literally, put it in single quotes \(and use grep -F\), without an sh -c wrapper.*grep -nF 'KEY: \$\{KEY:-default\}' file$/);
+  assert.deepEqual(checkPlan(plan(`grep -nF 'KEY: \${KEY:-flash}' docker-compose.yml`), { pipeline: defaultPipeline() }).errors, []);
+  assert.match(checkPlan(plan('npm test', [{ type: 'command', run: 'grep -q "$X" a' }]), { pipeline: defaultPipeline() }).errors[0], /^A final check: in `grep -q "\$X" a`/);
+});
