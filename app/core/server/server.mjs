@@ -18,7 +18,8 @@ import { createLayoutStore } from '../home/layout-store.mjs';
 import { createChatPickStore } from '../chat/chat-pick.mjs';
 import { validateGrant } from '../policy/elevation.mjs';
 import { parseAuthorize } from '../policy/admin-code.mjs';
-import { BoardNotices } from '../chat/board-notices.mjs';
+import { BoardNotices, noticeRunner, restartNotices, starterFromAudit } from '../chat/board-notices.mjs';
+import { TZ } from '../config/index.mjs';
 import { NEXT } from './routes/next.mjs';
 import { pipelineRoutes } from './routes/pipeline.mjs';
 import { createPipelineChat } from '../pipeline/chat.mjs';
@@ -51,7 +52,7 @@ const validate = ajv.compile(JSON.parse(readFileSync(join(here, '../../../contra
 
 // tokens: { '<bearer>': { user: 'owner', kind: 'ui' | 'agent', class: 'cloud' | 'local' } }
 // ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write student data.
-export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, pipeline = null }) {
+export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null }) {
   // gatewayRules: { store (gateway/rules-store.mjs), logic: () => the read-only notes, tools: () => rows } behind GET/PUT /settings/gateway and POST /settings/gateway/reset.
   // persona: { store (chat/persona-store.mjs) } behind GET/PUT /settings/persona and POST /settings/persona/reset. Both: signed-in person only.
   // engineRoles: { store (chat/engine-roles.mjs createRolesStore), brokerUp?: async () => true | false } behind GET/PUT /settings/roles and POST /settings/roles/reset.
@@ -101,7 +102,18 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const ticker = chatMgr ? setInterval(() => { chatMgr.tick().catch(() => {}); documents?.tick().catch(() => {}); }, 60000) : null;
   ticker?.unref();
   // A finished or failed job card reports into the main chat. The Board tells us once, so the queue holds each notice until Neon is idle (chat/board-notices.mjs).
-  const boardNotices = chatMgr ? new BoardNotices({ file: `${dir}/board-notices.json`, send: (text) => chatMgr.send(text, { user: 'board' }), busy: () => chatMgr.status.running, log: (m) => console.log(m), onDrop: (n, why) => console.log(`board notices: dropped "${n.title}" (${n.event}): ${why}`) }).start() : null;
+  // It goes to the engine that started the card from chat (the audit log says who), else the one the chat used last; the default (the router) only when neither is usable.
+  // A restart note (below) goes to the engine it names. A report the chosen engine may not take (a student-data segment) falls back to the default.
+  const sendNotice = async (text, n) => {
+    const fixed = n?.kind === 'restart' ? n.runner : null;
+    const runner = fixed ?? noticeRunner({ starter: n?.card ? starterFromAudit(`${dir}/audit.jsonl`, n.card) : null, lastRunner: chatMgr.lastRun?.runner ?? chatMgr.seg?.lastRunner ?? null, runners: chatMgr.status.runners ?? [] });
+    const opts = { user: n?.from ?? 'board', notice: true };
+    try { return await chatMgr.send(text, { ...opts, runner }); }
+    catch (e) { if (!fixed && runner && e?.code === 'student-data') return chatMgr.send(text, opts); throw e; }
+  };
+  const boardNotices = chatMgr ? new BoardNotices({ file: `${dir}/board-notices.json`, send: sendNotice, busy: () => chatMgr.status.running,
+    stale: (n) => n.kind === 'restart' && chatMgr.lastHumanAt != null && chatMgr.lastHumanAt >= n.at, // the user spoke first after the restart: their message leads now
+    log: (m) => console.log(m), onDrop: (n, why) => console.log(`board notices: dropped "${n.title}" (${n.event}): ${why}`) }) : null;
   // Which manager a request is for: the main chat, or the document session of this user and this exact document path.
   const managerFor = (who, path) => {
     if (path == null || path === '') return chatMgr;
@@ -121,7 +133,14 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
       });
     }
   };
-  for(const r of asks?.recoverInterrupted?.()??[])publish(r.session,r.session==='main'?r.event:asPrivate(r.event));
+  const recovered = asks?.recoverInterrupted?.() ?? [];
+  for(const r of recovered)publish(r.session,r.session==='main'?r.event:asPrivate(r.event));
+  // Neon restarted while an engine was mid-task (a turn in progress, or an approved action still running): tell that engine where it was and to carry on.
+  // Queued first, so it goes as soon as the engine is up; kept on disk until delivered; dropped if the user speaks first or after an hour.
+  if (boardNotices) {
+    for (const n of restartNotices({ interrupted: chatMgr.takeInterrupted?.() ?? null, actions: recovered.filter((r) => r.session === 'main'), tz: TZ, delayMs: restartDelayMs })) { boardNotices.pushFirst(n); console.log(`restart: queued a "continue" note for ${n.runner}`); }
+    boardNotices.start();
+  }
   const sweepAsks = () => { if (asks) for (const r of asks.expireDue()) settleAnswer(r).catch(() => {}); }; // approvals nobody answered in time are denied (and every screen, the phone included, is told)
   const expirer = asks ? setInterval(sweepAsks, 15000) : null;
   expirer?.unref();

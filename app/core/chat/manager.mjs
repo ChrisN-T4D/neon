@@ -34,6 +34,10 @@ export class ChatManager {
     const st = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : {};
     this.seg = st.seg ?? null; this.lastClosed = st.lastClosed ?? null; this.lastSpokeAt = st.lastSpokeAt ?? null;
     this.lastRun = st.lastRun ?? null; this.runMeta = null; // who answered: { role, engine, model, runner, klass }, for the chat header
+    // active: the turn in progress, saved while it runs and cleared when it ends. Found on disk at start-up it means Neon was restarted mid-turn
+    // (a restart kills every run, and its stream never reports an end): it becomes `interrupted`, which the server turns into a "you were restarted,
+    // continue" message for that engine (chat/board-notices.mjs restartNotices). lastHumanAt: when a person (not a notice) last sent a message here.
+    this.interrupted = st.active ?? st.interrupted ?? null; this.active = null; this.lastHumanAt = null;
     // A card is waiting for the user: the shell (not the model) ends the engine's run. hold = the live run being wound down; seg.waiting = what the
     // segment is waiting on (it outlives the run: the answer arrives as the user's next message and starts a new turn).
     this.hold = null; this.#idleWaiters = [];
@@ -67,7 +71,21 @@ export class ChatManager {
     if (this.run === h.run) h.run.cancel();
   }
   #idle() { return this.run ? new Promise((r) => this.#idleWaiters.push(r)) : Promise.resolve(); }
-  #save() { mkdirSync(dirname(this.file), { recursive: true }); writeFileSync(this.file, JSON.stringify({ seg: this.seg, lastClosed: this.lastClosed, lastSpokeAt: this.lastSpokeAt, lastRun: this.lastRun })); }
+  #save() { mkdirSync(dirname(this.file), { recursive: true }); writeFileSync(this.file, JSON.stringify({ seg: this.seg, lastClosed: this.lastClosed, lastSpokeAt: this.lastSpokeAt, lastRun: this.lastRun, ...(this.active ? { active: this.active } : {}), ...(this.interrupted ? { interrupted: this.interrupted } : {}) })); }
+  // The turn the last restart cut off, with what it had got to (from the saved events), or null. Taking it clears it: the caller queues the message
+  // that tells the engine (that queue keeps it across another restart). Quoted text is left out of a private or student turn; event numbers are given instead.
+  takeInterrupted() {
+    const a = this.interrupted; if (!a) return null;
+    this.interrupted = null; this.#save();
+    if (this.seg?.waiting && this.seg.waiting.runner === a.runner) return null; // it had paused for a card, still open: the user's answer starts its next turn, as always
+    const evs = this.history(this.session).filter((e) => e.segment === a.segment && Number.isFinite(e.seq) && (a.userSeq == null || e.seq >= a.userSeq));
+    const user = evs.find((e) => e.seq === a.userSeq && e.type === 'message'), mine = evs.filter((e) => e.seq > (a.userSeq ?? -1) && e.actor?.kind === 'agent');
+    const calls = mine.filter((e) => e.type === 'tool.call'), last = calls.at(-1), said = mine.filter((e) => e.type === 'message' && e.data?.role === 'assistant' && e.data?.text).at(-1);
+    const lastResult = last ? mine.find((e) => e.type === 'tool.result' && e.seq > last.seq && e.data?.tool === last.data?.tool) : null;
+    const open = a.dataClass === 'normal' || a.dataClass == null;
+    return { ...a, label: this.labels[a.runner] ?? a.runner, toolCalls: calls.length, lastTool: last?.data?.tool ?? null, lastToolDone: last ? (lastResult ? (lastResult.data?.ok === false ? 'failed' : 'finished') : 'no result recorded') : null,
+      ...(open && user?.data?.text ? { userText: user.data.text } : {}), ...(open && said ? { lastSaid: said.data.text } : {}), lastSeq: evs.at(-1)?.seq ?? a.userSeq ?? null };
+  }
   #ev(type, data, actor, extra = {}) {
     return { v: 1, id: `${type.replace(/\./g, '-')}-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, at: new Date(this.now()).toISOString(), workspace: 'chat', segment: this.seg?.id, type, actor, dataClass: this.binding ? 'private' : 'normal', data, ...extra };
   }
@@ -177,7 +195,8 @@ export class ChatManager {
   }
 
   // internal: a message the shell itself sends on the user's behalf (the answer to a card). It is not a Writing chat message, so it is not copied to the document.
-  async send(text, { user = 'owner', runner: want, voice = false, clientContext = null, document = null, attachments: attIds = [], internal = false, note = null } = {}) { // note: a private line for the engine only (live intake's guess), never shown
+  // notice: a message Neon itself queued (a Board report, the note after a restart), not one a person typed; it does not count as the user speaking (lastHumanAt).
+  async send(text, { user = 'owner', runner: want, voice = false, clientContext = null, document = null, attachments: attIds = [], internal = false, notice = false, note = null } = {}) { // note: a private line for the engine only (live intake's guess), never shown
     if (attIds?.length && !this.attachments) throw Object.assign(new Error('attachments are not enabled'), { status: 400 });
     // The two kinds of chat never mix: the main chat refuses a document, a document session refuses any other document than its own.
     if (document != null && !this.binding) throw Object.assign(new Error('Document messages belong to that document\'s own Neon session, not the main chat.'), { status: 400 });
@@ -256,7 +275,7 @@ export class ChatManager {
     if (doc && !internal) await this.workbench.message(doc.path,text);
     const userEv = this.publish(this.session, this.#ev('message', { role: 'user', text, ...(atts.length ? { attachments: atts.map((a) => ({ ...publicView(a), ...(att.notes[a.id] ? { note: att.notes[a.id] } : {}) })) } : {}) }, { kind: 'user', id: user }, { dataClass }));
     if (atts.length) this.attachments.markSent(atts.map((a) => a.id));
-    this.lastSpokeAt = this.now(); this.seg.lastAt = this.now(); this.#save();
+    this.lastSpokeAt = this.now(); this.seg.lastAt = this.now(); if (!notice) this.lastHumanAt = this.now(); this.#save();
     if (this.run) { // a runner with live steering can take the message without restarting
       const activeRun = this.run;
       let landed = false;
@@ -286,10 +305,12 @@ export class ChatManager {
     const size = promptMeasurements({ systemPrompt, catchUp, currentMessage: said, other: Math.max(0, prompt.length - catchUp.length - said.length) }); // a resumed CLI also holds its own earlier transcript; this is what the shell sends
     this.#recordPromptSize({ at: new Date(this.now()).toISOString(), session: this.session, segment: this.seg.id, runner: rid, resumed: !!thread, chars: size.chars, tokens: size.tokens, sections: size.sections, catchUpShown: cu.shown, catchUpOmitted: cu.omitted, catchUpRepeated: cu.repeated });
     try { this.run = this.runner.start({ prompt, cwd: this.cwd, session: this.session, workspace: 'chat', allowedTools: this.allowedTools, systemPrompt, resume: thread ?? undefined, persist: true, ...(runMeta.model ? { model: runMeta.model } : {}), ...(dataClass !== 'normal' ? { dataClass } : {}), ...(att?.deliver.length ? { attachments: att.deliver } : {}) }); } catch (e) { this.documentScope = null; this.runner = null; this.runMeta = null; throw e; }
-    this.#pump(this.run, this.seg, rid, dataClass, doc, runMeta);
+    const active = { runner: rid, segment: this.seg.id, at: this.now(), userSeq: userEv?.seq ?? null, user, ...(runMeta.role ? { role: runMeta.role } : {}), ...(runMeta.model ? { model: runMeta.model } : {}), klass, dataClass };
+    if (!this.binding) { this.active = active; this.#save(); } // main chat only: a document session is let go when idle and is not resumed by a restart
+    this.#pump(this.run, this.seg, rid, dataClass, doc, runMeta, active);
     return { steered: false, segment: this.seg.id };
   }
-  async #pump(run, seg, rid, dataClass = 'normal', doc = null, runMeta = null) {
+  async #pump(run, seg, rid, dataClass = 'normal', doc = null, runMeta = null, active = null) {
     // The slot frees up when the run REPORTS it is finished, not when the process finishes exiting (a sandboxed CLI can take a moment
     // to shut down, and a reply that is already on screen must not make the next message fail).
     let released = false; const mirrored = new Set();
@@ -297,6 +318,7 @@ export class ChatManager {
       if (released) return; released = true;
       if (this.run === run) { this.run = null; this.runner = null; this.runMeta = null; this.documentScope = null; }
       if (this.hold?.run === run) this.#clearHold();
+      if (active && this.active === active) this.active = null; // the turn ended (finished, failed, stopped or paused for a card): nothing to resume after a restart
       for (const w of this.#idleWaiters.splice(0)) w();
       (seg.seen ??= {})[rid] = this.history(this.session).at(-1)?.seq ?? 0; seg.turns++; seg.lastAt = this.now(); this.#save();
     };

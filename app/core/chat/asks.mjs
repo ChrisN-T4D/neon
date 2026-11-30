@@ -144,7 +144,9 @@ export class Asks {
     for(const [id,a] of Object.entries(this.items)) {
       if(a.status!=='answering'||!a.decision)continue;
       a.status='answered';a.execution='unknown';a.answer='Approved; execution outcome unknown after restart';
-      out.push({session:a.session??'main',event:this.#event('ask.answer',{askId:id,text:a.answer,choice:'Approve',outcome:'interrupted',result:'Approval saved; completion not recorded. Check before retrying.'},{kind:'system',id:'recovery'},'interrupted-'+id),followUp:null});
+      // followUp: the engine that asked was waiting for this result and never got it; the server tells it after start-up (chat/board-notices.mjs restartNotices)
+      out.push({session:a.session??'main',runner:a.runner??null,event:this.#event('ask.answer',{askId:id,text:a.answer,choice:'Approve',outcome:'interrupted',result:'Approval saved; completion not recorded. Check before retrying.'},{kind:'system',id:'recovery'},'interrupted-'+id),
+        followUp:a.followUp?`Neon went down while it was carrying out the action the user had approved ("${String(a.question??'').slice(0,160)}"), so whether it finished is not recorded. Check its effect before retrying it (if the action was the restart itself, it worked).`:null});
     }
     if(out.length)this.#save();return out;
   }
