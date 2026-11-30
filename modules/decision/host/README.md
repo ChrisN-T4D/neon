@@ -20,8 +20,10 @@ Kev-0.8B and Laya did worse, and Julia-1 didn't load in b12375. The 4-bit Kev-4B
    It downloads llama.cpp b12375 and Kev-4B, both pinned and checked against SHA-256. It writes the user service
    `decision-model.service`, starts it, and checks it answers. If lingering is off, it tells you the one sudo command
    (`loginctl enable-linger $USER`) that keeps the service up without a login.
-2. In Neon: switch on the **Decision model** add-on (Settings > Add-ons, or `./neon addons`), and add to `config/modules.json`:
+2. In Neon: switch on the **Decision model** add-on (Settings > Add-ons, or `./neon addons`), and add to `config/modules.json`
+   in the Neon folder on the host (`side-config/modules.json` for a side install):
    `"decision": { "url": "http://<address>:8160", "model": "Kev-4B" }`, then `./neon restart`. Settings > Add-ons tests it.
+   Edit the host's file, not the one inside the container: the container's copy is replaced from the host's at every start.
 3. Settings > Intake: pick **Suggest**.
 
 `NEON_DECIDER_URL` (and `NEON_DECIDER_MODEL`) in Neon's environment override the module's settings.

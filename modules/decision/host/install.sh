@@ -95,7 +95,8 @@ ans=$(curl -fsS -m 30 "http://$HOST:$PORT/v1/systemone" -H 'content-type: applic
 case "$ans" in *'"choice"'*) echo "   it answers: $ans" | cut -c1-160 ;; *) die "the service did not answer at http://$HOST:$PORT (journalctl --user -u decision-model.service)" ;; esac
 cat <<EOF
 
-Done. Now tell Neon where it is: switch on the Decision model add-on (Settings > Add-ons, or ./neon addons), and add to
-config/modules.json:   "decision": { "url": "http://$HOST:$PORT", "model": "$MODEL_ALIAS" }   then ./neon restart.
+Done. Now tell Neon where it is: switch on the Decision model add-on (Settings > Add-ons, or ./neon addons), and add to the
+host's config/modules.json (side-config/ for a side install; not the copy inside the container, which is replaced at start):
+   "decision": { "url": "http://$HOST:$PORT", "model": "$MODEL_ALIAS" }   then ./neon restart.
 Settings > Add-ons tests it; Settings > Intake turns on Suggest. Sharing the GPU with heavy jobs: see coordinator-hook.sh.
 EOF
