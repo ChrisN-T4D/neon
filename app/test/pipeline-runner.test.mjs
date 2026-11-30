@@ -133,31 +133,51 @@ test('job: the plan card can send the plan back with a note, or cancel it', asyn
   assert.equal(w.job(id).state, 'cancelled'); assert.equal(w.keyring.size, 0);
 });
 
-test('job: the failure ladder: retry with the defects, then the fallback role, then a re-plan, then the owner', async (t) => {
+test('job: a failing step gets one plain retry, then the orchestrator adjusts the plan, which carries on as its next version', async (t) => {
   const w = world(); t.after(w.cleanup);
   const id = await approved(w);
-  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: `try ${i + 1}` }); }
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: `try ${i + 1}` }); }
   const works = w.runs.filter((r) => r.purpose === 'work');
-  assert.deepEqual(works.map((r) => r.roleId), ['coder', 'coder', 'codexcoder', 'codexcoder']);
-  assert.match(works[1].task.defects[0].what, /`node --test test\/greet.test.js` exited 1 \(expected 0\): AssertionError/, 'a retry gets the exact errors');
-  const events = w.p.events(id).map((e) => e.type);
-  assert.ok(events.includes('retry') && events.includes('fallback'));
-  assert.equal(w.job(id).state, 'replanning');
-  const replan = w.last('plan');
-  assert.equal(replan.task.replan.step.id, 's1');
-  // The re-plan swaps s1 for s1b; s2 now waits on s1b. Same files and commands, so no new card.
-  await hand(w, id, replan, 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b', spec: 'greet(name) returns `Hello, ${name}!`' }] });
+  assert.deepEqual(works.map((r) => r.roleId), ['coder', 'coder']);
+  assert.match(works[1].task.defects[0].what, /`node --test test\/greet.test.js` exited 1 \(expected 0\): AssertionError/, 'the plain retry gets the exact errors');
+  assert.equal(w.job(id).state, 'adapting');
+  const ad = w.last('adapt');
+  assert.deepEqual([ad.roleId, ad.engine], ['orchestrator', 'claude']);
+  assert.ok(ad.scope.tools.includes('submit_adjust') && !ad.scope.tools.includes('write_file') && !ad.scope.tools.includes('run_command'), 'it adjusts the plan; it never does the work');
+  assert.deepEqual([ad.task.trigger.kind, ad.task.trigger.step], ['step_failed', 's1']); assert.match(ad.task.trigger.text, /step s1 kept failing: `node --test/);
+  assert.deepEqual(ad.task.steps.map((s) => [s.id, s.state]), [['s1', 'pending'], ['s2', 'pending']]);
+  assert.deepEqual(ad.task.scope, ['README.md', 'src/']); assert.deepEqual(ad.task.programs.sort(), ['node', 'npm']); assert.deepEqual(ad.task.finalChecks, ['npm test']);
+  assert.deepEqual(ad.task.budget, { adjustmentsLeft: 5, stepsLeft: 10 });
+  assert.match(await hand(w, id, ad, 'submit_adjust', { reason: 'The coder keeps missing the template literal.', actions: [{ type: 'retry', step: 's1', guidance: 'Use a template literal.', use_fallback: true }] }), /Adjusted/);
   const job = w.job(id);
-  assert.deepEqual(job.steps.map((s) => s.id), ['s1b', 's2']);
-  assert.deepEqual(job.steps[1].depends_on, ['s1b']);
-  assert.equal(job.state, 'executing');
-  // Re-plans are used up: the next step that fails all the way asks the owner.
-  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
-  assert.equal(w.job(id).state, 'blocked');
-  assert.equal(w.card().kind, 'blocked'); assert.match(w.card().data.reason, /Step s1b \(Add greet\(\)\) kept failing/);
-  await answer(w, id, 'retry');
-  assert.equal(w.last('work').roleId, 'coder', 'retry starts the ladder again from the step\'s own role');
-  assert.equal(w.job(id).state, 'executing');
+  assert.deepEqual([job.state, job.plan.version], ['executing', 2]);
+  assert.deepEqual(job.planLog.map((h) => [h.version, h.ops, h.trigger, h.reason]), [[2, 'retry s1 on its fallback engine', 'step_failed', 'The coder keeps missing the template literal.']]);
+  assert.deepEqual([w.last('work').roleId, w.last('work').task.guidance], ['codexcoder', 'Use a template literal.']);
+  assert.ok(w.p.events(id).some((e) => e.type === 'amended' && e.version === 2));
+  assert.equal(w.cards.length, 1, 'no card: only the plan card, ever');
+});
+
+test('job: a changed check counts only once a reviewer on another engine agrees; an added check needs no review', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  const fail = async () => { for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); } };
+  await fail();
+  assert.match(await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'The check ran the wrong test file.', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: 'node --test test/greet2.test.js' }] }] }), /reviewer on another engine/);
+  const rv = w.last('review');
+  assert.ok(rv.task.checkChange); assert.notEqual(rv.engine, 'claude', 'not the orchestrator\'s engine');
+  assert.deepEqual([rv.task.checkChange[0].before, rv.task.checkChange[0].after], [['node --test test/greet.test.js'], ['node --test test/greet2.test.js']]);
+  assert.equal(w.job(id).steps[0].checks[0].run, 'node --test test/greet.test.js', 'nothing changes before the reviewer agrees');
+  await hand(w, id, rv, 'submit_review', { verdict: 'fail', defects: [{ severity: 'blocker', what: 'greet2 does not test greet' }] });
+  assert.equal(w.job(id).state, 'adapting'); assert.match(w.last('adapt').task.trigger.text, /didn't accept the changed check: greet2 does not test greet/);
+  assert.equal(w.job(id).plan.version, 1);
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Run both.', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: 'node --test test/greet.test.js test/extra.test.js' }] }] });
+  await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  assert.equal(w.job(id).plan.version, 2); assert.equal(w.job(id).steps[0].checks[0].run, 'node --test test/greet.test.js test/extra.test.js');
+  assert.equal(w.last('work').step, 's1');
+  await fail();
+  const reviews = w.runs.filter((r) => r.purpose === 'review').length;
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Also check it parses.', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: 'node --test test/greet.test.js test/extra.test.js' }, { type: 'command', run: 'node --check src/greet.js' }] }] });
+  assert.deepEqual([w.job(id).plan.version, w.job(id).state, w.runs.filter((r) => r.purpose === 'review').length], [3, 'executing', reviews], 'stricter, not weaker: no review');
 });
 
 test('job: a review fail climbs the same ladder, and a reviewer never reviews its own engine', async (t) => {
@@ -184,27 +204,74 @@ test('job: a step that changes a file outside its list fails its scope check', a
 test('job: a run that ends without handing in, or keeps handing in nonsense, counts as a failed attempt', async (t) => {
   const w = world(); t.after(w.cleanup);
   const id = await approved(w);
+  await assert.rejects(w.p.submit(w.last('work').scope, 'submit_result', { step: 's2', summary: 'wrong step' }), /This run is for step s1, not s2/);
   w.last('work').end({ ok: false, error: 'context window full' }); await w.p.settled(id);
   assert.match(w.last('work').task.defects[0].what, /ended without submit_result \(context window full\)/);
   const run = w.last('work');
   for (let i = 0; i < 2; i++) await assert.rejects(w.p.submit(run.scope, 'submit_result', { summary: '' }), /Not accepted/);
   await assert.rejects(w.p.submit(run.scope, 'submit_result', { summary: '' }), /Not accepted 3 times, so this run is over/);
   run.end(); await w.p.settled(id);
-  assert.equal(w.last('work').roleId, 'codexcoder', 'second failure with the coder: on to its fallback');
+  assert.equal(w.job(id).state, 'adapting', 'the second failure: the orchestrator adjusts the plan');
+  assert.match(w.last('adapt').task.trigger.text, /3 invalid submissions/);
   await assert.rejects(w.p.submit(run.scope, 'submit_result', { summary: 'late' }), /no longer the current one/);
-  await assert.rejects(w.p.submit(w.last('work').scope, 'submit_result', { step: 's2', summary: 'wrong step' }), /This run is for step s1, not s2/);
 });
 
-test('job: a re-plan that adds files or commands needs a change card', async (t) => {
-  const w = world({ config: Object.assign(defaultPipeline(), { replans: 1 }) }); t.after(w.cleanup);
+test('job: an adjustment outside the scope, or with a program the plan never ran, waits on the user\'s card', async (t) => {
+  const w = world(); t.after(w.cleanup);
   const id = await approved(w);
-  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
-  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b', kind: 'codeN', files: ['src/greet.js', 'src/locale.js'], checks: [{ type: 'command', run: 'node --test test/locale.test.js' }] }] });
-  assert.equal(w.job(id).state, 'awaiting_delta_card');
-  assert.deepEqual([w.card().kind, w.card().data.files, w.card().data.commands], ['delta', ['src/locale.js'], ['node --test test/locale.test.js']]);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  const add = { type: 'add_step', after: 's1', new_step: { id: 'loc', kind: 'codeN', title: 'Locale table', spec: 'x', files: ['lib/locale.js', 'src/locale.js'], checks: [{ type: 'command', run: 'ruby check_locale.rb' }] } };
+  assert.match(await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Greetings need a locale table.', actions: [add] }), /goes to the user on a card/);
+  assert.equal(w.job(id).state, 'awaiting_adjust_card');
+  const c = w.card();
+  assert.deepEqual([c.kind, c.choices, c.data.paths, c.data.commands], ['adjust', ['approve', 'decline', 'cancel'], ['lib/locale.js'], ['ruby check_locale.rb']]);
+  assert.equal(w.job(id).steps.length, 2, 'nothing changed yet');
+  await answer(w, id, 'decline', 'Keep it in src/.');
+  assert.equal(w.job(id).state, 'adapting'); assert.match(w.last('adapt').task.trigger.text, /the user said no to: .*lib\/locale\.js.*their note: Keep it in src\//);
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'It really needs lib/.', actions: [add] });
   await answer(w, id, 'approve');
-  assert.ok(w.job(id).grant.files.includes('src/locale.js'));
-  assert.equal(w.last('work').step, 's1b');
+  const job = w.job(id);
+  assert.ok(job.grant.scope.includes('lib/locale.js')); assert.ok(job.grant.programs.includes('ruby'));
+  assert.deepEqual([job.steps.map((s) => s.id), job.plan.version, w.last('work').step], [['s1', 'loc', 's2'], 2, 's1']);
+});
+
+test('job: the final checks are the definition of done: when they fail the plan adapts; changing them takes the user\'s OK', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'a' }); await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'b' }); // s2 (no command checks) passes; the final npm test fails
+  assert.equal(w.job(id).state, 'adapting'); assert.equal(w.last('adapt').task.trigger.kind, 'final_checks_failed');
+  await assert.rejects(w.p.submit(w.last('adapt').scope, 'submit_adjust', { reason: 'x', actions: [{ type: 'edit_step', step: 's1', spec: 'y' }] }), /step s1 is passed; to change its work, add a step after it/);
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'The suite is too strict for this change.', actions: [{ type: 'change_done', final_checks: [{ type: 'command', run: 'node --test test/greet.test.js' }], why: 'npm test also runs slow e2e tests' }] });
+  assert.equal(w.card().kind, 'adjust'); assert.deepEqual(w.card().data.finalChecks.map((c) => c.run), ['node --test test/greet.test.js']);
+  await answer(w, id, 'approve');
+  assert.deepEqual(w.job(id).plan.final_checks.map((c) => c.run), ['node --test test/greet.test.js']);
+  assert.equal(w.last('accept').purpose, 'accept', 'done (as now defined): on to sign-off');
+});
+
+test('job: skipping a step, the adjustment budget, and the user asking always getting one more', async (t) => {
+  const w = world({ config: Object.assign(defaultPipeline(), { adjust: 1 }) }); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'The README can wait.', actions: [{ type: 'skip_step', step: 's2', why: 'docs come later' }] });
+  assert.deepEqual(w.job(id).steps.map((s) => s.state), ['running', 'skipped']);
+  w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' });
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /The plan was adjusted 1 times and the job still isn't through: step s1 kept failing/);
+  await answer(w, id, 'replan', 'Try a shorter greeting.');
+  assert.equal(w.job(id).state, 'adapting', 'the user asked: one more'); assert.equal(w.last('adapt').task.trigger.note, 'Try a shorter greeting.');
+  // A skipped step counts as done for the steps that depend on it.
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'greet() is already there.', actions: [{ type: 'skip_step', step: 's1', why: 'src/greet.js already has it' }, { type: 'retry', step: 's2' }] });
+  assert.deepEqual(w.job(id).steps.map((s) => s.state), ['skipped', 'running']);
+});
+
+test('job: ask_user goes alone; a restart while adjusting picks it up again', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await assert.rejects(w.p.submit(w.last('adapt').scope, 'submit_adjust', { reason: 'x', actions: [{ type: 'ask_user', question: 'Trim?' }, { type: 'retry', step: 's1' }] }), /ask_user and give_up go alone/);
+  const w2 = world({ dir: w.dir, clock: w.clock });
+  await w2.p.resumeAll(); await w2.p.settled(id);
+  assert.equal(w2.job(id).state, 'adapting'); assert.equal(w2.last('adapt').task.trigger.kind, 'step_failed', 'the same adjustment, started again');
 });
 
 test('job: budgets: cloud runs and wall time stop the job cleanly', async (t) => {
@@ -232,8 +299,8 @@ test('job: a student-data job stays local: Strata plans, cloud roles are refused
   await answer(w, id, 'approve');
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
   assert.ok(w.runs.filter((r) => r.purpose === 'work').every((r) => r.engine === 'local' || r.engine === 'opencode'), 'no cloud engine ever ran');
-  assert.equal(w.job(id).state, 'replanning', 'the cloud fallback (Codex coder) was skipped');
-  assert.equal(w.last('plan').roleId, 'fixer');
+  assert.equal(w.job(id).state, 'adapting');
+  assert.equal(w.last('adapt').roleId, 'fixer', 'a local orchestrator adjusts it');
 });
 
 test('job: "approve, but ask me before shipping", a refused sign-off, and a failed ship', async (t) => {
@@ -242,8 +309,8 @@ test('job: "approve, but ask me before shipping", a refused sign-off, and a fail
   const id = await approved(w, PLAN, 'approve_ask_ship');
   await finishSteps(id);
   await hand(w, id, w.last('accept'), 'submit_acceptance', { accept: false, reasons: 'The README example is wrong.' });
-  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /didn't sign off: The README example is wrong/);
-  await answer(w, id, 'retry');
+  assert.equal(w.job(id).state, 'adapting'); assert.match(w.last('adapt').task.trigger.text, /didn't sign off: The README example is wrong/);
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Looked again: the example is right.', actions: [{ type: 'retry' }] });
   await hand(w, id, w.last('accept'), 'submit_acceptance', { accept: true, reasons: 'ok now' });
   assert.equal(w.job(id).state, 'awaiting_ship_card'); assert.equal(w.calls.ship, 0);
   await answer(w, id, 'skip_ship'); // Merge only: the shipper merges, and pushes or deploys nothing
@@ -431,15 +498,16 @@ test('out of quota on a review with no stand-in waits on a card; Retry runs the 
 test('the job\'s clock pauses while a card waits for the owner', async (t) => {
   const w = world(); t.after(w.cleanup);
   const id = await approved(w);
-  w.last('work').end({ ok: false, error: 'boom' }); await w.p.settled(id); // retry
+  w.last('work').end({ ok: false, error: 'boom' }); await w.p.settled(id); // the plain retry
   w.clock += 30 * 60000;
-  for (let i = 0; i < 3; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); } // retry, fallback, fallback retry: on to a re-plan
-  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b' }] });
-  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
-  assert.equal(w.job(id).state, 'blocked');
+  w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); // second failure: the orchestrator adjusts
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'The spec is unclear.', actions: [{ type: 'ask_user', question: 'Should greet() trim the name?' }] });
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /The orchestrator asks: Should greet\(\) trim the name\?/);
   w.clock += 5 * 3600000; await w.p.tick(); await w.p.settled(id);   // five hours waiting on the card
   assert.equal(w.job(id).state, 'blocked', 'waiting on a card does not use up the job\'s hours');
-  await answer(w, id, 'retry');
+  await answer(w, id, 'replan', 'Yes, trim it.');
+  assert.equal(w.last('adapt').task.trigger.note, 'Yes, trim it.');
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Trim.', actions: [{ type: 'retry', step: 's1', guidance: 'Trim the name.' }] });
   assert.equal(w.job(id).state, 'executing', 'it carries on after the wait');
   w.clock += 2 * 3600000; await w.p.tick(); await w.p.settled(id);
   assert.equal(w.job(id).state, 'stopped', 'working time still counts');
@@ -507,22 +575,22 @@ test('Retry stays on a card whose error came back after a model ran (a quota tha
   assert.equal(w.job(id).state, 'blocked'); assert.ok(w.card().choices.includes('retry'), 'a run went in between, so Retry is still offered');
 });
 
-test('a mid-job re-plan tells the orchestrator what passed; a plan for another repo drops the old working copy; cancel on that plan card too', async (t) => {
+test('a stuck job\'s "Adjust the plan": the orchestrator sees what passed and carries on from there', async (t) => {
   let diffFails = false;
-  const w = world({ ports: { worktree: { create: async (job) => { w.calls.worktrees += 1; return { device: 'mainhost', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => {}, discard: async () => { w.calls.discard += 1; } },
-    diff: async ({ step }) => { if (diffFails) throw new Error('git diff: index.lock exists'); return step.files.map((path) => ({ path, added: 1, removed: 0 })); } } }); t.after(w.cleanup);
+  const w = world({ ports: { diff: async ({ step }) => { if (diffFails) throw new Error('git diff: index.lock exists'); return step.files.map((path) => ({ path, added: 1, removed: 0 })); } } }); t.after(w.cleanup);
   const id = await approved(w);
   await hand(w, id, w.last('work'), 'submit_result', { summary: 'Added greet()' }); await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
   diffFails = true;
   await hand(w, id, w.last('work'), 'submit_result', { summary: 'README' });
-  assert.equal(w.job(id).state, 'blocked');
-  await answer(w, id, 'replan');
-  const p = w.last('plan');
-  assert.deepEqual(p.task.done.map((d) => [d.id, d.summary]), [['s1', 'Added greet()']]);
-  await hand(w, id, p, 'submit_plan', { ...PLAN, repo: '/home/owner/other' });
-  assert.equal(w.calls.discard, 1, 'a plan for another repo drops the old working copy'); assert.equal(w.job(id).worktree, null);
-  await answer(w, id, 'cancel');
-  assert.equal(w.job(id).state, 'cancelled');
+  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['retry', 'replan', 'cancel']);
+  await answer(w, id, 'replan', 'The lock is gone now.');
+  const a = w.last('adapt');
+  assert.equal(w.job(id).state, 'adapting');
+  assert.deepEqual(a.task.steps.map((s) => [s.id, s.state, s.summary ?? null]), [['s1', 'passed', 'Added greet()'], ['s2', 'pending', 'README']]);
+  assert.equal(a.task.trigger.note, 'The lock is gone now.'); assert.match(a.task.trigger.text, /index\.lock exists/);
+  diffFails = false;
+  await hand(w, id, a, 'submit_adjust', { reason: 'It was a stale lock.', actions: [{ type: 'retry', step: 's2' }] });
+  assert.deepEqual([w.job(id).plan.version, w.last('work').step], [2, 's2']);
 });
 
 test('from the chat: replan a blocked job or a plan on its card; restart one that ended; a running job can\'t be re-planned', async (t) => {
@@ -599,30 +667,28 @@ test('a quick fix whose scope reaches student data: a local fixer carries on; a 
   assert.equal(w2.job(id2).local, true); const again = w2.last('scope'); assert.notEqual(again, cloud); assert.equal(again.scope.cls, 'local');
 });
 
-test('a plan whose check command can\'t run there goes back before the card; a re-plan that keeps being rejected says why it stopped', async (t) => {
+test('a plan whose check command can\'t run there goes back before the card; an adjustment that keeps being rejected says why it stopped', async (t) => {
   const w = world({ ports: { checkCommands: async (cmds) => cmds.filter((c) => c.startsWith('python ')).map((c) => `\`python\` isn't installed on mainhost, so the check \`${c}\` could only fail (exit 127). Use python3.`) } }); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
   const bad = { ...PLAN, steps: [{ ...STEP1, checks: [{ type: 'command', run: 'python -m pytest -q' }] }, STEP2] };
   await assert.rejects(w.p.submit(w.last('plan').scope, 'submit_plan', bad), /`python` isn't installed on mainhost.*Use python3/);
   assert.equal(w.cards.length, 0);
   await hand(w, id, w.last('plan'), 'submit_plan', PLAN); await answer(w, id, 'approve');
-  // s1 keeps failing: retry, fallback, its retry, then a step re-plan that is rejected and gives up.
-  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
-  assert.equal(w.job(id).state, 'replanning');
-  const rp = w.last('plan');
-  await assert.rejects(w.p.submit(rp.scope, 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b', checks: [{ type: 'command', run: 'python x.py' }] }] }), /isn't installed/);
-  rp.end(); await w.p.settled(id);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  const retryWithPython = { reason: 'x', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: 'node --test test/greet.test.js' }, { type: 'command', run: 'python x.py' }] }] };
+  for (let k = 0; k < 2; k++) { const a = w.last('adapt'); await assert.rejects(w.p.submit(a.scope, 'submit_adjust', retryWithPython), /isn't installed/); a.end(); await w.p.settled(id); }
   assert.equal(w.job(id).state, 'blocked');
-  assert.match(w.card().data.reason, /The re-plan of step s1 failed: the run ended without submit_plan; its last try was rejected: `python` isn't installed on mainhost/);
+  assert.match(w.card().data.reason, /The orchestrator couldn't adjust the plan: the run ended without submit_adjust; its last try was rejected: `python` isn't installed on mainhost/);
 });
 
 test('Retry that ran the models again and ended the same way is off on the next card', async (t) => {
   const w = world(); t.after(w.cleanup);
   const id = await approved(w);
-  const fail = async () => { for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); } const rp = w.last('plan'); rp.end(); await w.p.settled(id); };
-  await fail();
-  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['retry', 'replan', 'cancel']);
-  await answer(w, id, 'retry'); await fail();
+  const giveUp = () => hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'No way.', actions: [{ type: 'give_up', why: 'the API it needs is gone' }] });
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await giveUp();
+  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['retry', 'replan', 'cancel']); assert.match(w.card().data.reason, /couldn't find a way on: the API it needs is gone/);
+  await answer(w, id, 'retry'); await giveUp();
   assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['replan', 'cancel']); assert.equal(w.card().data.after, 'retry');
 });
 

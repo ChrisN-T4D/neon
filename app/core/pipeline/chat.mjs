@@ -10,7 +10,8 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
   plan: [['Approve', 'approve'], ['Approve, but ask before shipping', 'approve_ask_ship'], ['Cancel', 'cancel']],
   delta: [['Approve the change', 'approve'], ['Cancel the job', 'cancel']],
   ship: [['Ship it', 'ship'], ['Merge only: no push or deploy', 'skip_ship'], ['Cancel', 'cancel']],
-  blocked: [['Retry', 'retry'], ['Re-plan around it', 'replan'], ['Cancel the job', 'cancel']], // a quick fix's re-plan is "Make it a job" (labelsFor)
+  blocked: [['Retry', 'retry'], ['Adjust the plan', 'replan'], ['Cancel the job', 'cancel']], // a quick fix's is "Make it a job" (labelsFor)
+  adjust: [['Approve the change', 'approve'], ['No, find another way', 'decline'], ['Cancel the job', 'cancel']], // the plan leaves its scope or changes the final checks
   diff: [['Apply and ship', 'apply_ship'], ['Apply only', 'apply'], ['Discard', 'discard'], ['Make it a job', 'make_job']],
   build: [['Build it', 'build'], ['Build it as a job', 'job'], ['Keep brainstorming', 'keep']],
   lane: [['Make it a job', 'job'], ['Quick fix', 'fix'], ['Brainstorm it', 'brainstorm'], ['Just chat', 'chat']], // live intake, when the decider isn't sure
@@ -21,7 +22,7 @@ const short = (id) => String(id).replace(/^job-/, '');
 const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
 // The buttons a card shows: its kind's, less any the runner left out (a blocked card whose error came straight back has no
 // Retry), with a quick fix's re-plan named for what it does.
-const labelsFor = (kind, choices, lane) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'blocked' && v === 'replan' && lane === 'fix' ? 'Make it a job' : label, v]);
+const labelsFor = (kind, choices, lane, data = {}) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : label, v]);
 const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change',
   accepting: 'in final checks and sign-off', awaiting_ship_card: 'waiting for your OK to ship', shipping: 'shipping', blocked: 'stuck, waiting on a card', scoping: 'being sized', fixing: 'being made', fix_checking: 'in checks', fix_reviewing: 'in review',
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
@@ -50,15 +51,22 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
         details: [...(data.from ? [`Picks up job ${short(data.from)}, which ended unfinished.`] : []), ...(data.redo ? [cut(`New plan because: ${data.redo.why}${data.redo.note ? ` Note: ${data.redo.note}` : ''}`, 500)] : []),
           `Repo: ${data.repo}${data.local ? ' (touches student data: local models only)' : ''}`,
           ...data.steps.map((s, i) => cut(`${i + 1}. ${s.title} — ${roleText(job, s.role)}, ${KIND_LABELS[s.kind] ?? s.kind}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}; checks: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}${s.review ? '; reviewed' : ''}`, 500)),
-          ...(data.final_checks?.length ? [`Then: ${data.final_checks.map((c) => c.run).join(', ')}`] : []),
+          ...(data.final_checks?.length ? [cut(`Done means: ${data.final_checks.map((c) => c.run).join(', ')}`, 600)] : []),
+          ...(data.scope?.length ? [cut(`Works in: ${data.scope.join(', ')}`, 400)] : []),
           `Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`,
-          'Approving covers these files, commands and the ship step; anything else asks again. To change the plan, type what should change.'] };
+          'Approving lets Neon adjust the steps as the job goes, inside where it works and with the programs this plan already runs; each change shows here. Going further, or changing what "done" means, asks you again. To change the plan now, type what should change.'] };
+      case 'adjust': return { question: cut(`Job ${j} wants to change its plan: ${data.reason ?? ''}`, 400),
+        details: [...(data.why ?? []).map((w) => cut(w, 300)), ...(data.ops ? [cut(`Then: ${data.ops}`, 300)] : []),
+          ...(data.paths?.length ? [cut(`Would also work in: ${data.paths.join(', ')}`, 300)] : []), ...(data.commands?.length ? [cut(`Would also run: ${data.commands.join(' | ')}`, 400)] : []),
+          ...(data.finalChecks ? [cut(`"Done" would mean: ${data.finalChecks.map((c) => c.run).join(', ') || 'no final checks'}`, 500)] : []),
+          ...(data.checkChanges?.length ? data.checkChanges.map((c) => cut(`Step ${c.step} checks: ${c.before.join(' | ')} → ${c.after.join(' | ')}`, 400)) : []),
+          'No sends it back to find another way; or type what it should do instead.'] };
       case 'delta': return { question: cut(`Job ${j} wants to change its plan: step ${data.replaced} kept failing and is being replaced.`, 400),
         details: [...(data.steps ?? []).map((s) => cut(`New step ${s.id}: ${s.title}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}`, 400)),
           ...(data.files?.length ? [`New files: ${data.files.join(', ')}`] : []), ...(data.commands?.length ? [`New commands: ${data.commands.join(', ')}`] : [])] };
       case 'ship': return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`, 'Merge only puts the work in the checkout and stops there. Cancel leaves it on the job\'s branch.'] };
       case 'blocked': {
-        const fix = (data.lane ?? job.lane) === 'fix', replan = fix ? 'Make it a job plans it properly, with this error in hand.' : 'Re-plan sends the error to the orchestrator for a new plan; you approve that plan before anything runs.';
+        const fix = (data.lane ?? job.lane) === 'fix', replan = fix ? 'Make it a job plans it properly, with this error in hand.' : data.whole ? 'Re-plan sends the error to the orchestrator for a new plan; you approve that plan before anything runs.' : 'Adjust the plan gives the orchestrator the error to work around, inside what you approved.';
         return { question: cut(`${fix ? 'Fix' : 'Job'} ${j} is stuck: ${data.reason ?? ''}`, 400),
           details: data.repeat ? [data.after === 'retry' ? 'Retry already ran this again and it ended the same way, so it\'s off.' : `Retry gave the same error straight away${data.repeat > 1 ? ` (${data.repeat + 1} times)` : ''}, so it's off: retrying can't fix this.`, replan, 'Or type what should change.']
             : ['Retry picks it up where it stopped (for something that may pass now: a quota, a lock, a service that was down).', replan, 'Or type what should change.'] };
@@ -77,10 +85,10 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       const at = { scoping: 0, fixing: 1, fix_checking: 2, fix_reviewing: 2, awaiting_diff_card: 3, shipping: 3, done: 4 }[job.state] ?? 0;
       return ['Size the fix', 'Make the change', 'Checks', 'Your OK'].map((text, i) => ({ text: i === 0 ? `Fix ${short(job.id)}: ${text}` : text, status: i < at ? 'done' : i === at ? 'doing' : 'todo' }));
     }
-    const status = (s) => (s.state === 'passed' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : 'todo');
+    const status = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : 'todo');
     const cfg = store.at(job.pipelineVersion) ?? store.get().config;
     return [{ text: `Job ${short(job.id)}`, status: FINAL.includes(job.state) ? 'done' : 'doing' },
-      ...job.steps.map((s) => ({ text: `${s.title} · ${cfg.roles[s.currentRole]?.name ?? s.currentRole}${s.state === 'reviewing' ? ' (in review)' : s.state === 'checking' ? ' (checks)' : ''}`, status: status(s) })),
+      ...job.steps.map((s) => ({ text: `${s.title} · ${s.state === 'skipped' ? 'skipped' : cfg.roles[s.currentRole]?.name ?? s.currentRole}${s.state === 'reviewing' ? ' (in review)' : s.state === 'checking' ? ' (checks)' : ''}`, status: status(s) })),
       ...(job.steps.length ? [{ text: 'Final checks and sign-off', status: job.state === 'accepting' ? 'doing' : ['awaiting_ship_card', 'shipping', 'done'].includes(job.state) ? 'done' : 'todo' }] : [])];
   }
   const showRow = (job) => {
@@ -92,8 +100,8 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   return {
     // ports.card: put a job's card in the chat.
     card({ id, job, kind, data, choices }) {
-      const { question, details } = describe(job, kind, data), options = labelsFor(kind, choices, job.lane);
-      open.set(id, { job: job.id, kind, options });
+      const { question, details } = describe(job, kind, data), options = labelsFor(kind, choices, job.lane, data);
+      open.set(id, { job: job.id, kind, options, whole: !!data?.whole });
       publish('main', ev('ask.question', { askId: id, kind: 'question', question, options: options.map(([label]) => label), details }, { id, dataClass: job.local ? 'student' : 'normal' })); // a student-data job's cards never reach a cloud engine
     },
     // An answer from the chat (or the phone) to a pipeline card. Typed words on a plan card mean "change it like this".
@@ -121,10 +129,11 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       const opts = c.options ?? CHOICES[c.kind];
       if (choice != null) { pick = opts.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('That is not one of the choices.'), { status: 400 }); }
       else if (c.kind === 'plan' && String(text ?? '').trim()) { pick = 'change'; note = String(text).trim().slice(0, 2000); }
+      else if (c.kind === 'adjust' && String(text ?? '').trim()) { pick = 'decline'; note = String(text).trim().slice(0, 2000); } // typed words on a change card: not that, this
       else if (c.kind === 'blocked' && opts.some(([, v]) => v === 'replan') && String(text ?? '').trim()) { pick = 'replan'; note = String(text).trim().slice(0, 2000); } // typed words on a stuck job: re-plan it like this
       else throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
       open.delete(askId);
-      const label = pick === 'change' ? `Change: ${note}` : note ? `Re-plan: ${note}` : choice;
+      const label = pick === 'change' ? `Change: ${note}` : pick === 'decline' && note ? `Instead: ${note}` : note ? `${c.whole ? 'Re-plan' : 'Adjust'}: ${note}` : choice;
       publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) }));
       // The runner may take a while (a commit, a ship); the answer is in, so the chat doesn't wait for it.
       control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`); });
@@ -161,6 +170,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     progress(job, change) {
       const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local }); // a student-data job's lines stay marked
       if (change.type === 'card-retired') { this.retire(change.card, change.why ?? 'Shown again below (Neon restarted).'); return; }
+      if (change.type === 'amended') { showRow(job); say(cut(`Job ${j}, plan v${change.version}: ${change.ops}, because ${change.reason}`, 700)); return; }
       if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }

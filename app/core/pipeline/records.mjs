@@ -31,7 +31,7 @@ export function createRecords({ goals, board = null, file, log = () => {} }) {
 
   async function leftoverCard(job, rec, goal) {
     if (!board) return;
-    const left = job.steps.filter((s) => s.state !== 'passed');
+    const left = job.steps.filter((s) => s.state !== 'passed' && s.state !== 'skipped');
     const unfinished = [...left.map((s) => rec.steps[s.id]), ...(ACCEPTED.includes(job.state) ? [] : [rec.accept])].filter(Boolean);
     const why = job.outcome?.text ?? (job.blocked?.reason ?? 'it ended before finishing');
     const project = await projectFor(job.repo);
@@ -74,7 +74,7 @@ export function createRecords({ goals, board = null, file, log = () => {} }) {
     if (added) { const o = goals.get(rec.goalId).objectives.find((x) => x.id === rec.accept); if (o && !o.done) { goals.removeObjective(rec.goalId, rec.accept); rec.accept = goals.addObjective(rec.goalId, 'Final checks and sign-off').id; } }
     goal = goals.get(rec.goalId);
     const want = (objId, done) => { const o = goal.objectives.find((x) => x.id === objId); if (o && o.done !== done) goals.updateObjective(rec.goalId, objId, { done }); };
-    for (const s of job.steps) want(rec.steps[s.id], s.state === 'passed');
+    for (const s of job.steps) want(rec.steps[s.id], s.state === 'passed' || s.state === 'skipped'); // skipped: the orchestrator found it isn't needed
     want(rec.accept, ACCEPTED.includes(job.state));
     if (job.state === 'done' && !rec.closed) { goals.update(rec.goalId, { status: 'done' }); rec.closed = true; }
     let made = null;

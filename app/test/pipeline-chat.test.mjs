@@ -43,7 +43,7 @@ test('/job in the chat: the message, a planning note, the plan card with roles a
   assert.equal(card.data.question, `Plan for job ${id.slice(4)}: Add greet(name)`);
   assert.deepEqual(card.data.options, ['Approve', 'Approve, but ask before shipping', 'Cancel']);
   assert.match(card.data.details.join('\n'), /1\. Add greet — Coder \(Local model \(direct\) strata\), Code, one file; files: src\/greet.js; checks: node --test test\/greet.test.js, diff_scope; reviewed/);
-  assert.match(card.data.details.join('\n'), /Then: npm test/); assert.match(card.data.details.at(-1), /To change the plan, type what should change/);
+  assert.match(card.data.details.join('\n'), /Done means: npm test/); assert.match(card.data.details.at(-1), /^Approving lets Neon adjust the steps as the job goes.*changing what "done" means, asks you again\. To change the plan now, type what should change\.$/);
   await assert.rejects(w.chat.answer(card.data.askId, { choice: 'Ship it now' }, 'owner'), /not one of the choices/);
   assert.deepEqual(await w.chat.answer(card.data.askId, { choice: 'Approve' }, 'owner'), { ok: true, text: 'Approve' });
   await w.control.settled(id);
@@ -182,5 +182,5 @@ test('the chat says when a job goes local because of student data; a card after 
   assert.equal(m.dataClass, 'student', 'a local job\'s lines stay out of cloud engines\' catch-up');
   w.chat.card({ id: 'pcard-r2', job: { ...job, local: false }, kind: 'blocked', data: { reason: 'The re-plan of step s1 failed', repeat: 1, after: 'retry', lane: 'job' }, choices: ['replan', 'cancel'] });
   const c = w.of('ask.question').at(-1).data;
-  assert.deepEqual(c.options, ['Re-plan around it', 'Cancel the job']); assert.equal(c.details[0], 'Retry already ran this again and it ended the same way, so it\'s off.');
+  assert.deepEqual(c.options, ['Adjust the plan', 'Cancel the job'], 'a job with a plan adjusts it'); assert.equal(c.details[0], 'Retry already ran this again and it ended the same way, so it\'s off.');
 });

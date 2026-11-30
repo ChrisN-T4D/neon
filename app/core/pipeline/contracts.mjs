@@ -1,6 +1,7 @@
 // What a model hands back to the pipeline. Every hand-off is a submit_* tool call checked against a schema here, then
 // against the pipeline's rules (checkPlan, checkScope, checkDiff). Code acts only on a valid submission; anything else
 // goes back to the model as a list of errors. Plan: docs/NEON-PIPELINE-PLAN.md ("Contracts", "Lanes").
+import { posix } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { CODE_KINDS, STEP_KINDS, isLocalRole } from './config.mjs';
 
@@ -17,6 +18,19 @@ const CHECK = {
   },
 };
 
+const STEP = {
+  type: 'object', additionalProperties: false, required: ['id', 'kind', 'title', 'spec', 'checks'],
+  properties: {
+    id: ID, kind: { enum: [...STEP_KINDS] }, title: TEXT(200), spec: TEXT(20000, 'Exact behaviour: names, signatures, inputs and outputs'),
+    files: { type: 'array', maxItems: 50, items: PATH, description: 'Every file the step may change. Code steps must list them; one-file code lists exactly one.' },
+    depends_on: { type: 'array', maxItems: 40, items: ID, description: 'Steps that must pass first; they must come earlier in the list' },
+    review: { type: 'boolean', description: 'Ask for review even when the step kind is not reviewed by default' },
+    checks: { type: 'array', minItems: 1, maxItems: 10, items: CHECK },
+  },
+};
+const SCOPE_ENTRY = TEXT(300, 'A folder ending in "/" (app/core/), a single file, or "." for the whole repo; relative to the repo root');
+const ADJUST_TYPES = ['retry', 'edit_step', 'add_step', 'skip_step', 'ask_user', 'give_up', 'change_done', 'expand_scope'];
+
 export const SCHEMAS = {
   submit_plan: {
     type: 'object', additionalProperties: false, required: ['goal', 'repo', 'steps', 'ship'],
@@ -24,16 +38,10 @@ export const SCHEMAS = {
       goal: TEXT(2000, 'What the job is for, in a sentence or two'),
       repo: TEXT(500, 'Absolute path of the repo the job works in'),
       replaces: { ...ID, description: 'Only when re-planning one failing step: the id of the step these steps replace' },
-      steps: { type: 'array', minItems: 1, maxItems: 40, items: {
-        type: 'object', additionalProperties: false, required: ['id', 'kind', 'title', 'spec', 'checks'],
-        properties: {
-          id: ID, kind: { enum: [...STEP_KINDS] }, title: TEXT(200), spec: TEXT(20000, 'Exact behaviour: names, signatures, inputs and outputs'),
-          files: { type: 'array', maxItems: 50, items: PATH, description: 'Every file the step may change. Code steps must list them; one-file code lists exactly one.' },
-          depends_on: { type: 'array', maxItems: 40, items: ID, description: 'Steps that must pass first; they must come earlier in the list' },
-          review: { type: 'boolean', description: 'Ask for review even when the step kind is not reviewed by default' },
-          checks: { type: 'array', minItems: 1, maxItems: 10, items: CHECK },
-        } } },
-      final_checks: { type: 'array', maxItems: 10, items: CHECK, description: 'Checks for the whole job once every step passes, for example the full test suite' },
+      steps: { type: 'array', minItems: 1, maxItems: 40, items: STEP },
+      final_checks: { type: 'array', maxItems: 10, items: CHECK, description: 'The definition of done: checks for the whole job once every step passes, for example the full test suite. Only the user can change them later.' },
+      scope: { type: 'object', additionalProperties: false, required: ['paths'], description: 'Where the job may work. Inside it Neon lets the plan be adjusted as the job goes (steps added, files added) without asking again. Default: the folders of the files your steps change.',
+        properties: { paths: { type: 'array', minItems: 1, maxItems: 20, items: SCOPE_ENTRY } } },
       ship: { type: 'object', additionalProperties: false, required: ['profile'], properties: { profile: TEXT(100, 'The repo\'s ship profile'), push: { type: 'boolean' }, deploy: { type: 'boolean' } } },
     },
   },
@@ -51,6 +59,29 @@ export const SCHEMAS = {
       step: { ...ID, description: 'The step id (optional: your key already says which step)' }, verdict: { enum: ['pass', 'fail'] },
       defects: { type: 'array', maxItems: 50, items: { type: 'object', additionalProperties: false, required: ['severity', 'what'], properties: {
         file: PATH, line: { type: 'integer', minimum: 1 }, severity: { enum: ['blocker', 'major', 'minor'] }, what: TEXT(1000) } } },
+    },
+  },
+  submit_adjust: {
+    type: 'object', additionalProperties: false, required: ['reason', 'actions'],
+    properties: {
+      reason: TEXT(1500, 'What went wrong, and why these changes get the job past it'),
+      actions: { type: 'array', minItems: 1, maxItems: 8, items: {
+        type: 'object', additionalProperties: false, required: ['type'],
+        properties: {
+          type: { enum: ADJUST_TYPES },
+          step: { ...ID, description: 'retry, edit_step, skip_step: which step' },
+          guidance: TEXT(4000, 'retry: what the worker should do differently this time'),
+          use_fallback: { type: 'boolean', description: 'retry: give the step to its role\'s fallback (another engine)' },
+          title: TEXT(200, 'edit_step: a new title'), spec: TEXT(20000, 'edit_step: the full new spec'),
+          files: { type: 'array', maxItems: 50, items: PATH, description: 'edit_step: the step\'s full new file list' },
+          checks: { type: 'array', minItems: 1, maxItems: 10, items: CHECK, description: 'edit_step: the step\'s full new checks. A changed or removed check is confirmed by a reviewer on another engine before it counts.' },
+          new_step: STEP, after: { ...ID, description: 'add_step: put the new step after this one (default: at the end)' },
+          why: TEXT(1000, 'skip_step, give_up, change_done, expand_scope: why'),
+          question: TEXT(2000, 'ask_user: the question for the user'),
+          final_checks: { type: 'array', maxItems: 10, items: CHECK, description: 'change_done: the new final checks. Only the user can approve this.' },
+          paths: { type: 'array', maxItems: 20, items: SCOPE_ENTRY, description: 'expand_scope: folders or files to add to where the job may work' },
+          commands: { type: 'array', maxItems: 10, items: TEXT(500), description: 'expand_scope: check commands that use programs the plan never ran' },
+        } } },
     },
   },
   submit_acceptance: { type: 'object', additionalProperties: false, required: ['accept', 'reasons'], properties: { accept: { type: 'boolean' }, reasons: TEXT(4000) } },
@@ -81,6 +112,7 @@ const DESCRIPTIONS = {
   submit_plan: 'Hand your plan for this job to Neon. Give each step a kind; Neon picks the role for each kind, so don\'t name one. Neon checks the plan: if it is rejected you get the errors and can call this again. When it is accepted, end your turn.',
   submit_result: 'Hand your finished step to Neon. Neon runs the step\'s checks itself; you can\'t mark your own work as passed. When it is accepted, end your turn.',
   submit_review: 'Hand your review verdict to Neon: pass, or fail with a list of defects (each with a severity and what is wrong). A fail needs at least one defect.',
+  submit_adjust: 'Adjust the job\'s plan so it gets past what went wrong. Pick actions: retry (with guidance, optionally on the fallback engine), edit_step, add_step, skip_step, or, only when you can\'t go on yourself, ask_user, give_up, change_done (the final checks) or expand_scope. Neon checks them: changes inside the job\'s scope apply at once; a changed check waits for a reviewer; anything outside the scope, and the final checks, wait for the user. If it is rejected you get the errors and can call this again. When it is accepted, end your turn.',
   submit_acceptance: 'Tell Neon whether the finished job does what it was for, after reading the result and the check output. Sign-off can\'t overrule a failed check.',
   submit_scope: 'Before editing anything, declare the quick fix\'s scope: the files you will change, about how many lines, and whether it needs a new package or a migration. Neon checks it against the quick-fix limits; if it is too big, the fix becomes a job and you stop.',
   submit_brief: 'Write down what the brainstorm settled: the goal, the decisions, the open questions, and whether it looks like a quick fix or a job. Neon shows it to the user before anything is built.',
@@ -126,6 +158,50 @@ export function shellExpansions(cmd, depth = 0) {
 }
 const expansionError = (where, run, ex) => `${where}: in \`${run}\` the shell replaces ${[...new Set(ex)].join(', ')} inside double quotes before the command runs, so the check looks for something else and can never pass. To match text literally, put it in single quotes (and use grep -F), without an sh -c wrapper: the check already runs in a shell. For example: grep -nF 'KEY: \${KEY:-default}' file`;
 
+// ---- the job's scope (where it may work), core/pipeline/envelope.mjs uses these too. A folder ends with "/"; "." is the repo.
+export function scopeOf(plan) {
+  const given = plan?.scope?.paths;
+  if (Array.isArray(given) && given.length) return [...new Set(given.map((p) => (p === '' || p === './' ? '.' : p)))];
+  const out = new Set();
+  for (const s of plan?.steps ?? []) for (const f of s.files ?? []) { const d = posix.dirname(f); out.add(d === '.' ? f : `${d}/`); }
+  return [...out].filter((p) => ![...out].some((q) => q !== p && q.endsWith('/') && p.startsWith(q))).sort(); // a folder inside another adds nothing
+}
+export const inScope = (file, scope) => cleanPath(file) && scope.some((p) => p === '.' || p === file || (p.endsWith('/') && file.startsWith(p)));
+export const scopeEntryOk = (p) => p === '.' || (p.endsWith('/') ? cleanPath(p.slice(0, -1)) : cleanPath(p));
+
+// One step against the pipeline's rules (a plan's, or one an adjustment adds or edits). known: ids it may depend on.
+// Returns { errors, step } with the role Neon assigned and the checks Neon adds.
+export function checkStep(s, { pipeline, local = false, isWalled = () => null, known = new Set(), where = `Step ${s.id}` }) {
+  const errors = [], err = (t) => errors.push(t);
+  for (const d of s.depends_on ?? []) if (!known.has(d)) err(`${where} depends on ${d}, which isn't an earlier step. List steps in the order they run.`);
+  const role = pipeline.routes[s.kind];
+  if (!role || !pipeline.roles[role]) err(`${where}: no role does ${s.kind} steps.`);
+  else if (local && !isLocalRole(pipeline, role)) err(`${where}: this job touches student data, so it must stay local, but ${s.kind} steps go to ${pipeline.roles[role].name}, a cloud role.`);
+  const files = s.files ?? [];
+  for (const f of files) {
+    if (!cleanPath(f)) err(`${where}: "${f}" must be a path inside the repo (relative, no "..").`);
+    else { const w = isWalled(f); if (w) err(`${where}: ${f} is behind a wall (${w}).`); }
+  }
+  if (new Set(files).size !== files.length) err(`${where}: a file is listed twice.`);
+  if (CODE_KINDS.includes(s.kind) && !files.length) err(`${where}: a ${s.kind} step must list the files it changes.`);
+  if (s.kind === 'code1' && files.length > 1) err(`${where}: a one-file code step lists exactly one file (use codeN for several).`);
+  for (const c of s.checks) if (c.type === 'command' && !c.run) err(`${where}: a command check needs "run".`);
+  for (const c of s.checks) if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) err(expansionError(where, c.run, ex)); }
+  if (!s.checks.some((c) => c.type !== 'diff_scope')) err(`${where}: add a check that proves the step worked (a command, or nonempty).`);
+  if (CODE_KINDS.includes(s.kind) && !s.checks.some((c) => c.type === 'command')) err(`${where}: a code step needs at least one command check (a test or build).`);
+  const checks = s.checks.filter((c) => c.type !== 'diff_scope').map((c) => ({ ...c, ...(c.type === 'command' ? { expect_exit: c.expect_exit ?? 0 } : {}) }));
+  if (files.length) checks.push({ type: 'diff_scope' }); // Neon adds it: a step that lists files may change only those
+  return { errors, step: { id: s.id, kind: s.kind, role, title: s.title, spec: s.spec, files, depends_on: s.depends_on ?? [], review: pipeline.review.includes(s.kind) || s.review === true, checks } };
+}
+export function checkFinalChecks(list, where = 'A final check') {
+  const errors = [];
+  for (const c of list ?? []) {
+    if (c.type === 'command' && !c.run) errors.push(`${where}: a command check needs "run".`);
+    if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) errors.push(expansionError(where, c.run, ex)); }
+  }
+  return errors;
+}
+
 // The pipeline's rules for a plan, beyond its schema. `isWalled(path)` returns a reason when a file is behind a wall
 // (secrets; student data unless the job is local-only). `replan` is { stepId, existingIds } when re-planning one step.
 // Returns { errors, steps } where each step has the role Neon assigned and the checks Neon adds.
@@ -139,31 +215,16 @@ export function checkPlan(plan, { pipeline, local = false, isWalled = () => null
   if (!replan && plan.steps.length > pipeline.budget.steps) err(`The plan has ${plan.steps.length} steps; the limit for one job is ${pipeline.budget.steps}.`);
   const steps = [];
   for (const s of plan.steps) {
-    const where = `Step ${s.id}`;
-    if (seen.has(s.id) || ids.has(s.id)) err(`${where}: the id is used twice.`);
-    for (const d of s.depends_on ?? []) if (!seen.has(d) && !ids.has(d)) err(`${where} depends on ${d}, which isn't an earlier step. List steps in the order they run.`);
-    seen.add(s.id);
-    const role = pipeline.routes[s.kind];
-    if (!role || !pipeline.roles[role]) err(`${where}: no role does ${s.kind} steps.`);
-    else if (local && !isLocalRole(pipeline, role)) err(`${where}: this job touches student data, so it must stay local, but ${s.kind} steps go to ${pipeline.roles[role].name}, a cloud role.`);
-    const files = s.files ?? [];
-    for (const f of files) {
-      if (!cleanPath(f)) err(`${where}: "${f}" must be a path inside the repo (relative, no "..").`);
-      else { const w = isWalled(f); if (w) err(`${where}: ${f} is behind a wall (${w}).`); }
-    }
-    if (new Set(files).size !== files.length) err(`${where}: a file is listed twice.`);
-    if (CODE_KINDS.includes(s.kind) && !files.length) err(`${where}: a ${s.kind} step must list the files it changes.`);
-    if (s.kind === 'code1' && files.length > 1) err(`${where}: a one-file code step lists exactly one file (use codeN for several).`);
-    for (const c of s.checks) if (c.type === 'command' && !c.run) err(`${where}: a command check needs "run".`);
-    for (const c of s.checks) if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) err(expansionError(where, c.run, ex)); }
-    if (!s.checks.some((c) => c.type !== 'diff_scope')) err(`${where}: add a check that proves the step worked (a command, or nonempty).`);
-    if (CODE_KINDS.includes(s.kind) && !s.checks.some((c) => c.type === 'command')) err(`${where}: a code step needs at least one command check (a test or build).`);
-    const checks = s.checks.filter((c) => c.type !== 'diff_scope').map((c) => ({ ...c, ...(c.type === 'command' ? { expect_exit: c.expect_exit ?? 0 } : {}) }));
-    if (files.length) checks.push({ type: 'diff_scope' }); // Neon adds it: a step that lists files may change only those
-    steps.push({ id: s.id, kind: s.kind, role, title: s.title, spec: s.spec, files, depends_on: s.depends_on ?? [], review: pipeline.review.includes(s.kind) || s.review === true, checks });
+    if (seen.has(s.id) || ids.has(s.id)) err(`Step ${s.id}: the id is used twice.`);
+    const r = checkStep(s, { pipeline, local, isWalled, known: new Set([...seen, ...ids]) });
+    seen.add(s.id); errors.push(...r.errors); steps.push(r.step);
   }
-  for (const c of plan.final_checks ?? []) if (c.type === 'command' && !c.run) err('A final command check needs "run".');
-  for (const c of plan.final_checks ?? []) if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) err(expansionError('A final check', c.run, ex)); }
+  errors.push(...checkFinalChecks(plan.final_checks));
+  if (plan.scope) {
+    const scope = plan.scope.paths;
+    for (const p of scope) if (!scopeEntryOk(p)) err(`Scope: "${p}" must be a folder ending in "/", a file, or "." (relative, no "..").`);
+    for (const st of plan.steps) for (const f of st.files ?? []) if (cleanPath(f) && !inScope(f, scope)) err(`Step ${st.id}: ${f} is outside the plan's scope (${scope.join(', ')}). Add its folder to scope.paths.`);
+  }
   return { errors, steps };
 }
 

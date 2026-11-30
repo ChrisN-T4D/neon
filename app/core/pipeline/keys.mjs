@@ -14,6 +14,7 @@ export const TOOLSETS = Object.freeze({
   accept: [...READ_TOOLS, 'submit_acceptance'],
   work: [...READ_TOOLS, ...EDIT_TOOLS, 'submit_result'],
   review: [...READ_TOOLS, 'submit_review'],
+  adapt: [...READ_TOOLS, 'submit_adjust'], // the orchestrator adjusting a running job's plan: it reads, it never writes
   scope: [...READ_TOOLS, 'submit_scope'],
   fix: [...READ_TOOLS, ...EDIT_TOOLS, 'submit_result'],
   think: [...READ_TOOLS, 'submit_brief'],

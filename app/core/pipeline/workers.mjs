@@ -8,7 +8,7 @@
 // Agent worker (Claude Code, Codex, OpenCode, Qwen, Antigravity): the engine runs headless with an engine config built
 // around this run's key, so it reaches only its run's tools, behind the fence. Its built-in tools are off, as in chat.
 import { redact } from '../policy/policy.mjs';
-import { promptFor } from './prompts.mjs';
+import { checkChangeText, promptFor } from './prompts.mjs';
 import { SUBMIT_TOOLS } from './contracts.mjs';
 
 const TEXT_SYSTEM = 'You are a careful programmer doing exactly one task. Output only what the format asks for: no preamble, no commentary, no markdown fences around the format.';
@@ -47,7 +47,7 @@ export function createTextWorker({ llm, readFile, submit, fetchImpl = fetch, tim
     const s = task.step, files = [];
     for (const f of s.files) { let content = null; try { content = await readFile(task.device, `${task.root}/${f}`); } catch { /* a new file */ } files.push({ path: f, content }); }
     const cmds = s.checks.filter((c) => c.type === 'command').map((c) => c.run);
-    const prompt = `Task: ${s.title}\n\n${s.spec}\n\nThe overall goal: ${task.goal}\n${cmds.length ? `It must pass: ${cmds.join(' ; ')} (run from the repo root).\n` : ''}${task.defects?.length ? `\nYour previous attempt failed. Fix exactly these:\n${task.defects.map((d) => `- ${d.what}`).join('\n')}\n` : ''}
+    const prompt = `Task: ${s.title}\n\n${s.spec}\n\nThe overall goal: ${task.goal}\n${cmds.length ? `It must pass: ${cmds.join(' ; ')} (run from the repo root).\n` : ''}${task.defects?.length ? `\nYour previous attempt failed. Fix exactly these:\n${task.defects.map((d) => `- ${d.what}`).join('\n')}\n` : ''}${task.guidance ? `\nGuidance for this attempt:\n${task.guidance}\n` : ''}
 Current files (a file marked NEW does not exist yet):
 ${files.map((f) => `--- ${f.path}${f.content === null ? ' (NEW)' : ''} ---\n${f.content ?? ''}`).join('\n')}
 
@@ -70,6 +70,11 @@ You may only change: ${s.files.join(', ')}.`;
     }
   }
   async function review({ job, task, scope, signal }) {
+    if (task.checkChange) { // a changed check (adjust.mjs): does it still prove the step?
+      const text = await ask([{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: `${checkChangeText(task)}\n\nAnswer with one JSON object only: {"verdict":"pass"|"fail","defects":[{"severity":"blocker"|"major"|"minor","what":"..."}]}` }], signal);
+      const v = parseVerdict(text); if (!v) throw new Error('the local model\'s review was not a JSON verdict');
+      return void await submit(scope, 'submit_review', { verdict: v.verdict, defects: v.defects.filter((d) => d && typeof d.what === 'string').map((d) => ({ severity: ['blocker', 'major', 'minor'].includes(d.severity) ? d.severity : 'major', what: String(d.what).slice(0, 1000) })) });
+    }
     const what = task.step ? `Step: ${task.step.title}\nSpec:\n${task.step.spec}` : `Quick fix: ${task.request?.text}`;
     const text = await ask([{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: `${what}\n\nThe author says: ${task.summary ?? ''}\n\nThe change:\n${task.patch || JSON.stringify(task.diff)}\n\nReview it against the spec. Answer with one JSON object only: {"verdict": "pass" | "fail", "defects": [{"severity": "blocker" | "major" | "minor", "what": "...", "file": "...", "line": 1}]}. Fail only for blocker or major defects.` }], signal);
     const v = parseVerdict(text); if (!v) throw new Error('the local model\'s review was not a JSON verdict');

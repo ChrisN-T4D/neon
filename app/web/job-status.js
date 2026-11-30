@@ -16,8 +16,8 @@
   };
   const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
   const QUIET_S = 300; // no tool call for this long: the dot turns amber (a long think is possible, so it says "quiet", not "stuck")
-  const CARD = { plan: 'plan', delta: 'plan change', ship: 'ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build' };
-  const STATE = { planning: 'Planning', replanning: 'Re-planning a step', awaiting_plan_card: 'Plan ready', executing: 'Working', awaiting_delta_card: 'Plan change ready',
+  const CARD = { plan: 'plan', delta: 'plan change', adjust: 'plan change', ship: 'ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build' };
+  const STATE = { planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', executing: 'Working', awaiting_delta_card: 'Plan change ready',
     accepting: 'Final checks', awaiting_ship_card: 'Ready to ship', shipping: 'Shipping', blocked: 'Stuck', scoping: 'Sizing the fix', fixing: 'Fixing', fix_checking: 'Checking the fix',
     fix_reviewing: 'Reviewing the fix', awaiting_diff_card: 'Fix ready', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', stopped: 'Stopped' };
 
@@ -68,11 +68,12 @@
       rows.push(el('div', { class: 'jp-top' }, el('i', { class: `dot k-${p.k}`, 'aria-hidden': 'true' }), el('b', { text: `${noun(j)} ${shortId(j.id)}` }), el('span', { text: ` ${p.name}${p.since && p.k !== 'you' ? ` · ${dur(ageS(p.since))}` : ''}` }), j.local ? el('span', { class: 'jp-tag', text: 'local only' }) : null));
       if (j.title) rows.push(el('div', { class: 'jp-title', text: j.title }));
       if (r) {
-        const what = { plan: 'planning', work: 'doing a step', review: 'reviewing', accept: 'signing off', scope: 'sizing', fix: 'fixing' }[r.purpose] ?? r.purpose;
+        const what = { plan: 'planning', adapt: 'adjusting the plan', work: 'doing a step', review: 'reviewing', accept: 'signing off', scope: 'sizing', fix: 'fixing' }[r.purpose] ?? r.purpose;
         rows.push(el('div', { text: `${r.role} on ${r.engine ?? '?'}${r.model && r.model !== 'default' ? ` (${r.model})` : ''}, ${what} for ${dur(ageS(r.startedAt))}` }));
         rows.push(el('div', { class: p.k === 'quiet' ? 'jp-warn' : '', text: r.calls ? `${r.calls} tool call${r.calls === 1 ? '' : 's'}; the last, ${r.lastTool}, ${dur(ageS(r.lastAt))} ago${p.k === 'quiet' ? '. Quiet for a while: it may be thinking a long time, or stalled.' : ''}` : `No tool calls yet${p.k === 'quiet' ? `, ${dur(p.quiet)} in: it may be stalled` : ''}.` }));
         if (r.purpose === 'plan' && (j.planTries || r.rejected)) rows.push(el('div', { class: 'jp-warn', text: `Plans turned down so far: ${Math.max(j.planTries, r.rejected)} of 3${r.lastRejection ? `. Last reason: ${r.lastRejection}` : ''}` }));
       }
+      if (j.plan && (j.plan.version > 1 || j.plan.adjustments)) rows.push(el('div', { text: `Plan v${j.plan.version}, adjusted ${j.plan.adjustments} time${j.plan.adjustments === 1 ? '' : 's'}${j.plan.last ? `. Last change: ${j.plan.last.ops}, because ${j.plan.last.reason}` : ''}` }));
       if (j.steps.total) rows.push(el('div', { text: `Steps: ${j.steps.done} of ${j.steps.total} done${j.steps.current ? `; now ${j.steps.current.title}${j.steps.current.state !== 'running' ? ` (${j.steps.current.state === 'checking' ? 'checks' : 'review'})` : ''}` : ''}` }));
       if (j.op && !r) rows.push(el('div', { text: `Neon is ${({ check_step: 'running the step\'s checks', check_fix: 'running the fix\'s checks', final_checks: 'running the final checks', commit: 'committing', ship: 'shipping', 'neon-swap': 'restarting onto the new image' })[j.op] ?? j.op}.` }));
       if (j.card) rows.push(el('div', { class: 'jp-you', text: `Waiting on you: the ${CARD[j.card.kind] ?? j.card.kind} card in the chat.` }));

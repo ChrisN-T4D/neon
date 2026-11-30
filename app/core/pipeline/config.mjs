@@ -43,6 +43,7 @@ export const DEFAULT_PIPELINE = Object.freeze({
   routes: { code1: 'coder', codeN: 'codexcoder', boiler: 'coder', tests: 'coder', tables: 'coder', docs: 'coder', ui: 'designer', writing: 'designer', research: 'researcher' },
   review: ['code1', 'codeN', 'tests', 'ui'],
   replans: 1,
+  adjust: 6, // how many times the orchestrator may adjust one job's plan (the user asking always gets one more)
   budget: { steps: 12, cloud: 20, hours: 2 },
   shipDefault: 'auto',
   fix: { files: 3, lines: 60, minutes: 15, review: 'auto' },
@@ -106,6 +107,7 @@ export function validatePipeline(cfg, { down = {} } = {}) {
   for (const k of review) if (!STEP_KINDS.includes(k)) add('error', 'reviewer', `Review lists an unknown step kind (${k}).`);
   const n = (v, a, b) => Number.isInteger(v) && v >= a && v <= b;
   if (!n(cfg.replans, 0, 2)) add('error', 'checks', 'Re-plans must be 0, 1 or 2.');
+  if (cfg.adjust != null && !n(cfg.adjust, 1, 20)) add('error', 'checks', 'Plan adjustments per job must be 1 to 20.');
   if (!n(cfg.budget?.steps, 1, 40) || !n(cfg.budget?.cloud, 1, 100) || !n(cfg.budget?.hours, 1, 12)) add('error', 'exec', 'Job limits: 1-40 steps, 1-100 cloud runs, 1-12 hours.');
   if (!['auto', 'ask'].includes(cfg.shipDefault)) add('error', 'card', 'The plan card default must be auto or ask.');
   const F = cfg.fix ?? {};

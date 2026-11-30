@@ -16,6 +16,17 @@ const redoText = (task) => {
 
 const COMMON = 'You are one part of Neon\'s build pipeline. Neon\'s code runs the flow: it hands you one bounded task, checks what you hand back, and decides what happens next. You have only the tools listed for this run; anything else is refused. Nobody is watching this run live and nobody will answer questions: do the task, hand in the result with your submit tool, then end your turn.';
 
+// The question for a reviewer when the orchestrator changed a step's checks (also used by the local text worker).
+export function checkChangeText(task) {
+  return `The orchestrator changed how ${task.checkChange.length === 1 ? 'a step is' : 'some steps are'} checked, while adjusting the plan of this job: ${task.goal}
+Its reason: ${task.reason}
+
+${task.checkChange.map((c) => `Step ${c.step}: ${c.title}\nSpec:\n${c.spec}\nChecks before:\n${list(c.before)}\nChecks now:\n${list(c.after)}`).join('\n\n')}
+${task.root ? `\nThe job's working copy is ${task.root} on device ${task.device} (read_file, list_dir) if you need it.` : ''}
+Do the new checks still prove that the step does what its spec says? A broken check (one that could never pass, or tests the wrong thing) may be replaced. A check made weaker so that wrong work would pass may not.
+Call submit_review: "pass" if the new checks are sound, or "fail" with defects saying what they would let through.`;
+}
+
 export function promptFor(purpose, { job, task, role }) {
   const where = task.root ? `The job's working copy of the repo is ${task.root} on device ${task.device}. Always use full paths inside it.` : '';
   switch (purpose) {
@@ -32,7 +43,8 @@ export function promptFor(purpose, { job, task, role }) {
 - Every step needs a check that proves it worked: a command Neon runs from the repo root (a test or build), or "nonempty". Code steps need at least one command check. Write the tests as steps too when they don't exist.
 - Check commands already run in a shell. To look for text that contains $ (like \${VAR:-default}), use single quotes and grep -F, with no sh -c wrapper: inside double quotes the shell would replace it first.
 - Steps run in order; depends_on names earlier steps only.
-- final_checks run once every step has passed (for example the full test suite).
+- final_checks run once every step has passed (for example the full test suite). They are the definition of done: once the user approves the plan, only they can change them.
+- scope (optional) says where the job may work: folders ending in "/" and single files. Inside it the plan can be adjusted as the job goes without asking the user again (a step added or split, a file added), so give it the room the job will need, and no more. Without it, the scope is the folders of the files your steps change.
 - ship names the repo's ship profile (use the repo's directory name if you don't know one). Shipping happens only after the user approves the plan.
 - The user sees the whole plan (steps, files, commands, ship) on one card and approves it once. Keep it as small as the request allows.
 - repo is the absolute path of the top folder of a git repository (where \`git rev-parse --show-toplevel\` points). Neon makes the job's working copy from its last commit, and checks this before the user sees the plan.
@@ -47,7 +59,7 @@ Files you may change (write the FULL new contents with write_file, device ${task
 ${list(s.files.map((f) => `${task.root}/${f}`))}
 Commands you may run with run_command (device ${task.device}; they run from the repo root): ${cmds.length ? cmds.join(' | ') : 'none'}
 Read anything you need with read_file and list_dir. Neon runs the step's checks itself after you hand in: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}.
-The job's goal: ${task.goal}${task.done?.length ? `\nSteps already done:\n${list(task.done.map((d) => `${d.id} ${d.title}: ${d.summary ?? ''}`))}` : ''}${defectsText(task.defects)}
+The job's goal: ${task.goal}${task.done?.length ? `\nSteps already done:\n${list(task.done.map((d) => `${d.id} ${d.title}: ${d.summary ?? ''}`))}` : ''}${defectsText(task.defects)}${task.guidance ? `\n\nGuidance from the orchestrator for this attempt:\n${task.guidance}` : ''}
 
 When the change is written, call submit_result with a short summary, then end your turn.` };
     }
@@ -69,6 +81,7 @@ Find where the change belongs (read_file, list_dir). Don't change anything: you 
 A quick fix is at most ${job.fixLimits.files} files and ${job.fixLimits.lines} lines, with no new packages and no migrations. If it's bigger, say so honestly: Neon turns it into a planned job, which is the right outcome for a big change.${defectsText(task.defects)}` };
     }
     case 'review': {
+      if (task.checkChange) return { system: `${COMMON}\n\nYou are the reviewer. The orchestrator changed how a step is checked; you decide whether the new check still proves the work. You can read but not change anything.`, prompt: checkChangeText(task) };
       const system = `${COMMON}\n\nYou are the reviewer. You check someone else's change against its spec. You can read but not change anything.`;
       const what = task.step ? `Step ${task.step.id}: ${task.step.title}\nSpec:\n${task.step.spec}\nFiles: ${task.step.files.join(', ')}` : `Quick fix: ${task.request?.text}\nDeclared: ${task.scope?.change}`;
       return { system, prompt: `${what}\n\nThe author says: ${task.summary ?? ''}\n\nThe change (git diff):\n${task.patch || json(task.diff)}\n\n${task.root ? `The working copy is ${task.root} on device ${task.device} (read_file, list_dir) if you need more context.\n` : ''}Neon's own checks (tests, scope) already passed. Look for what they would miss: wrong behaviour against the spec, bugs, security problems, broken edge cases.
@@ -78,6 +91,33 @@ Call submit_review: "pass", or "fail" with defects (severity blocker | major | m
       const system = `${COMMON}\n\nYou are the orchestrator, signing off a finished job.`;
       const where = task.root ? `\n\nWhere the work is: the job's own working copy, ${task.root} on device ${task.device} (git branch ${task.branch}). The repo's usual checkout (${task.repo}) is deliberately left untouched: the work only lands there when the job ships, after you sign off. So read the files in ${task.root}, not in ${task.repo}.` : '';
       return { system, prompt: `The job: ${task.goal}\n\nEvery step passed its checks and review:\n${list(task.steps.map((s) => `${s.id} ${s.title}${s.files?.length ? ` (${s.files.join(', ')})` : ''}: ${s.summary ?? ''}`))}\nFinal checks passed: ${task.final_checks.join(' | ') || 'none'}.${where}\n\nRead the result if you need to. Does the job do what it was for? Call submit_acceptance with accept true or false and your reasons. A false sends it to the user, not back to work.` };
+    }
+    case 'adapt': {
+      const system = `${COMMON}\n\nYou are the orchestrator, keeping one plan on track while the job runs. You can read (read_file, list_dir, web) but not change anything: you adjust the plan, and other models do the work.`;
+      const t = task.trigger ?? {}, b = task.budget ?? {};
+      const steps = list(task.steps.map((s) => `${s.id} [${s.state}] ${s.title} (${s.kind}; files: ${s.files.join(', ') || 'none'}; checks: ${s.checks.join(' | ')})${s.summary ? `\n  done: ${s.summary}` : ''}${s.lastProblem ? `\n  last problem: ${s.lastProblem}` : ''}${s.skipped ? `\n  skipped: ${s.skipped}` : ''}\n  spec: ${s.spec}`));
+      return { system, prompt: `The job: ${task.goal}
+
+What just happened: ${t.text ?? t.kind}${t.defects?.length ? `\nThe evidence:\n${list(t.defects.map((d) => d.what))}` : ''}${t.note ? `\nThe user's note: "${t.note}"` : ''}
+
+The plan, version ${task.version}:
+${steps}
+
+The definition of done (final checks; only the user can change them): ${task.finalChecks.join(' | ') || 'none'}
+Where the job may work without asking (scope): ${task.scope.join(', ')}
+Programs its checks may run without asking: ${task.programs.join(', ') || 'none'} (plus anything Neon always allows, like npm test or node --test)
+${task.root ? `The job's working copy: ${task.root} on device ${task.device} (branch ${task.branch}); steps that passed are committed there. Read it to see what is really there.` : ''}
+${task.history?.length ? `Earlier adjustments:\n${list(task.history.map((h) => `v${h.version}: ${h.ops} (because ${h.reason})`))}` : 'No earlier adjustments.'}
+Budget left: ${b.adjustmentsLeft} adjustments, room for ${b.stepsLeft} more steps.${task.errors?.length ? `\n\n${list(task.errors)}` : ''}
+
+Find out why it failed (read the files, the check output). A check can be wrong too: a check that could never pass is fixed with edit_step, and Neon has a reviewer on another engine confirm a changed check before it counts. Then call submit_adjust with the smallest set of actions that gets the job through:
+- retry (step, guidance; use_fallback for another engine): the step is right but the attempt was wrong. Without a step: run the failed part again.
+- edit_step (step; title, spec, files, checks): the step itself was wrong.
+- add_step (new_step, after): work the plan missed, for example files the final checks still flag. Same rules as a plan step.
+- skip_step (step, why): the step isn't needed after all.
+- expand_scope (paths or commands, why) or change_done (final_checks, why): only when the job can't be done otherwise; the user decides.
+- ask_user (question) or give_up (why): only when you can't go on.
+Don't repeat an adjustment that already failed. If it is rejected you get the errors and can call submit_adjust again.` };
     }
     default: throw new Error(`no prompt for a ${purpose} run`);
   }

@@ -6,7 +6,7 @@ import { stateText } from './chat.mjs';
 
 export const JOBS_TOOL = {
   name: 'pipeline_jobs',
-  description: 'See and steer Neon\'s build-pipeline jobs and quick fixes (what /job, /fix and hand_off start). action "list": recent jobs with their state and what stopped them. "get" (job): one job\'s request, plan, steps, where it is stuck, its open card and its last events. "replan" (job, note): a job that is stuck (blocked), or whose plan is waiting on its card, goes back to the orchestrator with what went wrong and your note. "restart" (job, note): a job or quick fix that ended unfinished (failed, stopped, cancelled) starts again as a new job, planned with what ended it. Either way the user approves the new plan on a card before anything runs. Use replan or restart when the user wants a job fixed, adjusted or redone; don\'t do the job\'s work yourself instead.',
+  description: 'See and steer Neon\'s build-pipeline jobs and quick fixes (what /job, /fix and hand_off start). action "list": recent jobs with their state and what stopped them. "get" (job): one job\'s request, plan, steps, where it is stuck, its open card and its last events. "replan" (job, note): a job that is stuck (blocked) has its plan adjusted by the orchestrator around what went wrong and your note (inside what the user approved; anything more comes to them as a card), and a plan still waiting on its card goes back with your note. "restart" (job, note): a job or quick fix that ended unfinished (failed, stopped, cancelled) starts again as a new job, planned with what ended it. Either way the user approves the new plan on a card before anything runs. Use replan or restart when the user wants a job fixed, adjusted or redone; don\'t do the job\'s work yourself instead.',
   inputSchema: { type: 'object', properties: {
     action: { type: 'string', enum: ['list', 'get', 'replan', 'restart'] },
     job: { type: 'string', description: 'The job id, with or without "job-" (for example c8707b1688). Needed for get, replan and restart.' },
@@ -55,6 +55,7 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
     return JSON.stringify({
       id: short(j.id), lane: j.lane, state: j.state, stateText: stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
       steps: (j.steps ?? []).map((s) => ({ id: s.id, title: s.title, state: s.state, files: s.files, ...(s.defects?.length && s.state !== 'passed' ? { lastProblem: cut(s.defects[0].what, 400) } : {}) })),
+      ...(j.plan ? { planVersion: j.plan.version ?? 1, adjustments: j.counters?.adjustments ?? 0, planHistory: (j.planLog ?? []).slice(-5).map((h) => `v${h.version}: ${h.ops} (because ${h.reason})`) } : {}),
       ...(j.blocked ? { stuckBecause: j.blocked.reason } : {}), ...(j.outcome ? { outcome: j.outcome } : {}), ...(j.redo ? { replannedBecause: j.redo } : {}), ...(j.from ? { picksUp: short(j.from.job) } : {}),
       card: j.card ? { kind: j.card.kind, choices: j.card.choices ?? null } : null, workingCopy: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
       lastEvents,
@@ -64,7 +65,7 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
   if (args.action === 'replan' || args.action === 'restart') {
     const j = pick(), note = String(args.note ?? '').trim().slice(0, 2000);
     if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
-    if (args.action === 'replan') { await control.replan(j.id, { note, by: 'chat' }); return `Job ${short(j.id)} went back to the orchestrator${note ? ' with your note' : ''}. The user gets the new plan as a card to approve; nothing runs before that. Tell them in a line, and don't do the work yourself.`; }
+    if (args.action === 'replan') { const r = await control.replan(j.id, { note, by: 'chat' }); return r?.state === 'adapting' ? `Job ${short(j.id)} is having its plan adjusted by the orchestrator${note ? ', with your note' : ''}, inside what the user approved; anything more comes to them as a card. Tell them in a line, and don't do the work yourself.` : `Job ${short(j.id)} went back to the orchestrator${note ? ' with your note' : ''}. The user gets the new plan as a card to approve; nothing runs before that. Tell them in a line, and don't do the work yourself.`; }
     const id = await control.restart(j.id, { note, by: 'chat' });
     return `Started job ${short(id)} to pick up job ${short(j.id)}. The orchestrator plans it with what ended the old one${note ? ' and your note' : ''}; the user gets the plan as a card to approve, and nothing runs before that. Tell them in a line, and don't do the work yourself.`;
   }
