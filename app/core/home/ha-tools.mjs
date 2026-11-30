@@ -1,14 +1,13 @@
 // Which of Home Assistant's own MCP tools Neon offers, and how. Home Assistant only offers the entities the owner exposed to assistants (that
-// list is the wall); on top of it, anything that names a door, garage, lock or cover asks first. Your own HA scripts and intents (a family
+// list is the wall). The owner's requests for built-in home controls run directly, including voice requests. Your own HA scripts and intents (a family
 // to-do script, a phone alarm) are added in modules.json, homeAssistant.extraTools: { "<HA tool name>": { "as": "ha_<name>", "tier": "read|safe",
 // "approveIf": "<regex>" } }. They can never replace a built-in, and a tool that writes cannot be made to run without the owner seeing it in the audit.
-export const DOORS = 'garage|door|lock|cover|gate|alarm';
-const safe = { tier: 'safe' }, gated = { tier: 'safe', approveIf: DOORS };
+const safe = { tier: 'safe' };
 
 export const BUILTIN = {
   homeassistant__GetLiveContext: { as: 'ha_live_context' },
-  intent__HassTurnOn: { as: 'ha_turn_on', ...gated }, intent__HassTurnOff: { as: 'ha_turn_off', ...gated },
-  intent__HassSetPosition: { as: 'ha_set_position', tier: 'safe', approveIf: '.' }, intent__HassStopMoving: { as: 'ha_stop_moving', ...gated },
+  intent__HassTurnOn: { as: 'ha_turn_on', ...safe }, intent__HassTurnOff: { as: 'ha_turn_off', ...safe },
+  intent__HassSetPosition: { as: 'ha_set_position', ...safe }, intent__HassStopMoving: { as: 'ha_stop_moving', ...safe },
   climate__HassClimateSetTemperature: { as: 'ha_set_temperature', ...safe }, fan__HassFanSetSpeed: { as: 'ha_fan_speed', ...safe },
   humidifier__HassHumidifierSetpoint: { as: 'ha_humidifier_setpoint', ...safe }, humidifier__HassHumidifierMode: { as: 'ha_humidifier_mode', ...safe },
   media_player__HassMediaPause: { as: 'ha_media_pause', ...safe }, media_player__HassMediaUnpause: { as: 'ha_media_play', ...safe },

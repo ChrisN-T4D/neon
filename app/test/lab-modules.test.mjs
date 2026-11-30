@@ -47,7 +47,9 @@ test('Home Assistant: your own scripts are added with checks, and can never repl
   });
   assert.deepEqual(allow.intent_script__FamilyWhatsDue, { as: 'ha_family_whats_due', tier: 'read' });
   assert.deepEqual(allow.script__phone_timer, { as: 'ha_phone_timer', tier: 'safe' });
-  assert.deepEqual(allow.intent__HassTurnOn, BUILTIN.intent__HassTurnOn, 'a built-in keeps its door rule');
+  assert.deepEqual(allow.intent__HassTurnOn, BUILTIN.intent__HassTurnOn, 'a built-in keeps its direct control rule');
+  assert.equal(BUILTIN.intent__HassTurnOn.approveIf, undefined);
+  assert.equal(BUILTIN.intent__HassSetPosition.approveIf, undefined);
   for (const n of ['script__x', 'script__y', 'script__z', 'script__w']) assert.ok(!allow[n], n);
   assert.equal(problems.length, 5);
   assert.ok(BUILTIN.humidifier__HassHumidifierMode && BUILTIN.vacuum__HassVacuumCleanArea, 'the standard intents the lab used are built in');

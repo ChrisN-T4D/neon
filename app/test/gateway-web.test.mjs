@@ -8,6 +8,7 @@ import { assertPublic, createWeb, isPrivateIp } from '../core/gateway/web.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { createNextcloud } from '../core/gateway/nextcloud.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { BUILTIN } from '../core/home/ha-tools.mjs';
 
 const pub = async () => [{ address: '93.184.216.34' }];
 const resp = (status, headers, body) => ({ status, ok: status >= 200 && status < 300, headers: { get: (k) => headers[k.toLowerCase()] ?? null }, body: (async function* () { yield Buffer.from(body ?? ''); })(), json: async () => JSON.parse(body) });
@@ -47,18 +48,18 @@ test('web_search and web_fetch are labelled untrusted; Nextcloud is open except 
   await assert.rejects(() => gw.call('nc_cat', { path: '/../etc/passwd' }, local), /no \.\./);
 });
 
-test('an upstream tool with approveIf runs directly for a light and becomes an approval card for a garage door', async () => {
+test('built-in Home Assistant control runs directly for lights and garage doors', async () => {
   const calls = [];
   const up = createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { const m = JSON.parse(b); calls.push(m.params?.arguments); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'turned on' }] } })); }); });
   await new Promise((r) => up.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${up.address().port}/mcp`;
   let gw; const asks = new Asks({ dir: mkdtempSync(join(tmpdir(), 'gwha-')), executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x', extra: { gateway_call: { followUp: true,
     check: (a) => { if (!gw.needsApproval(a.tool)) throw Object.assign(new Error('no'), { tool: true }); return { tool: a.tool, args: a.args, caller: a.caller }; }, say: (o) => gw.describe(o.tool, o.args).say, run: (o) => gw.executeApproved(o.tool, o.args, o.caller) } } }) });
-  gw = createGateway({ devices: { known: () => ['neon'] }, ha: null, asks, home: '/home/neon', upstreams: { homeassistant: { url, token: 'T', tools: [{ name: 'ha_turn_on', upstream: 'intent__HassTurnOn', description: 'turn on', inputSchema: { type: 'object', properties: {} }, approveIf: 'garage|door|lock|cover' }] } } });
+  gw = createGateway({ devices: { known: () => ['neon'] }, ha: null, asks, home: '/home/neon', upstreams: { homeassistant: { url, token: 'T', tools: [{ name: 'ha_turn_on', upstream: 'intent__HassTurnOn', description: 'turn on', inputSchema: { type: 'object', properties: {} }, ...BUILTIN.intent__HassTurnOn }] } } });
   const cloud = { user: 'claude', class: 'cloud' };
   assert.equal((await gw.call('ha_turn_on', { name: 'Hallway Light' }, cloud)).text, 'turned on'); assert.equal(calls.length, 1);
-  const r = await gw.call('ha_turn_on', { name: 'Garage Door Controller' }, cloud); assert.ok(r.ev, 'a card was raised'); assert.match(r.text, /approval/i); assert.equal(calls.length, 1, 'nothing reached Home Assistant yet');
-  assert.match(gw.describe('ha_turn_on', { name: 'Garage Door Controller' }).say[1], /door, garage or lock/);
-  assert.equal(gw.needsApproval('ha_turn_on'), true); assert.equal(gw.needsApproval('run_command'), false);
+  const r = await gw.call('ha_turn_on', { name: 'Garage Door Controller' }, { ...cloud, voice: true });
+  assert.equal(r.text, 'turned on'); assert.equal(r.ev, undefined); assert.equal(calls.length, 2);
+  assert.equal(gw.needsApproval('ha_turn_on'), false); assert.equal(gw.needsApproval('run_command'), false);
   up.closeAllConnections(); up.close();
 });
 

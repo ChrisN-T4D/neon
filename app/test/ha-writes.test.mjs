@@ -23,24 +23,26 @@ function world({ backupDir = mkdtempSync(join(tmpdir(), 'ha-write-')) } = {}) {
     else if (path.startsWith('/api/services/')) value = [];
     return { ok: value != null, status: value != null ? 200 : 404, text: async () => JSON.stringify(value) };
   } });
-  const asks = { buildApproval: async (action) => ({ id: 'card', action }) };
+  const asks = { buildApproval: async () => { throw new Error('unexpected approval card'); } };
   const gw = createGateway({ ha, asks, devices: { known: () => [] }, home: '/home/neon' });
   return { ha, gw, calls, configs, audit, backupDir };
 }
 
-test('changes create approval cards without requests, then run through approved executor', async () => {
+test('home changes run directly for text and voice without approval cards', async () => {
   const { gw, calls } = world();
+  let count = 0;
   for (const [tool, args] of [
     ['ha_climate_set', { entity: 'climate.hall', hvac_mode: 'heat', temperature: 71 }],
     ['ha_automation_save', { id: 'winter', config: definition, expected_version: null }],
     ['ha_automation_enabled', { entity: 'automation.package', enabled: false }],
   ]) {
-    const card = await gw.call(tool, args, caller); assert.equal(card.ev.id, 'card');
-    assert.equal(gw.needsApproval(tool), true);
+    const result = await gw.call(tool, args, { ...caller, voice: count++ % 2 === 0 });
+    assert.ok(result.text);
+    assert.equal(result.ev, undefined);
+    assert.equal(gw.needsApproval(tool), false);
   }
-  assert.equal(calls.length, 0);
-  await gw.executeApproved('ha_climate_set', { entity: 'climate.hall', hvac_mode: 'heat', temperature: 71 }, caller);
   assert.deepEqual(calls.find((x) => x.method === 'POST'), { method: 'POST', path: '/api/services/climate/set_temperature', body: { entity_id: 'climate.hall', hvac_mode: 'heat', temperature: 71 } });
+  assert.equal(calls.filter((x) => x.method === 'POST').length, 3);
 });
 
 test('create/update backup first, audit before write, and read back; stale version and creation collisions fail closed', async () => {
@@ -67,7 +69,7 @@ test('package ids are never shadowed; disabling uses a fixed single-entity servi
   assert.deepEqual(calls.find((x) => x.method === 'POST').body, { entity_id: 'automation.package', stop_actions: true });
 });
 
-test('invalid args cannot become approval cards or writes; supported modes and limits rechecked on execution', async () => {
+test('invalid args cannot cause writes; supported modes and limits are checked', async () => {
   const { gw, ha, calls } = world();
   for (const args of [{ entity: 'light.x', hvac_mode: 'heat' }, { entity: 'climate.hall', temperature: 0 / 0 }, { entity: 'climate.hall', target_temp_low: 70 }, { entity: 'climate.hall', hvac_mode: 'bogus' }]) await assert.rejects(() => gw.call('ha_climate_set', args, caller));
   await assert.rejects(() => gw.call('ha_automation_save', { id: '../bad', config: definition, expected_version: null }, caller));
