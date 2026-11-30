@@ -1,0 +1,16 @@
+[Unit]
+Description=Neon intake decision model (@ALIAS@, llama.cpp @BUILD@ @BACKEND@), on this machine's LAN address only, port @PORT@
+# Written by modules/decision/host/install.sh (Neon repo); run it again rather than editing this file.
+# Neon asks it whether a chat message is work (app/core/pipeline/decider-s1.mjs). A GPU coordinator may stop it while a heavy
+# generator needs the card (coordinator-hook.sh); Neon just gives no suggestions meanwhile.
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@SERVER@ -m @MODEL@ --alias @ALIAS@ --host @HOST@ --port @PORT@ @GPU@ -c 4096 -np 2
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

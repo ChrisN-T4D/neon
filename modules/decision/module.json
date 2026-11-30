@@ -1,0 +1,11 @@
+{
+  "id": "decision",
+  "label": "Decision model",
+  "default": false,
+  "summary": "A small local decision model (a System One model, like TypeSafe's Jev) reads each chat message and says how likely it is to be work. In Suggest mode (Settings > Intake) the chat then offers to start a job, quick fix or brainstorm, and only your tap starts one. It runs on a machine with a GPU on your network, so it may read anything, student data included.",
+  "settings": {
+    "url": "where it answers, like http://192.168.1.20:8160 (llama.cpp's /v1/systemone; set it up with host/install.sh)",
+    "model": "its name, shown in Settings > Intake, like Kev-4B"
+  },
+  "install": "host/README.md"
+}

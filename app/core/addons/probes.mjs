@@ -65,6 +65,17 @@ export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices =
     return ok(line);
   }
 
+  // The Decision model add-on (modules/decision): ask it one tiny question, the way Neon does (decider-s1.mjs).
+  async function decision() {
+    const c = effective().modules?.decision ?? {};
+    if (!c.url) return no('No address saved yet. Install it on a machine with a GPU (modules/decision/host/README.md), then save its address in config/modules.json.');
+    const t0 = Date.now(), body = JSON.stringify({ state: 'turn off the living room lights', questions: { q: { type: 'choice', instructions: 'Which fits?', criteria: { chat: 'a reply or a one-off action', job: 'a build over several steps' } } } });
+    let r; try { r = await get(`${String(c.url).replace(/\/+$/, '')}/v1/systemone`, { method: 'POST', headers: { 'content-type': 'application/json' }, body }); } catch (e) { return no(`${hostOf(c.url)} did not answer: ${why(e)}. Is decision-model.service running there?`); }
+    if (!r.ok) return no(`${hostOf(c.url)} answered HTTP ${r.status}${r.status === 404 ? ': that llama.cpp has no /v1/systemone (it needs build b12375 or later)' : ''}.`);
+    const j = await r.json().catch(() => ({}));
+    if (!j?.answers?.q?.choice) return no(`${hostOf(c.url)} answered, but not with a decision.`);
+    return ok(`${c.model ?? j.model ?? 'The decision model'} answers at ${hostOf(c.url)} (${((Date.now() - t0) / 1000).toFixed(1)} s).`);
+  }
   async function cad() {
     const c = effective().modules?.cad ?? {};
     if (!c.device || !c.dir) return no('No PC or folder saved yet. Do step 1 and save.');
@@ -122,5 +133,5 @@ export function createProbes({ effective, tokenGet, fetchImpl = fetch, devices =
     return tools.length ? ok(`The workbench answers and its document tools are available (${tools.length}).`) : no('The workbench answers but offers no document tools. It may need its assistant bridge update.');
   }
 
-  return { homeAssistant, nextcloud, railway, cad, moneyMatters: moneyMatters_, phone: phone_, memory: memory_, writing: writing_, gmail: gmail_ };
+  return { homeAssistant, nextcloud, railway, cad, decision, moneyMatters: moneyMatters_, phone: phone_, memory: memory_, writing: writing_, gmail: gmail_ };
 }

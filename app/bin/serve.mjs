@@ -24,7 +24,7 @@ import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
 import { createShipper } from '../core/pipeline/ship.mjs';
 import { createIntakeLabels } from '../core/pipeline/intake-labels.mjs';
-import { createSystemOneDecider } from '../core/pipeline/decider-s1.mjs';
+import { createSystemOneDecider, deciderFrom } from '../core/pipeline/decider-s1.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
@@ -540,10 +540,12 @@ const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_D
 const pipelineStore = createPipelineStore({ file: `${CFG}/pipeline.json` });
 // The intake decider (core/pipeline/intake.mjs): in shadow for ordinary chat; a brainstorm thread uses it to tell "build it" and named models.
 const pipelineIntake = lm ? createIntake({ llm: () => lm, file: `${DATA}/pipeline/intake-shadow.jsonl`, log: (m) => console.log(m) }) : null;
-// The intake decision model (core/pipeline/decider-s1.mjs): a System One model (Kev-4B) on gpuhost's 3060, local, so it may read anything.
-// Its address is in the intake settings (CFG/pipeline-intake.json, decider.url) or NEON_DECIDER_URL; without one, Strata decides.
-const intakeSettings = (() => { try { return JSON.parse(readFileSync(`${CFG}/pipeline-intake.json`, 'utf8')); } catch { return {}; } })();
-const pipelineDecider = (process.env.NEON_DECIDER_URL || intakeSettings.decider?.url) ? createSystemOneDecider({ url: process.env.NEON_DECIDER_URL || intakeSettings.decider.url, model: intakeSettings.decider?.model ?? null }) : null;
+// The intake decision model (core/pipeline/decider-s1.mjs): a System One model (Kev-4B) on a GPU machine, local, so it may read anything.
+// It is the Decision model add-on (modules/decision; set up with its host/install.sh): its address is in config/modules.json, or
+// NEON_DECIDER_URL. Without one, Strata decides.
+const deciderCfg = deciderFrom({ env: process.env, on: addon('decision'), module: config.modules?.decision });
+const pipelineDecider = deciderCfg ? createSystemOneDecider(deciderCfg) : null;
+if (deciderCfg) console.log(`intake: decision model ${deciderCfg.model ?? ''} at ${deciderCfg.url} (${deciderCfg.source})`);
 pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: pipelineStore, keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
 pipelinePorts.bind(pipelineRunner);
 // The operator key: lets a script inside the container drive /pipeline/* (the server refuses it from anywhere else). Kept like the tool tokens.

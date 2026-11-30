@@ -19,6 +19,14 @@ export const ROUTE_QUESTION = Object.freeze({
 });
 export const WORK_QUESTION = Object.freeze({ type: 'noul', instructions: 'Is the user\'s newest message asking Neon to build, change or fix something, or to think through options for something to build, rather than just answering, doing a quick one-off, or carrying on with what is already under way?' });
 
+// Where it is (modules/decision: the Decision model add-on). NEON_DECIDER_URL wins; else the module's settings in config/modules.json,
+// when the add-on is on; else none, and Strata decides. -> { url, model, source } | null
+export function deciderFrom({ env = {}, on = false, module = null } = {}) {
+  if (env.NEON_DECIDER_URL) return { url: env.NEON_DECIDER_URL, model: env.NEON_DECIDER_MODEL || null, source: 'NEON_DECIDER_URL' };
+  if (on && module?.url) return { url: String(module.url), model: module.model ? String(module.model) : null, source: 'the Decision model add-on' };
+  return null;
+}
+
 // What the model reads: the newest message, and (when there is one) the exchange just before it as context.
 export function stateOf(text, context = null) {
   const c = context && !context.hidden ? context : null;

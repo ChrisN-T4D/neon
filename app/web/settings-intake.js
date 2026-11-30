@@ -48,7 +48,7 @@
       if (!R) return null;
       const live = R.mode === 'live', locked = !live && !R.meets.ok, o = R.outcomes ?? {};
       const btn = (m, label) => el('button', { type: 'button', 'aria-pressed': String(R.mode === m), disabled: busy || (m === 'live' && locked), text: label, onclick: () => { if (R.mode !== m) setMode(m); } }); // the current one shows as pressed, not faded
-      const who = R.decider ? `${R.decider.model ?? 'A decision model'} at ${R.decider.url.replace(/^https?:\/\//, '')}` : 'Strata (no decision model is set up)';
+      const who = R.decider ? `${R.decider.model ?? 'A decision model'} at ${R.decider.url.replace(/^https?:\/\//, '')}` : 'Strata, which is not good at this (set up the Decision model add-on: Settings > Add-ons)';
       const suggested = V?.results?.suggestedThreshold;
       const thr = el('label', { class: 'ilab-thr' }, 'Note when P(work) is at least ',
         el('select', { disabled: busy, onchange: (e) => setThreshold(e.target.value) }, [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7].map((t) => el('option', { value: String(t), selected: Math.abs(t - R.threshold) < 0.001 ? 'selected' : null, text: t.toFixed(2) }))),

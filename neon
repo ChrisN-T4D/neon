@@ -50,7 +50,7 @@ secret_file() { # secret_file PATH [length]: create once, never overwrite
   [ -s "$1" ] && return 0; umask 077; mkdir -p "$(dirname "$1")"; rand "${2:-64}" > "$1"; [ -s "$1" ] || die "could not create $1"
 }
 
-ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud gmail memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer codebaseMemory rea)
+ADDON_IDS=(terminal browser websearch localModel autoReview homeAssistant nextcloud gmail memory writing grading moneyMatters cad phone maintenance railway connections sitemap rental devPreviews roomOrganizer codebaseMemory rea decision)
 ADDON_LABELS=("Terminal (a shell in the Coding tab)" "Browser (a headless browser Neon can drive)" "Web search (SearXNG container)" \
   "Local model (Ollama container or your own OpenAI-compatible server; Private mode)" "Auto Review (local model rates risky commands; needs Local model)" \
   "Home Assistant (lights, media, to-dos, calendar)" "Nextcloud (read-only file access)" "Email (your Gmail accounts: receipts, bills, confirmations; sending and trash are switches you turn on later)" \
@@ -60,8 +60,9 @@ ADDON_LABELS=("Terminal (a shell in the Coding tab)" "Browser (a headless browse
   "Railway module (your Railway projects through the railway_api tool; changes ask first)" "Connections module (other MCP servers you attach; set up in config/modules.json)" \
   "Site map module (a guide you write to where things live, for every engine; config/site-map.md)" "Rental module (your rental app as a Stage tab)" \
   "Dev previews module (your dev servers shown in Neon behind its sign-in; config/modules.json)" "Room organizer module (tidy a room with Neon; photos stay on the local model; needs Local model)" \
-  "Codebase memory (code graph and search over your workspace repositories; Private mode)" "REA reverse engineering (investigate software and binaries in the workspace; Private mode, changes ask first)")
-ADDON_DEFAULT=(y y y n n n n n y n n n n n y n n n n n n y y)
+  "Codebase memory (code graph and search over your workspace repositories; Private mode)" "REA reverse engineering (investigate software and binaries in the workspace; Private mode, changes ask first)" \
+  "Decision model module (a small local model suggests starting a job or brainstorm; runs on a GPU machine: modules/decision/host)")
+ADDON_DEFAULT=(y y y n n n n n y n n n n n y n n n n n n y y n)
 
 select_addons() { # the selector: switch add-ons by number, Enter when done. Uses and sets ADDONS (comma list).
   local cur=",${ADDONS:-},"; declare -a on=()
