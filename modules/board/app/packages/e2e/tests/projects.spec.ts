@@ -808,8 +808,18 @@ test.describe('Projects page', () => {
     await expect(page.getByRole('heading', { name: 'Edit Project' })).toBeVisible();
     await expect(page.getByLabel('Local Path')).toHaveValue(originalRepoPath);
     await page.getByLabel('Project Name').fill(updatedName);
+    await page.getByLabel('Aliases').fill('legacy-shell, old-workbench');
     await page.getByLabel('Local Path').fill(replacementRepoPath);
+    const updateResponse = page.waitForResponse((response) =>
+      response.request().method() === 'PATCH' && response.url().endsWith(`/api/projects/${project.id}`));
     await page.getByRole('button', { name: 'Save Changes' }).click();
+    const response = await updateResponse;
+    expect(response.status(), await response.text()).toBe(200);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    const savedProject = await request.get(`${API}/api/projects/${project.id}`);
+    expect(savedProject.status()).toBe(200);
+    expect((await savedProject.json() as Project).aliases).toEqual(['legacy-shell', 'old-workbench']);
 
     const updatedCard = page.getByRole('article', { name: updatedName });
     await expect(updatedCard).toBeVisible();
@@ -820,6 +830,29 @@ test.describe('Projects page', () => {
     await expect(deleteDialog).toBeVisible();
     await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(page.getByRole('article', { name: updatedName })).toHaveCount(0);
+  });
+
+  test('keeps the project editor reachable in a phone viewport', async ({ page, request }) => {
+    const repoPath = prepareTestRepo('projects-ui-phone-editor', { clean: true });
+    const project = await createProject(request, {
+      name: `Phone Project ${Date.now()}`,
+      repoPath,
+    });
+    createdProjectIds.push(project.id);
+
+    await page.setViewportSize({ width: 390, height: 600 });
+    await page.goto('/projects');
+    await page.getByRole('article', { name: project.name })
+      .getByRole('button', { name: `Edit ${project.name}` }).click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeInViewport();
+    await expect(page.getByRole('heading', { name: 'Edit Project' })).toBeVisible();
+    const save = dialog.getByRole('button', { name: 'Save Changes' });
+    await save.scrollIntoViewIfNeeded();
+    await expect(save).toBeInViewport();
+    await save.click();
+    await expect(dialog).toHaveCount(0);
   });
 
   test('does not offer deleting the seeded default project', async ({ page, request }) => {

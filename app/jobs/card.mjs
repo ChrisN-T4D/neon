@@ -16,11 +16,14 @@ export async function allCards(board, project, { descriptionChars = 200 } = {}) 
 export async function projects(board) { return parse(await board('board_projects', {})) ?? []; }
 
 export async function ensureCard(board, project, title, text, priority = 'medium', { now = new Date() } = {}) {
-  if (!(await projects(board)).some((p) => p.name === project)) await board('board_create_project', { name: project });
+  let found = (await projects(board)).find((p) => p.name === project);
+  if (!found) { await board('board_create_project', { name: project }); found = (await projects(board)).find((p) => p.name === project); }
+  // By id: a project name that is part of another's ("Neon" / "Neon workbench", alias "neon") is ambiguous to the Board.
+  const ref = found?.id ?? project;
   const description = `${text}\n\n_Updated ${now.toISOString().slice(0, 16).replace('T', ' ')} UTC by Neon's schedule._`;
-  const card = (await allCards(board, project)).find((c) => c.title === title && c.columnId !== 'done');
+  const card = (await allCards(board, ref)).find((c) => c.title === title && c.columnId !== 'done');
   if (card) { await board('board_update_card', { card: card.id, description, priority }); return 'updated'; }
-  await board('board_create_card', { project, title, description, priority, profile: 'Ops' });
+  await board('board_create_card', { project: ref, title, description, priority, profile: 'Ops' });
   return 'created';
 }
 

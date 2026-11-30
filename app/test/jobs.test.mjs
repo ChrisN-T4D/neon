@@ -131,7 +131,7 @@ test('due soon: cards with a due date make one report card; urgent ones are sent
 test('a report card is updated in place, and its board is created when missing', async () => {
   const calls = []; const board = async (n, a) => { calls.push([n, a]); if (n === 'board_projects') return '[]'; if (n === 'board_list_cards') return JSON.stringify([{ id: 'r1', title: 'Due soon', columnId: 'review' }]); return '{}'; };
   assert.equal(await ensureCard(board, 'Neon', 'Due soon', 'text'), 'updated');
-  assert.deepEqual(calls.map(([n]) => n), ['board_projects', 'board_create_project', 'board_list_cards', 'board_update_card']);
+  assert.deepEqual(calls.map(([n]) => n), ['board_projects', 'board_create_project', 'board_projects', 'board_list_cards', 'board_update_card']); // after creating it, its id is read back: names can be ambiguous
 });
 
 test('repo snapshot only reaches repos inside the workspace', () => {

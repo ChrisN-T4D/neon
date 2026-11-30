@@ -15,7 +15,7 @@ export const dueScan = {
     const today = localDay(now()), due = [];
     for (const p of await projects(ctx.board)) {
       if (p.name === settings.project) continue; // the report card itself says "Due" in its text
-      for (const c of await allCards(ctx.board, p.name, { descriptionChars: 4000 })) {
+      for (const c of await allCards(ctx.board, p.id ?? p.name, { descriptionChars: 4000 })) {
         if (c.columnId === 'done') continue; const m = DUE.exec(c.description ?? ''); if (!m) continue;
         const left = daysBetween(today, m[1]); if (left <= settings.days) due.push({ board: p.name, title: c.title, due: m[1], left });
       }
@@ -37,7 +37,7 @@ export const boardReview = {
   async run({ settings, ctx, now }) {
     const t = now().getTime(), rows = [], stale = [];
     for (const p of await projects(ctx.board)) {
-      const cards = await allCards(ctx.board, p.name, { descriptionChars: 1 });
+      const cards = await allCards(ctx.board, p.id ?? p.name, { descriptionChars: 1 });
       const n = (col) => cards.filter((c) => c.columnId === col).length;
       if (cards.length) rows.push(`- ${p.name}: ${n('backlog')} backlog, ${n('in-progress')} in progress, ${n('review')} review, ${n('done')} done`);
       for (const c of cards) {

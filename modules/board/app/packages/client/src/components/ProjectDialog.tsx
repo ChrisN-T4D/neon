@@ -59,6 +59,7 @@ export function ProjectDialog({
   const mode = project ? 'edit' : 'create';
   const [sourceType, setSourceType] = useState<'local' | 'repo'>('local');
   const [name, setName] = useState('');
+  const [aliasesText, setAliasesText] = useState('');
   const [repoPath, setRepoPath] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [defaultAgentType, setDefaultAgentType] = useState('');
@@ -76,6 +77,7 @@ export function ProjectDialog({
     if (!open) return;
     setSourceType(initialValues?.source ?? (project?.repoUrl ? 'repo' : 'local'));
     setName(project?.name ?? initialValues?.name ?? '');
+    setAliasesText(project?.aliases?.join(', ') ?? '');
     setRepoPath(project?.repoPath ?? initialValues?.repoPath ?? '');
     setRepoUrl(project?.repoUrl ?? initialValues?.repoUrl ?? '');
     setDefaultAgentType(project?.defaultAgentType ?? initialValues?.defaultAgentType ?? '');
@@ -177,6 +179,7 @@ export function ProjectDialog({
       if (mode === 'edit') {
         payload = {
           name: trimmedName || undefined,
+          aliases: aliasesText.split(',').map((alias) => alias.trim()).filter(Boolean),
           repoPath: trimmedPath || null,
           repoUrl: trimmedUrl || null,
           ...defaults,
@@ -263,9 +266,9 @@ export function ProjectDialog({
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 20 }}
-            className="fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-card p-6 shadow-2xl"
+            className="fixed inset-3 z-50 mx-auto flex max-w-md flex-col rounded-xl border border-border bg-card p-4 shadow-2xl sm:inset-auto sm:left-1/2 sm:top-1/2 sm:w-full sm:max-h-[calc(100dvh-2rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:p-6"
           >
-            <div className="mb-5 flex items-center justify-between">
+            <div className="mb-5 flex shrink-0 items-center justify-between">
               <h2 className="text-base font-semibold">{mode === 'edit' ? 'Edit Project' : 'Create Project'}</h2>
               <button
                 onClick={onClose}
@@ -276,7 +279,7 @@ export function ProjectDialog({
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="min-h-0 space-y-4 overflow-y-auto overscroll-contain pr-1">
               {mode === 'create' && (
                 <div>
                   <span className="mb-1.5 block text-xs font-medium text-muted-foreground">Project Source</span>
@@ -328,10 +331,25 @@ export function ProjectDialog({
                     setError('');
                   }}
                   placeholder={mode === 'create' ? 'Defaults to the folder/repo name' : 'Project name'}
-                  autoFocus
                   className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                 />
               </div>
+
+              {mode === 'edit' && (
+                <div>
+                  <label htmlFor="project-aliases" className="mb-1.5 block text-xs font-medium text-muted-foreground">
+                    Aliases
+                  </label>
+                  <input
+                    id="project-aliases"
+                    value={aliasesText}
+                    onChange={(e) => setAliasesText(e.target.value)}
+                    placeholder="Comma-separated names"
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground/60">Names used to find this project from chat and integrations.</p>
+                </div>
+              )}
 
               {showRepoField && (
                 <div>
@@ -363,7 +381,6 @@ export function ProjectDialog({
                       id="project-repo-path"
                       value={repoPath}
                       onChange={(e) => handlePathChange(e.target.value)}
-                      onBlur={() => { void validatePath(repoPath); }}
                       placeholder={getRepoPathPlaceholder()}
                       className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
                     />
