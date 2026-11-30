@@ -17,7 +17,9 @@ test('layout store: a device id with path characters never leaves the layouts fo
     }
     assert.equal(existsSync(join(root, 'escape.json')), false);
     assert.equal(existsSync(join(tmpdir(), 'escape.json')), false);
-    const files = readdirSync(join(dir, 'home-layouts'));
+    const users = readdirSync(join(dir, 'home-layouts'));
+    assert.equal(users.length, 1);
+    const files = readdirSync(join(dir, 'home-layouts', users[0]));
     assert.ok(files.length > 0);
     for (const f of files) assert.match(f, /^[A-Za-z0-9_-]+\.json$/);
     assert.deepEqual(store.get('owner', '../../escape'), layout); // the same bad id maps to the same safe file
@@ -31,8 +33,32 @@ test('layout store: a normal device id is used as typed', () => {
   try {
     const store = createLayoutStore({ dir: root });
     store.set('owner', 'abc123_-X', layout);
-    assert.ok(existsSync(join(root, 'home-layouts', 'abc123_-X.json')));
+    const users = readdirSync(join(root, 'home-layouts'));
+    assert.equal(users.length, 1);
+    assert.ok(existsSync(join(root, 'home-layouts', users[0], 'abc123_-X.json')));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('layout store: lists only one user and validates before apply-all writes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'layout-users-'));
+  try {
+    const store = createLayoutStore({ dir: root });
+    const other = { v: 2, places: { ...layout.places, need: 'k-money' } };
+    store.set('owner', 'phone', layout, 'Phone (Android app)');
+    store.set('owner', 'desktop', other, 'Desktop (Chrome on Windows)');
+    store.set('another', 'phone', other, 'Another phone');
+    assert.deepEqual(store.list('owner').map((d) => d.id).sort(), ['desktop', 'phone']);
+    assert.equal(store.list('owner').find((d) => d.id === 'phone').label, 'Phone (Android app)');
+    assert.equal(store.list('another').length, 1);
+    assert.throws(() => store.applyAll('owner', 'phone', { v: 2, places: { need: 'unknown' } }), /invalid layout/);
+    assert.deepEqual(store.get('owner', 'desktop'), other);
+    assert.deepEqual(store.applyAll('owner', 'phone', layout), { written: 2 });
+    assert.equal(store.list('owner').length, 2);
+    assert.deepEqual(store.get('owner', 'desktop'), layout);
+    assert.deepEqual(store.get('another', 'phone'), other);
+    assert.deepEqual(store.applyAll('owner', 'new-current', other), { written: 3 });
+    assert.equal(store.list('owner').length, 3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

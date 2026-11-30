@@ -23,6 +23,14 @@
     return { surface: app ? 'phone-app' : mobile ? 'mobile-browser' : 'desktop-browser', browser, os, layout: wide ? 'wide' : 'narrow', workbench, pane, ...(stageTab ? {stageTab} : {}) };
   };
   window.neonClientContext = collect;
+  window.neonDeviceLabel = () => {
+    const { surface, browser, os } = collect();
+    if (surface === 'phone-app') return 'Phone (Android app)';
+    const browserName = { chrome: 'Chrome', firefox: 'Firefox', safari: 'Safari', edge: 'Edge', 'samsung-internet': 'Samsung Internet' }[browser];
+    const osName = { android: 'Android', ios: 'iOS', windows: 'Windows', macos: 'macOS', linux: 'Linux' }[os];
+    const kind = surface === 'mobile-browser' ? 'Phone' : 'Desktop';
+    return browserName && osName ? `${kind} (${browserName} on ${osName})` : kind;
+  };
   // Metadata explicitly published by the same-origin Writing app; never frame text.
   window.neonActiveDocument = () => {
     const c=collect(); let frame;

@@ -193,12 +193,13 @@ function layoutFetch(path, opts = {}) {
   const headers = {};
   if (opts.body) headers['content-type'] = 'application/json';
   headers['x-neon-device'] = getDeviceId();
+  headers['x-neon-device-label'] = window.neonDeviceLabel?.() || 'This device';
   return fetch(path, { ...opts, headers });
 }
 
-async function loadLayout({ strict = false } = {}) {
+async function loadLayout({ strict = false, device = null } = {}) {
   try {
-    const r = await layoutFetch('/home/layout');
+    const r = await layoutFetch('/home/layout' + (device ? `?device=${encodeURIComponent(device)}` : ''));
     if (r.ok) {
       const layout = await r.json();
       if (!validateLayout(layout)) throw new Error('invalid saved layout');
@@ -209,16 +210,29 @@ async function loadLayout({ strict = false } = {}) {
   return copyLayout(DEFAULT_LAYOUT);
 }
 
-async function saveLayout(layout) {
+async function saveLayout(layout, device = null) {
   if (!validateLayout(layout)) throw new Error('invalid layout');
-  const r = await layoutFetch('/home/layout', { method: 'PUT', body: JSON.stringify(layout) });
+  const r = await layoutFetch('/home/layout' + (device ? `?device=${encodeURIComponent(device)}` : ''), { method: 'PUT', body: JSON.stringify(layout) });
   if (!r.ok) throw new Error('could not save layout');
   return r.json();
 }
 
-async function resetLayout() {
-  const r = await layoutFetch('/home/layout/reset', { method: 'POST' });
+async function resetLayout(device = null) {
+  const r = await layoutFetch('/home/layout/reset' + (device ? `?device=${encodeURIComponent(device)}` : ''), { method: 'POST' });
   if (!r.ok) throw new Error('could not reset layout');
+  return r.json();
+}
+
+async function listLayoutDevices() {
+  const r = await layoutFetch('/home/layout/devices');
+  if (!r.ok) throw new Error('could not list layouts');
+  return r.json();
+}
+
+async function applyLayoutToAll(layout) {
+  if (!validateLayout(layout)) throw new Error('invalid layout');
+  const r = await layoutFetch('/home/layout/apply-all', { method: 'POST', body: JSON.stringify(layout) });
+  if (!r.ok) throw new Error('could not apply layout');
   return r.json();
 }
 

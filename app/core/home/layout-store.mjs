@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 
 // Per-device Home layout store. Layout is saved server-side so it survives reinstall.
@@ -65,9 +66,25 @@ export function createLayoutStore({ dir, knownCards = KNOWN_CARDS } = {}) {
 
   // Never let a client-supplied id reach the file system as typed: anything unsafe
   // (../, slashes, dots, empty) is replaced by a hash of the user and that text.
+  function userDir(user) {
+    return `${layoutsDir}/${createHash('sha256').update(String(user)).digest('hex')}`;
+  }
   function layoutFile(user, device) {
     const key = typeof device === 'string' && SAFE_DEVICE.test(device) ? device : hashFallback(user, String(device));
-    return `${layoutsDir}/${key}.json`;
+    return `${userDir(user)}/${key}.json`;
+  }
+  const metaFile = (user, device) => layoutFile(user, device).replace(/\.json$/, '.meta.json');
+  function save(user, device, clean, label) {
+    const file = layoutFile(user, device);
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(clean, null, 2));
+    renameSync(tmp, file);
+    if (label) {
+      const meta = metaFile(user, device), metaTmp = `${meta}.tmp-${process.pid}`;
+      writeFileSync(metaTmp, JSON.stringify({ label }));
+      renameSync(metaTmp, meta);
+    }
   }
 
   // Either form in, places out; null when it is neither.
@@ -77,30 +94,67 @@ export function createLayoutStore({ dir, knownCards = KNOWN_CARDS } = {}) {
     return null;
   }
 
+  // Flat files predate user scoping. They belonged to the original owner account.
+  function migrateLegacy(user) {
+    if (user !== 'owner' || !existsSync(layoutsDir)) return;
+    for (const name of readdirSync(layoutsDir).filter((n) => /^[A-Za-z0-9_-]{1,64}\.json$/.test(n))) {
+      const id = name.slice(0, -5), oldFile = `${layoutsDir}/${name}`;
+      if (existsSync(layoutFile(user, id))) { rmSync(oldFile); continue; }
+      try {
+        const clean = accept(JSON.parse(readFileSync(oldFile, 'utf8')));
+        if (clean) {
+          save(user, id, clean);
+          rmSync(oldFile);
+        }
+      } catch {}
+    }
+  }
+
   return {
     get(user, device) {
       if (!device) throw new Error('device id required');
+      migrateLegacy(user);
       const file = layoutFile(user, device);
-      if (!existsSync(file)) return fresh();
+      if (!existsSync(file)) {
+        if (user === 'owner' && SAFE_DEVICE.test(device) && existsSync(`${layoutsDir}/${device}.json`))
+          throw new Error('could not read saved layout; it has not been changed');
+        return fresh();
+      }
       let layout;
       try { layout = accept(JSON.parse(readFileSync(file, 'utf8'))); } catch { layout = null; }
       if (!layout) throw new Error('could not read saved layout; it has not been changed');
       return layout;
     },
-    set(user, device, layout) {
+    set(user, device, layout, label) {
       if (!device) throw new Error('device id required');
       const clean = accept(layout);
       if (!clean) throw Object.assign(new Error('invalid layout'), { status: 400 });
-      const file = layoutFile(user, device);
-      mkdirSync(dirname(file), { recursive: true });
-      const tmp = `${file}.tmp-${process.pid}`;
-      writeFileSync(tmp, JSON.stringify(clean, null, 2));
-      renameSync(tmp, file);
+      save(user, device, clean, label);
       return clean;
+    },
+    list(user) {
+      migrateLegacy(user);
+      const folder = userDir(user);
+      if (!existsSync(folder)) return [];
+      return readdirSync(folder).filter((name) => /^[A-Za-z0-9_-]{1,64}\.json$/.test(name)).map((name) => {
+        const id = name.slice(0, -5), file = layoutFile(user, id);
+        let label = `Saved device (${id.slice(0, 8)})`;
+        try { label = JSON.parse(readFileSync(metaFile(user, id), 'utf8')).label || label; } catch {}
+        return { id, label, savedAt: statSync(file).mtime.toISOString(), layout: this.get(user, id) };
+      }).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+    },
+    applyAll(user, currentDevice, layout, label) {
+      const clean = accept(layout);
+      if (!clean) throw Object.assign(new Error('invalid layout'), { status: 400 });
+      const ids = new Set([...this.list(user).map((entry) => entry.id), currentDevice]);
+      for (const id of ids) save(user, id, clean, id === currentDevice ? label : null);
+      return { written: ids.size };
     },
     reset(user, device) {
       if (!device) throw new Error('device id required');
       rmSync(layoutFile(user, device), { force: true });
+      rmSync(metaFile(user, device), { force: true });
+      if (user === 'owner' && SAFE_DEVICE.test(device)) rmSync(`${layoutsDir}/${device}.json`, { force: true });
       return fresh();
     },
     knownCards: KNOWN_CARDS,

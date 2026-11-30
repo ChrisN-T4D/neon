@@ -28,6 +28,11 @@ test('browser device and layout are separate; phone bridge identifies the app, n
   const app=browser({ua,app:true,width:390}).read(); assert.equal(app.surface,'phone-app'); assert.equal(app.browser,'android-webview'); assert.equal(app.pane,'chat-only'); assert.equal(app.stageTab,undefined);
   const smallDesktop=browser({width:390}).read(); assert.equal(smallDesktop.surface,'desktop-browser'); assert.equal(smallDesktop.layout,'narrow');
 });
+test('saved Home device labels are readable',()=>{
+  const android='Mozilla/5.0 (Linux; Android 16) Chrome/130.0 Mobile Safari/537.36';
+  assert.equal(browser({ua:android,app:true,width:390}).ctx.window.neonDeviceLabel(),'Phone (Android app)');
+  assert.equal(browser().ctx.window.neonDeviceLabel(),'Desktop (Chrome on Windows)');
+});
 test('Coding and Writing report their panes, with no document query or hidden Stage state',()=>{
   const b=browser({hash:'#/coding'}); assert.equal(b.read().pane,'chat-and-terminal'); assert.equal(b.read().stageTab,undefined);
   b.ctx.location.hash='#/write?doc=DO_NOT_SEND.docx'; assert.equal(b.read().pane,'document-workbench'); assert.doesNotMatch(JSON.stringify(b.read()),/DO_NOT_SEND/);

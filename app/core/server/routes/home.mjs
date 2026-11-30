@@ -1,5 +1,6 @@
 // Routes: home. Returns NEXT when the request is not one of these, so the next group is tried.
 import { NEXT } from './next.mjs';
+import { SAFE_DEVICE } from '../../home/layout-store.mjs';
 
 // Home answers from its last build at once and rebuilds behind that answer when the build is older than homeTtlMs. Only the very first build, a build older than
 // HOME_MAX_STALE_MS, or ?fresh=1 makes the person wait, so opening Home is instant; an answer from an older build says `refreshing`, and the page asks again a moment later.
@@ -17,7 +18,8 @@ export function refreshHome({ cache, home }) {
 function resolveDevice(req, who) {
   // Prefer the client-supplied stable device id, fall back to UA hash
   const clientDevice = req.headers['x-neon-device'];
-  if (typeof clientDevice === 'string' && clientDevice.length > 0 && clientDevice.length <= 64) {
+  if (clientDevice != null) {
+    if (typeof clientDevice !== 'string' || !SAFE_DEVICE.test(clientDevice)) throw Object.assign(new Error('invalid device id'), { status: 400 });
     return clientDevice;
   }
   const ua = req.headers['user-agent'] || 'unknown';
@@ -40,15 +42,26 @@ export async function homeRoutes({ home, dismissals, homeTtlMs, cache, json, bod
       if (parts[0] === 'home' && parts[1] === 'layout') { // per-device card layout: GET the current, PUT to save, POST /reset to clear
         if (!layoutStore) return json(res, 404, { error: 'layout store not configured' });
         if (who.kind !== 'ui') return json(res, 403, { error: 'layout is for the signed-in user only' });
-        const device = resolveDevice(req, who);
         try {
+          const currentDevice = resolveDevice(req, who);
+          const requestedDevice = url.searchParams.get('device');
+          if (requestedDevice !== null && !SAFE_DEVICE.test(requestedDevice)) return json(res, 400, { error: 'invalid device id' });
+          const device = requestedDevice ?? currentDevice;
+          const rawLabel = req.headers['x-neon-device-label'];
+          const label = typeof rawLabel === 'string' ? rawLabel.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80) : '';
           if (parts.length === 2 && req.method === 'GET') {
             return json(res, 200, layoutStore.get(who.user, device));
           }
           if (parts.length === 2 && req.method === 'PUT') {
-            return json(res, 200, layoutStore.set(who.user, device, await body(req)));
+            return json(res, 200, layoutStore.set(who.user, device, await body(req), device === currentDevice ? label : null));
           }
-          if (parts[2] === 'reset' && req.method === 'POST') {
+          if (parts[2] === 'devices' && parts.length === 3 && req.method === 'GET') {
+            return json(res, 200, layoutStore.list(who.user));
+          }
+          if (parts[2] === 'apply-all' && parts.length === 3 && req.method === 'POST') {
+            return json(res, 200, layoutStore.applyAll(who.user, currentDevice, await body(req), label));
+          }
+          if (parts[2] === 'reset' && parts.length === 3 && req.method === 'POST') {
             return json(res, 200, layoutStore.reset(who.user, device));
           }
           return json(res, 404, { error: 'not found' });
