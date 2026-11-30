@@ -85,6 +85,30 @@ test('judgment card stays on its cloud agent, with the reason; the agent is not 
   f.done();
 });
 
+test('a paginated project list is traversed without treating its marker as a card', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'card-gate-pages-'));
+  const calls = [];
+  const target = { id: 'target00-0001', title: 'Show objective task trees', agentType: 'claude' };
+  const board = async (name, args) => {
+    calls.push([name, args]);
+    if (name === 'board_projects') return JSON.stringify([PROJECT, { id: 'p2', name: 'Neon', defaultAgent: 'claude' }]);
+    if (name === 'board_list_cards' && args.project === 'p1' && !args.offset) return JSON.stringify([{ id: 'other00-0001', title: 'Other' }, { more: true, nextOffset: 1 }]);
+    if (name === 'board_list_cards' && args.project === 'p1' && args.offset === 1) return JSON.stringify([{ id: 'other00-0002', title: 'Other too' }]);
+    if (name === 'board_list_cards' && args.project === 'p2') return JSON.stringify([target]);
+    if (name === 'board_start_card') return JSON.stringify({ id: args.card, status: 'started' });
+    throw new Error(`unexpected ${name}`);
+  };
+  const gate = createCardGate({ board, probeBroker: async () => true, log: createRoutingLog(join(dir, 'routing.jsonl')), roles: () => defaultConfig() });
+  try {
+    const result = await gate.start({ card: 'target00' });
+    assert.equal(result.refused, false);
+    assert.ok(calls.some(([name, args]) => name === 'board_list_cards' && args.project === 'p1' && args.offset === 1));
+    assert.ok(calls.some(([name, args]) => name === 'board_start_card' && args.card === target.id));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a card id prefix finds the card; an unknown card is refused, not guessed', async () => {
   const f = fixture();
   assert.equal((await f.gate.start({ card: 'aaaaaaaa' })).runner, 'claude');
