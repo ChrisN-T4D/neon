@@ -294,7 +294,7 @@ export class ChatManager {
     const runMeta = { role: meta.role, engine: ENGINE_OF[rid] ?? rid, model: meta.model || '', runner: rid, klass }; this.runMeta = runMeta;
     // A resumed model session keeps its ORIGINAL system prompt, so the fresh time line travels with the message instead.
     const thread = this.seg.threads?.[rid], cu = this.#catchUp(rid, userEv?.seq ?? Infinity, klass === 'local'), catchUp = cu.text;
-    const hint = (note && !this.binding ? `${String(note).slice(0, 1200)}\n` : '') + (voice ? '[Spoken to you through the phone assistant: reply in one or two short plain sentences that sound natural read aloud; no markdown, lists or links. If you did something, say what in a few words. If it needs their approval, say an approval card is waiting on their screen.]\n' : '');
+    const hint = (note && !this.binding ? `${String(note).slice(0, 2400)}\n` : '') + (voice ? '[Spoken to you through the phone assistant: reply in one or two short plain sentences that sound natural read aloud; no markdown, lists or links. If you did something, say what in a few words. If it needs their approval, say an approval card is waiting on their screen.]\n' : '');
     const said = att ? `${text}${text ? '\n\n' : ''}${att.block}` : text;
     const cmd = !atts.length && !doc && !voice ? matchCommand(text, this.commands.get(rid)) : null; // a CLI slash command goes bare, or the CLI would not see it (chat/commands.mjs)
     const prompt = cmd ? text : clientContextBlock(clientContext) + (doc ? documentPrompt(doc) : '') + hint + (thread

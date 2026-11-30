@@ -444,3 +444,109 @@ test('the job\'s clock pauses while a card waits for the owner', async (t) => {
   w.clock += 2 * 3600000; await w.p.tick(); await w.p.settled(id);
   assert.equal(w.job(id).state, 'stopped', 'working time still counts');
 });
+
+// ---- adjusting to errors (2026-11-30: a plan named a subfolder of a repo; every Retry failed the same way at once, the
+// blocked card offered only Retry or Cancel, and nothing sent the error back to the orchestrator)
+const SUB = '/home/owner/lab/sso';
+const notTop = (r) => (r === SUB ? `${SUB} is a folder inside the git repository /home/owner/lab, not its top folder.` : null);
+
+test('a plan whose repo can\'t make a working copy goes back to the orchestrator before the user sees it', async (t) => {
+  const w = world({ ports: { checkRepo: async (r) => notTop(r) } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  const plan = w.last('plan');
+  await assert.rejects(w.p.submit(plan.scope, 'submit_plan', { ...PLAN, repo: SUB }), /not its top folder/);
+  assert.equal(w.job(id).state, 'planning'); assert.equal(w.cards.length, 0, 'no card for a plan that can\'t start');
+  assert.match(await hand(w, id, plan, 'submit_plan', PLAN), /Plan accepted/);
+  assert.equal(w.card().kind, 'plan');
+});
+
+test('a quick fix\'s scope with an unusable repo goes back to the fixer', async (t) => {
+  const w = world({ ports: { checkRepo: async (r) => notTop(r) } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id);
+  await assert.rejects(w.p.submit(w.last('scope').scope, 'submit_scope', { ...SCOPE, repo: SUB }), /not its top folder/);
+  assert.equal(w.job(id).state, 'scoping');
+});
+
+test('no working copy: Neon re-plans on its own once; then a blocked card; the same error straight back drops Retry; Re-plan takes a note', async (t) => {
+  let bad = true;
+  const w = world({ ports: { worktree: { create: async (job) => { if (bad) throw new Error(`${job.repo} is not the top folder of a git repository (that is /home/owner)`); return { device: 'mainhost', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => {}, discard: async () => { w.calls.discard += 1; } } } }); t.after(w.cleanup);
+  const id = await approved(w);
+  // 1. On its own: back to planning with the error, the grant gone, a plan run that knows what went wrong.
+  assert.equal(w.job(id).state, 'planning'); assert.ok(w.job(id).grant, 'the old grant stays until the new plan card is answered (nothing runs before)');
+  assert.equal(w.runs.filter((r) => r.purpose === 'work').length, 0, 'no step ran');
+  const p2 = w.last('plan');
+  assert.match(p2.task.problem, /Neon couldn't make the job's working copy of \/home\/owner\/demo: .*not the top folder/);
+  assert.equal(p2.task.previous.repo, '/home/owner/demo'); assert.deepEqual(p2.task.done, []);
+  assert.ok(w.p.events(id).some((e) => e.type === 'replan-job' && e.by === 'neon'));
+  await hand(w, id, p2, 'submit_plan', PLAN);
+  assert.equal(w.card().kind, 'plan'); assert.match(w.card().data.redo.why, /working copy/); assert.equal(w.card().data.redo.by, 'neon');
+  // 2. Approved again and it still fails: only once on its own, so now a card, with all three choices.
+  await answer(w, id, 'approve');
+  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['retry', 'replan', 'cancel']); assert.equal(w.card().data.repeat, undefined);
+  // 3. Retry fails the same way at once (no model ran): that card has no Retry.
+  await answer(w, id, 'retry');
+  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['replan', 'cancel']); assert.equal(w.card().data.repeat, 1);
+  await assert.rejects(w.p.answer(id, w.card().id, 'retry'), /isn't a choice on this blocked card/);
+  // 4. Re-plan with a note: the orchestrator gets the error and the note; the next plan is approved and the work starts.
+  await answer(w, id, 'replan', 'Use the repo\'s top folder.');
+  assert.equal(w.job(id).state, 'planning');
+  assert.equal(w.last('plan').task.note, 'Use the repo\'s top folder.'); assert.match(w.last('plan').task.problem, /not the top folder/);
+  bad = false;
+  await hand(w, id, w.last('plan'), 'submit_plan', PLAN); await answer(w, id, 'approve');
+  assert.equal(w.job(id).state, 'executing'); assert.equal(w.last('work').step, 's1');
+});
+
+test('Retry stays on a card whose error came back after a model ran (a quota that hadn\'t reset is worth retrying)', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  const quota = () => { w.last('work').end({ ok: false, error: 'You\'ve hit your usage limit' }); return w.p.settled(id); };
+  await quota(); await quota(); // the coder's stand-in, then its fallback
+  while (w.job(id).state !== 'blocked') await quota();
+  const first = w.card(); assert.ok(first.choices.includes('retry'));
+  await answer(w, id, 'retry'); await quota();
+  assert.equal(w.job(id).state, 'blocked'); assert.ok(w.card().choices.includes('retry'), 'a run went in between, so Retry is still offered');
+});
+
+test('a mid-job re-plan tells the orchestrator what passed; a plan for another repo drops the old working copy; cancel on that plan card too', async (t) => {
+  let diffFails = false;
+  const w = world({ ports: { worktree: { create: async (job) => { w.calls.worktrees += 1; return { device: 'mainhost', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => {}, discard: async () => { w.calls.discard += 1; } },
+    diff: async ({ step }) => { if (diffFails) throw new Error('git diff: index.lock exists'); return step.files.map((path) => ({ path, added: 1, removed: 0 })); } } }); t.after(w.cleanup);
+  const id = await approved(w);
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'Added greet()' }); await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  diffFails = true;
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'README' });
+  assert.equal(w.job(id).state, 'blocked');
+  await answer(w, id, 'replan');
+  const p = w.last('plan');
+  assert.deepEqual(p.task.done.map((d) => [d.id, d.summary]), [['s1', 'Added greet()']]);
+  await hand(w, id, p, 'submit_plan', { ...PLAN, repo: '/home/owner/other' });
+  assert.equal(w.calls.discard, 1, 'a plan for another repo drops the old working copy'); assert.equal(w.job(id).worktree, null);
+  await answer(w, id, 'cancel');
+  assert.equal(w.job(id).state, 'cancelled');
+});
+
+test('from the chat: replan a blocked job or a plan on its card; restart one that ended; a running job can\'t be re-planned', async (t) => {
+  const w = world({ ports: { worktree: { create: async () => { throw new Error('no such repo'); }, commit: async () => {}, discard: async () => {} } } }); t.after(w.cleanup);
+  const id = await approved(w);
+  // Waiting on the re-plan's card: send it back with a note (one is required).
+  await hand(w, id, w.last('plan'), 'submit_plan', PLAN);
+  await assert.rejects(w.p.replan(id, {}), /Say what should change/);
+  await w.p.replan(id, { note: 'Smaller, please.', by: 'chat' }); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'planning'); assert.equal(w.last('plan').task.note, 'Smaller, please.'); assert.equal(w.job(id).card, null);
+  // Blocked: re-planned around the reason.
+  await hand(w, id, w.last('plan'), 'submit_plan', PLAN); await answer(w, id, 'approve');
+  assert.equal(w.job(id).state, 'blocked');
+  await w.p.replan(id, { note: 'Pick a real repo.', by: 'chat' }); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'planning'); assert.match(w.last('plan').task.problem, /no such repo/); assert.equal(w.job(id).redo.by, 'chat');
+  await assert.rejects(w.p.replan(id, { note: 'x' }), /isn't stuck/, 'a job being planned is not stuck');
+  await assert.rejects(w.p.restart(id), /only a job or quick fix that ended unfinished/);
+  // Ended: restart is a new job, planned with the old plan and what ended it.
+  await w.p.cancel(id, 'Cancelled.'); await w.p.settled(id);
+  await assert.rejects(w.p.replan(id, { note: 'x' }), /has ended \(cancelled\)\. Use restart/);
+  const id2 = await w.p.restart(id, { note: 'Try again in the top folder.', by: 'chat' }); await w.p.settled(id2);
+  assert.notEqual(id2, id); assert.equal(w.job(id2).state, 'planning'); assert.equal(w.job(id2).from.job, id);
+  const p = w.last('plan');
+  assert.equal(p.task.from, id); assert.equal(p.task.previous.goal, 'Add a greeting'); assert.equal(p.task.problem, 'Cancelled.'); assert.equal(p.task.note, 'Try again in the top folder.');
+  await hand(w, id2, p, 'submit_plan', PLAN);
+  assert.equal(w.card().data.from, id);
+});

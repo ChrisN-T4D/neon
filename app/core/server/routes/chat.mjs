@@ -3,6 +3,7 @@ import { LIMITS as attachmentLimits } from '../../chat/attachments.mjs';
 import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
+import { jobsNote } from '../../pipeline/jobs-tool.mjs';
 
 export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline, brainstorm, intakeRouter }, { req, res, url, parts, who }) {
       if (parts[0] === 'chat') {
@@ -78,7 +79,11 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
             // Suggest mode (intake-router.mjs): before the chat answers, the decision model may add a private note for the engine, so it can
             // ask whether to start a job, quick fix or brainstorm. It waits at most a few seconds; the user never sees the note.
             const plain = document == null && !direct && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !attIds?.length;
-            const note = plain && intakeRouter ? await intakeRouter.noteFor(text, { user: who.user }).catch(() => null) : null;
+            const intakeNote = plain && intakeRouter ? await intakeRouter.noteFor(text, { user: who.user }).catch(() => null) : null;
+            // The pipeline's jobs that matter now (running, waiting on a card, or ended in the last few hours): every main-chat turn
+            // gets a short private line about them, so the engine knows a job exists and can look at it (pipeline_jobs) when asked.
+            let pipeNote = null; if (document == null && pipeline?.control) { try { pipeNote = jobsNote(pipeline.control); } catch {} }
+            const note = [pipeNote, intakeNote].filter(Boolean).join('\n') || null;
             const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), ...(note ? { note } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
             // The intake decider (core/pipeline/intake-router.mjs) reads a main-chat message after it was sent. Shadow: it only logs its answer (and skips
             // a message going to a local model, so it never competes with that chat for the local model's one slot). Live: it may stop the reply and start a lane.

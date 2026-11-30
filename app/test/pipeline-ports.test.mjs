@@ -171,3 +171,19 @@ test('a pipeline run\'s Codex config approves its submit tools by name (Codex re
   cleanup();
   assert.equal(existsSync(join(dataDir, 'pipeline-runs/run-7')), false); assert.equal(existsSync(join(cfgDir, 'chat-mcp-run-run-7.json')), false);
 });
+
+test('checkRepo: the top of a git repo with a commit passes; everything else says what to use instead', async (t) => {
+  const { home, repo: r } = repo(t), devices = localDevices(home), ports = createPorts({ devices });
+  assert.equal(await ports.checkRepo(r), null); assert.equal(await ports.checkRepo(`${r}/`), null);
+  assert.match(await ports.checkRepo(`${r}/src`), new RegExp(`folder inside the git repository ${r}, not its top folder\\. .*set repo to ${r}, give every file from there \\(src/\\.\\.\\.\\)`));
+  assert.doesNotMatch(await ports.checkRepo(`${r}/src`), /isn't committed/, 'src is committed');
+  mkdirSync(join(r, 'sso')); writeFileSync(join(r, 'sso/apply.sh'), 'echo hi\n');
+  assert.match(await ports.checkRepo(`${r}/sso`), /sso\/ isn't committed in .*New files there are fine; read existing ones from/);
+  assert.match(await ports.checkRepo(`${home}/nope`), /doesn't exist on mainhost/);
+  mkdirSync(join(home, 'plain'));
+  assert.match(await ports.checkRepo(`${home}/plain`), /isn't inside a git repository/);
+  mkdirSync(join(home, 'empty')); bash('git init -q', join(home, 'empty'));
+  assert.match(await ports.checkRepo(`${home}/empty`), /has no commits yet/);
+  assert.match(await ports.checkRepo('demo'), /must be an absolute path/);
+  assert.match(await ports.checkRepo(`${home}/neon-jobs/job-x`), /one of Neon's job working copies/);
+});

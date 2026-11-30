@@ -46,6 +46,29 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
       return agent.run(args);
     },
 
+    // Before a plan (or a quick fix's scope) is accepted: can a job's working copy be made from this repo? Null when it can;
+    // otherwise why not, worded so the model that chose it can fix it (it gets this as the rejection, and the owner never sees a
+    // plan that can't start). worktree.create checks the same things again.
+    async checkRepo(repo) {
+      const r = String(repo ?? '').replace(/\/+$/, '');
+      if (!r.startsWith('/') || r.split('/').includes('..')) return `repo must be an absolute path (got "${repo}").`;
+      if (isSecretPath(r)) return `${r} is behind the secrets wall; pick another repo.`;
+      if (r === jobsRoot() || r.startsWith(`${jobsRoot()}/`)) return `${r} is one of Neon's job working copies, not a repo; use the repo it was made from.`;
+      const top = await sh(`git -C ${q(r)} rev-parse --show-toplevel`);
+      if (!top.ok) {
+        const there = (await sh(`test -d ${q(r)}`)).ok;
+        return there ? `${r} isn't inside a git repository. A job works in a git working copy of its repo, so repo has to be (the top folder of) a git repository.` : `${r} doesn't exist on ${device}.`;
+      }
+      const t = stdout(top).trim();
+      if (!(await sh(`git -C ${q(t)} rev-parse -q --verify HEAD`)).ok) return `${t} has no commits yet, so there is nothing to make a working copy from.`;
+      if (t !== r) {
+        const sub = r.slice(t.length + 1), committed = stdout(await sh(`git -C ${q(t)} ls-tree -d --name-only HEAD -- ${q(sub)}`)).trim() !== '';
+        return `${r} is a folder inside the git repository ${t}, not its top folder. A job's working copy is the whole repository, so set repo to ${t}, give every file from there (${sub}/...), and write check commands that work from ${t} (for example with ${sub}/ in their paths).`
+          + (committed ? '' : ` Note: ${sub}/ isn't committed in ${t}, so the working copy won't have what is in it now. New files there are fine; read existing ones from ${r} itself.`);
+      }
+      return null;
+    },
+
     worktree: {
       async create(job) {
         const repo = String(job.repo ?? '').replace(/\/+$/, '');

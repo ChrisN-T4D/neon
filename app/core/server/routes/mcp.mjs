@@ -4,6 +4,7 @@ import { HISTORY_TOOL, readConversation } from '../../chat/history-tool.mjs';
 import { TOOL as OPEN_TOOL, ASK_TOOL, buildOpen } from '../../chat/open-tool.mjs';
 import { pausedText, redact } from '../../policy/policy.mjs';
 import { NEXT } from './next.mjs';
+import { JOBS_TOOL, runJobsTool } from '../../pipeline/jobs-tool.mjs';
 
 const ATTACHMENT_SEARCH_TOOL = {
   name: 'attachment_search',
@@ -37,7 +38,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           if (scope.submit.includes(name)) { if (!pipeline) return text('The job runner is not running.', true); try { return text(await pipeline.submit(scope, name, rq.params.arguments ?? {}), false); } catch (e) { return text(e.message, true); } }
           if (!scope.tools.includes(name) || !gateway?.has(name)) return text(`refused: this step's key can't use ${name}. It can use: ${scope.tools.filter((t) => scope.submit.includes(t) || gateway?.has(t)).join(', ')}.`, true);
         }
-        if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
+        if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL, JOBS_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
         // Where this engine's tool output goes: the session its token belongs to (main, or one document session; document events are always private).
         const toolSession = who.docSession ?? 'main', toSession = (ev) => (toolSession === 'main' ? ev : asPrivate(ev));
         const publishTool = (ev) => publish(toolSession, toSession(ev));
@@ -56,6 +57,14 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           const local = who.class === 'local' || !!chatMgr?.isStudent;
           pipelineChat.handoffCard({ lane: a.lane, request, by: `the ${who.user} chat engine`, local });
           return out('Shown to the user as a card. Only their tap on Start begins it (or they pick Not now). Tell them in one short line, and don\'t start the work yourself.', false);
+        }
+        // pipeline_jobs (core/pipeline/jobs-tool.mjs): see the pipeline's jobs, re-plan a stuck one, restart one that ended unfinished. A new
+        // plan always waits on its card for the user's tap. A student-data job is steered by a local engine only.
+        if (rq.method === 'tools/call' && rq.params?.name === 'pipeline_jobs') {
+          const out = (t, isError) => rpc({ content: [{ type: 'text', text: String(t).slice(0, 20000) }], isError });
+          if (!pipeline?.control) return out('The build pipeline is not running on this Neon.', true);
+          if (toolSession !== 'main') return out('pipeline_jobs works in the main Neon chat only, not in a document chat.', true);
+          try { return out(await runJobsTool(pipeline.control, rq.params.arguments ?? {}, { local: who.class === 'local' }), false); } catch (e) { return out(e.message, true); }
         }
         if (rq.method === 'tools/call' && rq.params?.name === 'conversation_history') {
           try {

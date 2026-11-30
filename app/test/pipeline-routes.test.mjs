@@ -33,7 +33,7 @@ test('/pipeline/jobs: start from a hand-written plan, read it, answer its card, 
   assert.equal(runs.length, 0, 'a hand-written plan needs no orchestrator run');
   const list = await call('op', 'GET', '/pipeline/jobs'); assert.deepEqual(list.body.jobs.map((j) => j.id), [id]);
   const one = await call('op', 'GET', `/pipeline/jobs/${id}`); assert.ok(one.body.events.some((e) => e.type === 'state' && e.to === 'awaiting_plan_card'));
-  assert.match((await call('op', 'POST', `/pipeline/jobs/${id}/answer`, { card: 'card-plan', choice: 'ship it' })).body.error, /isn't a choice on a plan card/);
+  assert.match((await call('op', 'POST', `/pipeline/jobs/${id}/answer`, { card: 'card-plan', choice: 'ship it' })).body.error, /isn't a choice on this plan card/);
   assert.match((await call('op', 'POST', `/pipeline/jobs/${id}/answer`, { card: 'old', choice: 'approve' })).body.error, /no longer current/);
   const ok = await call('op', 'POST', `/pipeline/jobs/${id}/answer`, { card: 'card-plan', choice: 'approve' });
   assert.equal(ok.body.job.state, 'executing'); assert.equal(runs.at(-1).purpose, 'work');

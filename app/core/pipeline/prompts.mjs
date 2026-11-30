@@ -6,6 +6,13 @@ import { KIND_LABELS, STEP_KINDS } from './config.mjs';
 const list = (xs) => xs.map((x) => `- ${x}`).join('\n');
 const defectsText = (d) => (d?.length ? `\n\nYour previous attempt failed. Fix exactly these:\n${list(d.map((x) => `${x.severity ? `[${x.severity}] ` : ''}${x.file ? `${x.file}${x.line ? `:${x.line}` : ''}: ` : ''}${x.what}`))}` : '');
 const json = (v) => JSON.stringify(v, null, 1);
+// Why this plan is being written again: the user sent it back with a note, or it couldn't go on (blocked, its working copy
+// couldn't be made, or an earlier job ended unfinished), with what had already passed.
+const redoText = (task) => {
+  if (task.problem) return `\n\n${task.from ? `This picks up job ${task.from}, which ended unfinished` : 'An earlier plan for this job couldn\'t go on'}. What stopped it:\n${task.problem}\nWrite a new plan that gets around that; don't plan the same thing again.${task.note ? `\n\nThe user's note: "${task.note}"` : ''}${task.done?.length ? `\n\nThese steps already passed. Their work is committed in the job's working copy and is kept if repo stays ${task.previous?.repo}, so plan only what's left:\n${list(task.done.map((d) => `${d.id} ${d.title} (${(d.files ?? []).join(', ')}): ${d.summary}`))}` : ''}${task.previous ? `\n\nThe earlier plan:\n${json(task.previous)}` : ''}`;
+  if (task.previous) return `\n\nThe user sent your previous plan back with this note: "${task.note}"\nPrevious plan:\n${json(task.previous)}`;
+  return '';
+};
 
 const COMMON = 'You are one part of Neon\'s build pipeline. Neon\'s code runs the flow: it hands you one bounded task, checks what you hand back, and decides what happens next. You have only the tools listed for this run; anything else is refused. Nobody is watching this run live and nobody will answer questions: do the task, hand in the result with your submit tool, then end your turn.';
 
@@ -17,7 +24,7 @@ export function promptFor(purpose, { job, task, role }) {
       const system = `${COMMON}\n\nYou are the orchestrator. You write the plan; other models do the steps. You can read (read_file, list_dir, web) but you can't change anything, so every change must be a step in your plan.`;
       const parts = [task.replan
         ? `Step ${task.replan.step.id} of this job kept failing its checks. Re-plan just that step: replace it with 1-5 steps that will pass. Call submit_plan with "replaces": "${task.replan.step.id}" and only the replacement steps (new ids).\n\nThe step:\n${json(task.replan.step)}${defectsText(task.replan.defects)}\n\nThe job's goal: ${task.goal}`
-        : `Plan this job.\n\nRequest: ${task.goal}${task.brief ? `\n\nWhat a brainstorm settled:\n${json(task.brief)}` : ''}${task.promotedFrom ? `\n\nThis started as a quick fix and became a job because ${task.promotedFrom.reason}. What the fixer found:\n${json({ scope: task.promotedFrom.scope, defects: task.promotedFrom.defects })}` : ''}${task.previous ? `\n\nThe user sent your previous plan back with this note: "${task.note}"\nPrevious plan:\n${json(task.previous)}` : ''}${task.errors?.length ? `\n\n${list(task.errors)}` : ''}`,
+        : `Plan this job.\n\nRequest: ${task.goal}${task.brief ? `\n\nWhat a brainstorm settled:\n${json(task.brief)}` : ''}${task.promotedFrom ? `\n\nThis started as a quick fix and became a job because ${task.promotedFrom.reason}. What the fixer found:\n${json({ scope: task.promotedFrom.scope, defects: task.promotedFrom.defects })}` : ''}${redoText(task)}${task.errors?.length ? `\n\n${list(task.errors)}` : ''}`,
       `How plans work here:
 - Give every step a kind. Neon picks who does each kind; don't name a model or role.
   Kinds: ${kinds.join('; ')}.
@@ -27,7 +34,7 @@ export function promptFor(purpose, { job, task, role }) {
 - final_checks run once every step has passed (for example the full test suite).
 - ship names the repo's ship profile (use the repo's directory name if you don't know one). Shipping happens only after the user approves the plan.
 - The user sees the whole plan (steps, files, commands, ship) on one card and approves it once. Keep it as small as the request allows.
-- repo is the absolute path of the repository.
+- repo is the absolute path of the top folder of a git repository (where \`git rev-parse --show-toplevel\` points). Neon makes the job's working copy from its last commit, and checks this before the user sees the plan.
 Read the code you need first. Then call submit_plan. If it is rejected, fix the listed errors and call it again.`];
       return { system, prompt: parts.join('\n\n') };
     }

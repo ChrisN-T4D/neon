@@ -14,7 +14,7 @@ import { createSessionServer } from '../core/server/server.mjs';
 const PLAN = { goal: 'Add greet(name)', repo: '/home/owner/demo', ship: { profile: 'demo' }, final_checks: [{ type: 'command', run: 'npm test' }],
   steps: [{ id: 's1', kind: 'code1', title: 'Add greet', spec: 'greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test test/greet.test.js' }] }] };
 
-function world(t, { publish: pub } = {}) {
+function world(t, { publish: pub, ports: over = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-chat-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const events = [], runs = [], keyring = createKeyring(), store = createPipelineStore({ file: join(dir, 'p.json') });
   let chat; let n = 0;
@@ -25,6 +25,7 @@ function world(t, { publish: pub } = {}) {
     worktree: { create: async (j) => ({ device: 'mainhost', root: `/home/owner/neon-jobs/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} },
     checks: async ({ checks }) => ({ results: checks.map((c) => ({ run: c.run, exit: 0, output: 'ok' })) }), diff: async ({ step }) => step.files.map((path) => ({ path, added: 1, removed: 0 })),
     ship: async () => ({ ok: true, text: 'Committed on branch job/x.' }),
+    ...over,
   };
   const control = createPipeline({ dir: join(dir, 'jobs'), store, keyring, ports });
   const publish = pub ?? ((session, ev) => { events.push({ session, ...ev }); return ev; });
@@ -105,4 +106,69 @@ test('a card answered elsewhere, or no longer needed, is closed in the chat too'
   const card2 = w.of('ask.question').at(-1).data.askId;
   await w.control.cancel(id2, 'Cancelled.'); await w.control.settled(id2);
   assert.deepEqual(w.of('ask.answer').at(-1).data, { askId: card2, text: 'No longer needed: the job ended.', outcome: 'answered' });
+});
+
+test('a stuck job\'s card: Retry, Re-plan or Cancel; typed words re-plan it; the same error straight back has no Retry; a quick fix\'s re-plan makes it a job', async (t) => {
+  const w = world(t, { ports: { worktree: { create: async () => { throw new Error('/x/sso is not the top folder of a git repository (that is /x)'); }, commit: async () => {}, discard: async () => {} } } });
+  const id = await w.chat.command('job', 'add greet', 'owner'); await w.control.settled(id);
+  const plan = async () => { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); };
+  const tap = async (choice, text) => { await w.chat.answer(w.of('ask.question').at(-1).data.askId, choice ? { choice } : { text }, 'owner'); await w.control.settled(id); };
+  await plan(); await tap('Approve');
+  // Neon re-planned on its own and says so; the new plan card says why.
+  assert.match(w.of('message').at(-1).data.text, /re-planning with Orchestrator .* because Neon couldn't make the job's working copy .*\(Neon did this on its own: retrying would fail the same way\)/);
+  await plan();
+  assert.match(w.of('ask.question').at(-1).data.details[0], /^New plan because: Neon couldn't make the job's working copy/);
+  await tap('Approve');
+  let card = w.of('ask.question').at(-1).data;
+  assert.match(card.question, /^Job .* is stuck: Neon couldn't make the job's working copy/);
+  assert.deepEqual(card.options, ['Retry', 'Re-plan around it', 'Cancel the job']);
+  await tap('Retry');
+  card = w.of('ask.question').at(-1).data;
+  assert.deepEqual(card.options, ['Re-plan around it', 'Cancel the job']); assert.match(card.details[0], /Retry gave the same error straight away, so it's off/);
+  await assert.rejects(w.chat.answer(card.askId, { choice: 'Retry' }, 'owner'), /not one of the choices/);
+  await tap(null, 'Use the top folder of the repo.');
+  assert.equal(w.of('ask.answer').at(-1).data.text, 'Re-plan: Use the top folder of the repo.');
+  assert.equal(w.control.get(id).state, 'planning'); assert.equal(w.last('plan').task.note, 'Use the top folder of the repo.');
+  // A quick fix's blocked card names its re-plan for what it does.
+  const fix = { id: 'job-f', lane: 'fix', local: false, request: { text: 'x' } };
+  w.chat.card({ id: 'pcard-fx', job: fix, kind: 'blocked', data: { reason: 'boom', lane: 'fix' }, choices: ['retry', 'replan', 'cancel'] });
+  assert.deepEqual(w.of('ask.question').at(-1).data.options, ['Retry', 'Make it a job', 'Cancel the job']);
+});
+
+test('a re-plan asked from the chat closes the stuck card with why', async (t) => {
+  const w = world(t, { ports: { worktree: { create: async () => { throw new Error('no repo'); }, commit: async () => {}, discard: async () => {} } } });
+  const id = await w.chat.command('job', 'add greet', 'owner'); await w.control.settled(id);
+  for (let i = 0; i < 2; i++) { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); await w.chat.answer(w.of('ask.question').at(-1).data.askId, { choice: 'Approve' }, 'owner'); await w.control.settled(id); }
+  const askId = w.of('ask.question').at(-1).data.askId;
+  await w.control.replan(id, { note: 'Use /x', by: 'chat' }); await w.control.settled(id);
+  const closed = w.of('ask.answer').find((e) => e.data.askId === askId);
+  assert.match(closed.data.text, /^Re-planning, asked in the chat: Use \/x/);
+  await assert.rejects(w.chat.answer(askId, { choice: 'Retry' }, 'owner'), /no longer current/);
+});
+
+test('through HTTP: the pipeline\'s chat lines carry the open segment, each turn gets a private note on the jobs, and the engine has pipeline_jobs', async (t) => {
+  const w = world(t, { publish: (s, ev) => ev, ports: { worktree: { create: async () => { throw new Error('/x/sso is not the top folder of a git repository (that is /x)'); }, commit: async () => {}, discard: async () => {} } } });
+  const sent = [];
+  const fakeChat = () => ({ seg: { id: 'seg-open' }, status: { running: false, runners: [] }, send: async (text, opts) => { sent.push({ text, note: opts.note ?? null }); return { ok: true }; }, tick: async () => {}, listCommands: () => ({ neon: [], engines: {} }) });
+  const srv = createSessionServer({ dir: w.dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, 'eng-tok': { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } }, chat: fakeChat, pipeline: { ...w.control.mcp, control: w.control, store: w.store } });
+  w.chat.card = (c) => srv.pipelineChat.card(c); w.chat.progress = (j, c) => srv.pipelineChat.progress(j, c);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const post = async (path, b, tok = 'ui-1') => { const r = await fetch(`${base}${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(b) }); return { status: r.status, body: await r.json() }; };
+  const rpc = async (method, params) => (await post('/mcp/shell', { jsonrpc: '2.0', id: 1, method, params }, 'eng-tok')).body.result;
+  await post('/chat/send', { text: 'hello' });
+  assert.equal(sent[0].note, null, 'no jobs, no note');
+  const id = (await post('/chat/send', { text: '/job add greet(name)' })).body.job; await w.control.settled(id);
+  for (let i = 0; i < 2; i++) { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); await post('/chat/answer', { askId: srv.store.since('main', 0).filter((e) => e.type === 'ask.question').at(-1).data.askId, choice: 'Approve' }); await w.control.settled(id); }
+  assert.equal(w.control.get(id).state, 'blocked');
+  const lines = srv.store.since('main', 0).filter((e) => e.type === 'message' && e.actor.id === 'pipeline');
+  assert.ok(lines.length >= 2 && lines.every((e) => e.segment === 'seg-open'), 'the pipeline\'s lines are in the chat\'s segment, so the next turn\'s catch-up has them');
+  await post('/chat/send', { text: 'it stopped, adjust it' });
+  assert.match(sent.at(-1).note, new RegExp(`Job ${id.slice(4)} "Add greet\\(name\\)": stuck, waiting on a card`));
+  assert.ok((await rpc('tools/list', {})).tools.some((x) => x.name === 'pipeline_jobs'));
+  const got = await rpc('tools/call', { name: 'pipeline_jobs', arguments: { action: 'get', job: id.slice(4) } });
+  assert.equal(got.isError, false); assert.match(got.content[0].text, /"stuckBecause": "Neon couldn't make the job's working copy/);
+  const re = await rpc('tools/call', { name: 'pipeline_jobs', arguments: { action: 'replan', job: id, note: 'Use /x and sso/ paths.' } });
+  assert.equal(re.isError, false); await w.control.settled(id);
+  assert.equal(w.control.get(id).state, 'planning'); assert.equal(w.last('plan').task.note, 'Use /x and sso/ paths.');
 });

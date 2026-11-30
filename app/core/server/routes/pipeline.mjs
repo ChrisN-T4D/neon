@@ -8,7 +8,7 @@ import { ENGINES, ENGINE_MODELS, KIND_LABELS, STEP_KINDS, defaultPipeline, valid
 
 const summary = (j) => ({
   id: j.id, lane: j.lane, state: j.state, createdAt: j.createdAt, updatedAt: j.updatedAt, request: { text: j.request.text },
-  card: j.card ? { id: j.card.id, kind: j.card.kind, choices: CARD_CHOICES[j.card.kind], data: j.card.data } : null,
+  card: j.card ? { id: j.card.id, kind: j.card.kind, choices: j.card.choices ?? CARD_CHOICES[j.card.kind], data: j.card.data } : null,
   steps: j.steps.map(({ id, kind, title, role, currentRole, state, roleAttempts }) => ({ id, kind, title, role, currentRole, state, roleAttempts })),
   worktree: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
   blocked: j.blocked ? { reason: j.blocked.reason } : null, outcome: j.outcome, counters: j.counters,

@@ -5,7 +5,9 @@
 // Lanes and states:
 //   job:        planning -> awaiting_plan_card -> executing (each step: pending -> running -> checking -> [reviewing] -> passed)
 //               -> accepting -> [awaiting_ship_card] -> shipping -> done.   Failures climb the ladder: retry, fallback role,
-//               re-plan (replanning, maybe awaiting_delta_card), then blocked (a card asks the owner).
+//               re-plan (replanning, maybe awaiting_delta_card), then blocked (a card asks the owner). A blocked job can be
+//               re-planned whole (back to planning, with what went wrong, then a new plan card); so can a job whose working
+//               copy can't be made (once on its own). An unfinished job that ended can be restarted as a new job.
 //   fix:        scoping -> fixing -> fix_checking -> [fix_reviewing] -> awaiting_diff_card -> [shipping] -> done.
 //               Too big at the scope check, past its limits on the real diff, out of time, or failing past its fallback:
 //               it becomes a job (planning), with what the fixer found.
@@ -38,11 +40,11 @@ export const CARD_CHOICES = {
   plan: ['approve', 'approve_ask_ship', 'change', 'cancel'],
   delta: ['approve', 'cancel'],
   ship: ['ship', 'skip_ship', 'cancel'],
-  blocked: ['retry', 'cancel'],
+  blocked: ['retry', 'replan', 'cancel'], // replan: a job goes back to the orchestrator with the error; a quick fix becomes a job
   diff: ['apply_ship', 'apply', 'discard', 'make_job'],
   build: ['build', 'job', 'keep'],
 };
-const MAX_PLAN_TRIES = 3, MAX_BAD_SUBMITS = 3;
+const MAX_PLAN_TRIES = 3, MAX_BAD_SUBMITS = 3, MAX_AUTO_REPLANS = 1;
 // An engine that is out of quota (Claude's 5-hour limit, a rate limit, a 429): not the model's fault, so it doesn't count as a failed attempt.
 const QUOTA = /hit your .{0,30}limit|usage limit|rate.?limit|quota|too many requests|\b429\b|credit balance/i;
 const tail = (s, n = 1500) => { const t = String(s ?? ''); return t.length > n ? `…${t.slice(-n)}` : t; };
@@ -106,6 +108,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (edits && !job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
     const fence = edits ? { device: job.worktree.device, root: job.worktree.root, symlinks: job.worktree.symlinks ?? [], files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
     const model = standin && r.standin ? r.standin : r.model;
+    job.counters.runs = (job.counters.runs ?? 0) + 1; // a block that comes back with no run in between is the same error again (block)
     const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}) };
     const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence });
     job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model, step: run.step, ...(standin ? { standin: true } : {}) }); save(job);
@@ -172,19 +175,24 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const accepted = (job) => { job.run.submitted = true; const run = job.run; finishRun(job); return run; };
 
   // ---- job lane
-  function onPlan(job, plan) {
+  async function onPlan(job, plan) {
     const cfg = cfgOf(job), replanning = job.state === 'replanning';
     const replan = replanning ? { stepId: job.replanOf, existingIds: job.steps.map((s) => s.id) } : null;
     const { errors, steps } = checkPlan(plan, { pipeline: cfg, local: job.local, isWalled: (p) => ports.isWalled?.(p, job) ?? null, replan });
+    // Can a working copy be made from the repo? Checked before the user sees the plan, so a plan that can't run goes back to
+    // the orchestrator with the reason (a re-plan of one step keeps the job's repo).
+    if (!replanning && !errors.length) { let bad = null; try { bad = await ports.checkRepo?.(plan.repo); } catch (e) { log(`pipeline ${job.id}: could not check the repo (${e.message}); the working copy will tell`); } if (bad) errors.push(bad); }
     if (errors.length) return badSubmit(job, 'submit_plan', errors);
     accepted(job);
     const fresh = (s) => ({ ...s, state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false, defects: [], result: null });
     if (!replanning) {
+      // A whole new plan for another repo: the old working copy (and anything committed there) goes.
+      if (job.worktree && job.worktree.repo !== String(plan.repo).replace(/\/+$/, '')) { await ports.worktree.discard(snapshot(job)); job.worktree = null; }
       job.repo = plan.repo;
       job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })) };
       job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
       to(job, 'awaiting_plan_card', 'plan accepted');
-      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local }));
+      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) }));
       return 'Plan accepted. Neon shows it to the user for approval. End your turn now.';
     }
     // A re-plan swaps the failing step for its replacement steps; anything that depended on it now depends on the last of them.
@@ -207,8 +215,17 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     // (A step left 'running' with no run going is one an error interrupted before its run started: it is picked up again.)
     const s = job.steps.find((x) => (x.state === 'pending' || (x.state === 'running' && !job.run)) && x.depends_on.every((d) => stepOf(job, d)?.state === 'passed'));
     if (!s) return block(job, 'No step can run: the steps left are waiting on each other.', { resume: 'continue' });
+    if (!job.worktree) {
+      // No working copy can be made from the plan's repo: that is the plan's problem, so it goes back to the orchestrator
+      // with the error (once on its own; after that the blocked card offers a re-plan). Retrying would only fail the same way.
+      try { job.worktree = await ports.worktree.create(snapshot(job)); }
+      catch (e) {
+        const why = `Neon couldn't make the job's working copy of ${job.repo}: ${e.message}`;
+        if ((job.counters.autoReplans ?? 0) < MAX_AUTO_REPLANS) { job.counters.autoReplans = (job.counters.autoReplans ?? 0) + 1; return replanJob(job, why, { by: 'neon' }); }
+        return block(job, why, { resume: 'continue' });
+      }
+    }
     s.state = 'running'; s.roleAttempts += 1; save(job); tell(job, { type: 'step' });
-    if (!job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
     return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, root: job.worktree.root, device: job.worktree.device, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, defects: s.defects, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
   }
 
@@ -309,7 +326,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
 
   // ---- fix lane
-  function onScope(job, scope) {
+  async function onScope(job, scope) {
+    let bad = null; try { bad = await ports.checkRepo?.(scope.repo); } catch (e) { log(`pipeline ${job.id}: could not check the repo (${e.message})`); }
+    if (bad) return badSubmit(job, 'submit_scope', [bad]);
     accepted(job);
     const { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, job) ?? null });
     job.scope = scope; job.repo = scope.repo; event(job, 'scope', { fits, reasons, files: scope.files, est_lines: scope.est_lines }); save(job);
@@ -371,6 +390,22 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
   const fixOverTime = (job) => job.fix && now() - Date.parse(job.fix.startedAt) > job.fixLimits.minutes * 60000;
 
+  // A whole new plan for a job that can't go on as planned (blocked, or its working copy couldn't be made): back to the
+  // orchestrator with what went wrong and any note, then a new plan card. Nothing runs until that card is approved, which
+  // replaces the grant (the old one stays until then, so Plans & objectives and a leftover card still know the job was
+  // approved). Steps that passed stay committed in the working copy (kept while the repo stays the same), and the
+  // orchestrator is told which. A quick fix has no plan: it becomes a job, with what went wrong.
+  async function replanJob(job, why, { note = '', by = 'owner' } = {}) {
+    stopRun(job); job.blocked = null;
+    if (job.lane === 'fix') return promote(job, note ? `${why} (note: ${note})` : why);
+    const done = job.steps.filter((s) => s.state === 'passed').map((s) => ({ id: s.id, title: s.title, files: s.files, summary: s.result?.summary ?? '' }));
+    job.redo = { why: tail(why, 600), ...(note ? { note: tail(note, 2000) } : {}), by };
+    job.replanOf = null; job.counters.planTries = 0; job.counters.changes += 1;
+    event(job, 'replan-job', { why: tail(why, 600), by, note: note ? tail(note, 500) : undefined });
+    to(job, 'planning', `re-plan: ${tail(why, 200)}`);
+    return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, previous: job.plan, problem: why, note, done } });
+  }
+
   // ---- brainstorm lane: the chat runs the thinker with this key; its brief puts up the build card
   function onBrief(job, brief) {
     accepted(job); job.brief = brief; to(job, 'awaiting_build_card', 'brief written');
@@ -388,16 +423,21 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
 
   // ---- cards and endings
-  async function raise(job, kind, data) {
-    const id = await ports.card({ job: snapshot(job), kind, data, choices: CARD_CHOICES[kind] });
-    clockOff(job); job.card = { id, kind, data, at: iso() }; event(job, 'card', { kind, card: id }); save(job); return id;
+  async function raise(job, kind, data, choices = CARD_CHOICES[kind]) {
+    const id = await ports.card({ job: snapshot(job), kind, data, choices });
+    clockOff(job); job.card = { id, kind, data, choices, at: iso() }; event(job, 'card', { kind, card: id }); save(job); return id;
   }
   // Stop and ask the owner. What was in progress (a run, an operation) is kept, so "retry" picks it up exactly there.
+  // The same reason again with no model run in between means Retry can't help (it would fail the same way at once): that
+  // card offers only a re-plan or cancel.
   async function block(job, reason, { resume = 'continue', step = null, rerun = null } = {}) {
     const run = rerun ?? (job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null);
     stopRun(job);
+    const runs = job.counters.runs ?? 0, prev = job.lastBlock, repeat = prev && prev.reason === reason && prev.runs === runs ? prev.repeat + 1 : 0;
+    job.lastBlock = { reason, runs, repeat };
     job.blocked = { reason, resume, step, from: job.state, run, op: job.op }; job.op = null; to(job, 'blocked', reason);
-    return raise(job, 'blocked', { reason });
+    const choices = CARD_CHOICES.blocked.filter((c) => !(repeat && c === 'retry') && !(job.lane === 'brainstorm' && c === 'replan')); // a brainstorm has nothing to re-plan
+    return raise(job, 'blocked', { reason, ...(repeat ? { repeat } : {}), lane: job.lane }, choices);
   }
   async function finish(job, state, text) {
     stopRun(job); keyring.revokeJob(job.id); job.op = null; job.card = null;
@@ -415,15 +455,16 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       const job = jobs.get(jobId);
       if (!job || !job.card || job.card.id !== cardId) throw toModel('That card is no longer current.');
       const kind = job.card.kind;
-      if (!CARD_CHOICES[kind].includes(choice)) throw toModel(`"${choice}" isn't a choice on a ${kind} card.`);
+      if (!(job.card.choices ?? CARD_CHOICES[kind]).includes(choice)) throw toModel(`"${choice}" isn't a choice on this ${kind} card.`);
       job.card = null; event(job, 'answer', { kind, choice, note: note ? tail(note, 500) : undefined }); save(job);
       if (job.grant || choice === 'approve' || choice === 'approve_ask_ship') clockOn(job);
       if (kind === 'plan') {
-        if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled on the plan card.');
+        if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Cancelled on the plan card.'); }
         if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', 'the owner asked for changes'); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
         const files = [...new Set(job.steps.flatMap((s) => s.files))], commands = [...new Set([...job.steps.flatMap((s) => s.checks.filter((c) => c.type === 'command').map((c) => c.run)), ...job.plan.final_checks.map((c) => c.run)])];
         // A production repo (Methods Market, Horde store) always gets its own ship card (the owner, 2026-11-29).
         job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask' || !!ports.shipProfile?.(job)?.production, at: iso() };
+        job.redo = null; // the card that showed why this plan was redone is answered
         to(job, 'executing', 'plan approved'); return next(job);
       }
       if (kind === 'delta') {
@@ -436,6 +477,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       if (kind === 'blocked') {
         if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', `Cancelled while blocked: ${job.blocked.reason}`); }
         const b = job.blocked; job.blocked = null;
+        if (choice === 'replan') return replanJob(job, b.reason, { note, by: 'owner' });
         if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', 'the owner asked to try again'); return next(job); }
         if (b.resume === 'accept') { job.state = 'executing'; return accept(job); }
         if (b.resume === 'ship') return ship(job);
@@ -461,7 +503,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // restart killed it; that doesn't count against it); a card is shown again; a step's checks run again. Shipping is
   // never repeated blindly: the owner is asked first.
   async function resume(job) {
-    if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, c.data ?? {}); }
+    if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, c.data ?? {}, c.choices ?? CARD_CHOICES[c.kind]); }
     if (job.op?.name === 'neon-swap') { // Neon restarted onto the job's image: is it the one running?
       const { swap, text } = job.op, v = await ports.verifyNeon(swap); job.op = null;
       return v.ok ? finish(job, 'done', `Shipped: ${text}; Neon restarted on the new image and is running.`) : finish(job, 'failed', `Shipping failed: ${text}; ${v.text}.`);
@@ -487,7 +529,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       case 'awaiting_ship_card': return raise(job, 'ship', { ship: job.plan.ship });
       case 'awaiting_diff_card': return diffCard(job);
       case 'awaiting_build_card': return raise(job, 'build', { brief: job.brief });
-      case 'blocked': return raise(job, 'blocked', { reason: job.blocked?.reason });
+      case 'blocked': return raise(job, 'blocked', { reason: job.blocked?.reason, lane: job.lane });
       default: return undefined; // thinking: the chat drives it
     }
   }
@@ -508,10 +550,12 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     try { const job = JSON.parse(readFileSync(f, 'utf8')); jobs.set(job.id, job); } catch (e) { log(`pipeline: could not read ${f}: ${e.message}`); }
   }
 
-  return {
+  const short = (id) => String(id).replace(/^job-/, '');
+  const api = {
     // Start a job, a quick fix or a brainstorm. request: { text, from, brief? }; local: the work touches student data.
     // plan: a plan written by hand (a job only). It is checked like the orchestrator's, and the job starts at its plan card.
-    async start({ lane = 'job', request, local = false, plan = null }) {
+    // from: { id, plan, why, note, by } when this job picks up one that ended unfinished (restart): it is planned with that.
+    async start({ lane = 'job', request, local = false, plan = null, from = null }) {
       const { version, config } = store.get();
       const errors = validatePipeline(config).filter((i) => i.level === 'error');
       if (errors.length) throw new Error(`The pipeline settings have errors: ${errors.map((e) => e.text).join(' ')}`);
@@ -527,8 +571,45 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         await enqueue(job.id, () => { job.request.text ||= plan.goal; job.run = { id: 'by-hand', purpose: 'plan', submitted: false, badSubmits: 0 }; to(job, 'planning', 'a plan written by hand'); return onPlan(job, plan); });
         return job.id;
       }
+      if (from) {
+        await enqueue(job.id, () => {
+          job.from = { job: from.id }; job.redo = { why: tail(from.why, 600), ...(from.note ? { note: tail(from.note, 2000) } : {}), by: from.by ?? 'owner' }; save(job);
+          to(job, 'planning', `picks up ${from.id}`);
+          return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, previous: from.plan ?? null, problem: from.why, note: from.note ?? '', from: from.id, done: [] } });
+        });
+        return job.id;
+      }
       await enqueue(job.id, () => (lane === 'brainstorm' ? to(job, 'thinking', 'brainstorm') : lane === 'fix' ? startFix(job, job.request) : startJob(job, job.request)));
       return job.id;
+    },
+    // Adjust a job from the chat (pipeline_jobs) or the card: a blocked job is re-planned around what stopped it; a plan
+    // still waiting on its card goes back with the note. Either way the user approves a new plan card before anything runs.
+    replan: (jobId, { note = '', by = 'owner' } = {}) => enqueue(jobId, async () => {
+      const job = jobs.get(jobId);
+      if (!job) throw toModel(`There is no job ${short(jobId)}.`);
+      const card = job.card, retire = (why) => { if (!card) return; job.card = null; event(job, 'answer', { kind: card.kind, choice: card.kind === 'plan' ? 'change' : 'replan', by, note: note ? tail(note, 500) : undefined }); tell(job, { type: 'card-retired', card: card.id, why }); };
+      if (job.state === 'blocked' && job.lane !== 'brainstorm') {
+        if (job.grant) clockOn(job);
+        const reason = job.blocked?.reason ?? 'it was blocked'; retire(`Re-planning, asked in the chat${note ? `: ${tail(note, 200)}` : ''}.`);
+        await replanJob(job, reason, { note, by }); return { state: job.state, lane: job.lane };
+      }
+      if (job.state === 'awaiting_plan_card') {
+        if (!String(note).trim()) throw toModel('Say what should change in the plan (note).');
+        retire(`Sent back from the chat: ${tail(note, 200)}`);
+        job.counters.changes += 1; to(job, 'planning', 'plan sent back from the chat');
+        await dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); return { state: job.state, lane: job.lane };
+      }
+      if (FINAL.includes(job.state)) throw toModel(`Job ${short(jobId)} has ended (${job.state}). Use restart to pick it up as a new job.`);
+      throw toModel(`Job ${short(jobId)} is ${job.state.replace(/_/g, ' ')}: it isn't stuck, so there is nothing to re-plan. Let it run, or the user can cancel it.`);
+    }),
+    // A job (or quick fix) that ended unfinished (failed, stopped, cancelled) starts again as a new job: the orchestrator
+    // plans it with the old plan, what ended it and the note; the user approves that plan on its card.
+    async restart(jobId, { note = '', by = 'owner' } = {}) {
+      const old = jobs.get(jobId);
+      if (!old) throw toModel(`There is no job ${short(jobId)}.`);
+      if (!['failed', 'stopped', 'cancelled'].includes(old.state) || !['job', 'fix'].includes(old.lane)) throw toModel(`Job ${short(jobId)} is ${old.state.replace(/_/g, ' ')}; only a job or quick fix that ended unfinished (failed, stopped or cancelled) can be restarted.${old.state === 'blocked' || old.state === 'awaiting_plan_card' ? ' Re-plan it instead.' : ''}`);
+      return api.start({ lane: 'job', request: { text: old.request.text, from: old.request.from, ...(old.request.brief ? { brief: old.request.brief } : {}) }, local: old.local,
+        from: { id: old.id, plan: old.plan, why: old.outcome?.text ?? old.blocked?.reason ?? 'it ended before finishing', note, by } });
     },
     // The thinker's key for a brainstorm thread: read-only tools plus submit_brief.
     thinkerKey: (jobId) => thinkTurn(jobId).key,
@@ -563,4 +644,5 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     // What /mcp/shell needs: resolve a pipeline key, list its submit tools, take a submission.
     mcp: { keys: keyring, toolDefs, submit },
   };
+  return api;
 }

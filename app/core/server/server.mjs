@@ -164,7 +164,10 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   // Everything the route groups (routes/*.mjs) share.
   if (home && homeWarmMs > 0) { const kick = () => refreshHome({ cache, home }).catch(() => {}); setTimeout(kick, 4000).unref?.(); setInterval(kick, homeWarmMs).unref?.(); } // keep Home warm (routes/home.mjs)
   // The pipeline's face in the main chat (core/pipeline/chat.mjs): its cards, their answers, the job checklist, /job and /fix.
-  const pipelineChat = pipeline?.control ? createPipelineChat({ publish, control: pipeline.control, store: pipeline.store, log: (m) => console.log(m) }) : null;
+  // The pipeline's lines in the main chat carry the chat's open segment, so the next engine turn gets them in its catch-up (a
+  // line with no segment never reached an engine: "Job x was cancelled" was invisible to the chat that was asked about it).
+  const pipelinePublish = (session, ev) => publish(session, session === 'main' && ev?.type === 'message' && !ev.segment && chatMgr?.seg?.id ? { ...ev, segment: chatMgr.seg.id } : ev);
+  const pipelineChat = pipeline?.control ? createPipelineChat({ publish: pipelinePublish, control: pipeline.control, store: pipeline.store, log: (m) => console.log(m) }) : null;
   // A brainstorm thread in the main chat (core/pipeline/brainstorm.mjs): /brainstorm, then the thinker answers until /chat.
   const brainstorm = pipelineChat && pipeline?.brainstorm ? createBrainstorm({ publish, control: pipeline.control, store: pipeline.store, cards: pipelineChat, ...pipeline.brainstorm, log: (m) => console.log(m) }) : null;
   // Live intake (core/pipeline/intake-router.mjs): shadow until the owner switches it on in Settings > Intake, past the bar.
