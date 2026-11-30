@@ -6,7 +6,7 @@ import { mcpCall } from '../../home/mcp.mjs';
 // Every tool runs directly and is audited; the store checks every input. Sending an objective to the to-dos needs Home Assistant.
 export function register({ goals, ha, upstreams, upToken, add, log }) {
   if (!goals) return;
-  const showObj = (o) => `  - ${o.id} | ${o.done ? '[done] ' : ''}${o.text}${o.todo ? ` (to-do ${o.todo.entity})` : ''}${o.cards?.length ? ` | Board cards: ${o.cards.map((c) => `${c.projectId}/${c.cardId}`).join(', ')}` : ''}`;
+  const showObj = (o) => `  - ${o.id} | ${o.done ? '[done] ' : ''}${o.text}${o.todo ? ` (to-do ${o.todo.entity})` : ''}${o.cards?.length ? ` | Board cards: ${o.cards.map((c) => `${c.projectId}/${c.cardId}${c.children?.length ? ` (children: ${c.children.map((k) => `${k.projectId}/${k.cardId}`).join(', ')})` : ''}`).join(', ')}` : ''}`;
   const showGoal = (g) => [`${g.id} | ${g.title} | ${g.status}${g.horizon ? ` | ${g.horizon}` : ''}${g.why ? ` | why: ${g.why}` : ''} | ${g.objectives.filter((o) => o.done).length} of ${g.objectives.length} done`, ...g.objectives.map(showObj)].join('\n');
   const goal = { type: 'string', description: 'Goal id (from goals_list)' }, objective = { type: 'string', description: 'Objective id (from goals_list)' };
 
@@ -37,12 +37,21 @@ export function register({ goals, ha, upstreams, upToken, add, log }) {
     const plans = createPlansBoard({ store: goals, board: async (name, args) => mcpCall({ url: cfg.url, token: await upToken(cfg, name), name, args, timeoutMs: 20000 }) });
     const projectId = { type: 'string', description: 'Exact project ID from board_projects' };
     const cardId = { type: 'string', description: 'Exact card ID from board_list_cards' };
-    add('objective_link_card', 'Link an existing Board card to one objective by exact project and card IDs. The Board card remains the source of its status. Runs directly (audited).',
+    const parentCardId = { type: 'string', description: 'Optional. Make this card a CHILD of that parent card, which must already be linked to the objective. Omit to link the card straight to the objective.' };
+    const parentProjectId = { type: 'string', description: 'Project ID of the parent card (default: the same project as the card)' };
+    add('objective_link_card', 'Link an existing Board card to one objective by exact project and card IDs, or (with parentCardId) as a child under a card already linked to that objective. The Board card remains the source of its status; the Plans view shows children nested under the parent with an x/y done roll-up. Runs directly (audited).',
+      { goal, objective, projectId, cardId, parentCardId, parentProjectId }, ['goal', 'objective', 'projectId', 'cardId'],
+      async (a, caller) => { const r = await plans.link(a, caller.user); log(caller, 'objective_link_card', 'safe', `${a.goal}/${a.objective}/${a.parentCardId ? `${a.parentCardId}/` : ''}${a.projectId}/${a.cardId}`, 'ok'); return { text: showObj(r.objective).trim() }; });
+    add('objective_unlink_card', 'Unlink a Board card from an objective (or, with parentCardId, from its parent card); the Board card itself stays. Unlinking a parent also drops its child links. Runs directly (audited).',
+      { goal, objective, projectId, cardId, parentCardId, parentProjectId }, ['goal', 'objective', 'projectId', 'cardId'],
+      async (a, caller) => { const r = plans.unlink(a, caller.user); log(caller, 'objective_unlink_card', 'safe', `${a.goal}/${a.objective}/${a.parentCardId ? `${a.parentCardId}/` : ''}${a.projectId}/${a.cardId}`, 'ok'); return { text: showObj(r.objective).trim() }; });
+    add('objective_card_children', 'List the child Board cards under one parent card of an objective, with each one\'s Board state and the x/y children done roll-up.',
       { goal, objective, projectId, cardId }, ['goal', 'objective', 'projectId', 'cardId'],
-      async (a, caller) => { const r = await plans.link(a, caller.user); log(caller, 'objective_link_card', 'safe', `${a.goal}/${a.objective}/${a.projectId}/${a.cardId}`, 'ok'); return { text: showObj(r.objective).trim() }; });
-    add('objective_unlink_card', 'Unlink a Board card from an objective; the Board card itself stays. Runs directly (audited).',
-      { goal, objective, projectId, cardId }, ['goal', 'objective', 'projectId', 'cardId'],
-      async (a, caller) => { const r = plans.unlink(a, caller.user); log(caller, 'objective_unlink_card', 'safe', `${a.goal}/${a.objective}/${a.projectId}/${a.cardId}`, 'ok'); return { text: showObj(r.objective).trim() }; });
+      async (a) => {
+        const r = await plans.children(a);
+        const rows = r.children.map((c) => `  - ${c.projectId}/${c.cardId} | ${c.title} | ${c.columnId ?? (c.missing ? 'missing' : 'unknown')}`);
+        return { text: `${r.parent.title ?? `${a.projectId}/${a.cardId}`}: ${r.progress.done}/${r.progress.total} children done${rows.length ? `\n${rows.join('\n')}` : ''}` };
+      });
   }
 
   if (ha?.todos?.length) {

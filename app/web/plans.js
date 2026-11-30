@@ -26,6 +26,48 @@
   let loading = null;
   const notice = (message, error = false) => el('p', { class: `plans-notice${error ? ' error' : ''}`, role: error ? 'alert' : 'status', text: message });
 
+  const changed = async () => { dispatchEvent(new Event('neon:plans-changed')); await load(true); };
+  // One linked Board card. A parent card carries its x/y children-done roll-up; a child (parent given) is a normal card row nested under it.
+  function cardRow(card, objective, where, parent) {
+    const name = card.title || `Card ${card.cardId}`;
+    const row = el('div', { class: `plans-card${parent ? ' child' : ''}`, ...(parent ? { role: 'listitem' } : {}) },
+      board ? el('a', { href: cardUrl(card), class: 'plans-card-title', text: name, target: '_blank', rel: 'noopener' }) : el('span', { class: 'plans-card-title', text: name }),
+      card.progress ? el('span', { class: `plans-card-progress${card.progress.done === card.progress.total ? ' all' : ''}`, text: `${card.progress.done}/${card.progress.total} children done` }) : null,
+      el('span', { class: `plans-card-state ${card.columnId || ''}`, text: stateText(card) }),
+      el('small', { text: card.project || '' }));
+    const unlink = el('button', { class: 'btn quiet', type: 'button', text: 'Unlink', 'aria-label': `Unlink ${name} from ${parent ? parent.title || parent.cardId : objective.text}` });
+    unlink.addEventListener('click', async () => {
+      unlink.disabled = true;
+      try { await api('/plans/unlink', { ...where, projectId: card.projectId, cardId: card.cardId, ...(parent ? { parentProjectId: parent.projectId, parentCardId: parent.cardId } : {}) }); await changed(); }
+      catch (e) { unlink.disabled = false; row.append(notice(e.message, true)); }
+    });
+    row.append(unlink);
+    return row;
+  }
+  // Search + choose one unlinked Board card and link it with `payload` (an objective, or an objective plus a parent card).
+  function picker(data, label, payload, button) {
+    if (!(board && data.boardAvailable && (data.unlinked || []).length)) return null;
+    const search = el('input', { type: 'search', placeholder: 'Search unlinked Board cards', 'aria-label': `Search Board cards for ${label}` });
+    const select = el('select', { 'aria-label': `Choose a Board card for ${label}` });
+    const fill = () => {
+      const query = search.value.trim().toLowerCase();
+      const matches = data.unlinked.filter((card) => `${card.project} ${card.title}`.toLowerCase().includes(query));
+      select.replaceChildren(el('option', { value: '', text: matches.length ? `Choose a card (${Math.min(matches.length, 40)} of ${matches.length} shown)…` : 'No matching cards' }),
+        ...matches.slice(0, 40).map((card) => el('option', { value: `${card.projectId}/${card.cardId}`, text: `${card.project}: ${card.title}` })));
+    };
+    search.addEventListener('input', fill); fill();
+    const add = el('button', { class: 'btn', type: 'button', text: button });
+    const pick = el('div', { class: 'plans-pick' }, search, select, add);
+    add.addEventListener('click', async () => {
+      const card = data.unlinked.find((c) => `${c.projectId}/${c.cardId}` === select.value);
+      if (!card) return;
+      add.disabled = true;
+      try { await api('/plans/link', { ...payload, projectId: card.projectId, cardId: card.cardId }); await changed(); }
+      catch (e) { add.disabled = false; pick.append(notice(e.message, true)); }
+    });
+    return pick;
+  }
+
   function render(data) {
     const header = el('header', { class: 'plans-head' },
       el('div', {}, el('a', { href: '#/home', class: 'plans-back', text: '← Home' }), el('h1', { text: 'Plans and goals' }), el('p', { text: 'Goals show the outcomes you want. Linked Board cards show the work toward each objective.' })),
@@ -50,40 +92,17 @@
           el('div', { class: 'plans-objective-head' },
             el('span', { class: 'plans-check', 'aria-hidden': 'true', text: objective.done ? '✓' : '○' }),
             el('div', {}, el('h3', { text: objective.text }), el('small', { text: objective.done ? 'Objective complete' : cards.length ? `${complete} of ${cards.length} Board cards done` : objective.todo ? 'On your to-dos' : 'No Board cards linked' }))));
+        const where = { goal: goal.id, objective: objective.id };
         for (const card of cards) {
-          const row = el('div', { class: 'plans-card' },
-            board ? el('a', { href: cardUrl(card), class: 'plans-card-title', text: card.title || `Card ${card.cardId}`, target: '_blank', rel: 'noopener' }) : el('span', { class: 'plans-card-title', text: card.title || `Card ${card.cardId}` }),
-            el('span', { class: `plans-card-state ${card.columnId || ''}`, text: stateText(card) }),
-            el('small', { text: card.project || '' }));
-          const unlink = el('button', { class: 'btn quiet', type: 'button', text: 'Unlink', 'aria-label': `Unlink ${card.title} from ${objective.text}` });
-          unlink.addEventListener('click', async () => {
-            unlink.disabled = true;
-            try { await api('/plans/unlink', { goal: goal.id, objective: objective.id, projectId: card.projectId, cardId: card.cardId }); dispatchEvent(new Event('neon:plans-changed')); await load(true); }
-            catch (e) { unlink.disabled = false; row.append(notice(e.message, true)); }
-          });
-          row.append(unlink); obj.append(row);
+          const children = card.children || [];
+          const group = el('div', { class: 'plans-card-group' }, cardRow(card, objective, where, null));
+          if (children.length) group.append(el('div', { class: 'plans-children', role: 'list', 'aria-label': `Child cards of ${card.title || card.cardId}` }, children.map((child) => cardRow(child, objective, where, card))));
+          const childPick = picker(data, `a child of ${card.title || card.cardId}`, { ...where, parentProjectId: card.projectId, parentCardId: card.cardId }, 'Add child card');
+          if (childPick) group.append(el('details', { class: 'plans-add-child' }, el('summary', { text: 'Add a child card' }), childPick));
+          obj.append(group);
         }
-        if (board && data.boardAvailable && (data.unlinked || []).length) {
-          const search = el('input', { type: 'search', placeholder: 'Search unlinked Board cards', 'aria-label': `Search Board cards for ${objective.text}` });
-          const select = el('select', { 'aria-label': `Choose a Board card for ${objective.text}` });
-          const fill = () => {
-            const query = search.value.trim().toLowerCase();
-            const matches = data.unlinked.filter((card) => `${card.project} ${card.title}`.toLowerCase().includes(query));
-            select.replaceChildren(el('option', { value: '', text: matches.length ? `Choose a card (${Math.min(matches.length, 40)} of ${matches.length} shown)…` : 'No matching cards' }),
-              ...matches.slice(0, 40).map((card) => el('option', { value: `${card.projectId}/${card.cardId}`, text: `${card.project}: ${card.title}` })));
-          };
-          search.addEventListener('input', fill); fill();
-          const add = el('button', { class: 'btn', type: 'button', text: 'Link card' });
-          const pick = el('div', { class: 'plans-pick' }, search, select, add);
-          add.addEventListener('click', async () => {
-            const card = data.unlinked.find((c) => `${c.projectId}/${c.cardId}` === select.value);
-            if (!card) return;
-            add.disabled = true;
-            try { await api('/plans/link', { goal: goal.id, objective: objective.id, projectId: card.projectId, cardId: card.cardId }); dispatchEvent(new Event('neon:plans-changed')); await load(true); }
-            catch (e) { add.disabled = false; pick.append(notice(e.message, true)); }
-          });
-          obj.append(pick);
-        }
+        const pick = picker(data, objective.text, where, 'Link card');
+        if (pick) obj.append(pick);
         section.append(obj);
       }
       content.append(section);
@@ -103,5 +122,5 @@
     loading = api('/plans').then(render).catch((e) => root.replaceChildren(notice(`Could not load plans: ${e.message}`, true))).finally(() => { loading = null; });
     return loading;
   }
-  window.neonPlans = { show: load };
+  window.neonPlans = { show: load, render };
 })();

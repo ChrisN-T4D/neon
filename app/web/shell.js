@@ -55,7 +55,7 @@
       const response = await fetch('/plans', { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) return;
       const data = await response.json();
-      const links = (data.goals || []).flatMap((goal) => (goal.objectives || []).flatMap((objective) => (objective.cards || []).map((card) => ({
+      const links = (data.goals || []).flatMap((goal) => (goal.objectives || []).flatMap((objective) => (objective.cards || []).flatMap((card) => [card, ...(card.children || [])]).map((card) => ({
         projectId: card.projectId, cardId: card.cardId, goalId: goal.id, goalTitle: goal.title, objectiveId: objective.id, objectiveText: objective.text,
       }))));
       boardFrame.contentWindow?.postMessage({ type: 'neon:goal-links', links }, new URL(BOARD).origin);

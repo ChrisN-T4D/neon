@@ -4,7 +4,9 @@ import { randomBytes } from 'node:crypto';
 import { joinGoalsCards, listLinkedBoardCards } from './plans-board.mjs';
 
 // Plans and goals: Neon's own store, one JSON file in the data folder (<dir>/goals.json).
-//   { items: [{ id, title, why, horizon, status, createdAt, updatedAt, objectives: [{ id, text, done, doneAt, todo, cards?: [{ projectId, cardId }] }] }] }
+//   { items: [{ id, title, why, horizon, status, createdAt, updatedAt, objectives: [{ id, text, done, doneAt, todo, cards?: [{ projectId, cardId, children?: [{ projectId, cardId }] }] }] }] }
+// A card linked to an objective (the parent) can list child Board cards. Children stay ordinary Board cards; this file only
+// records the typed parent -> child link, one level deep, and a Board card is linked at most once anywhere (as parent or child).
 // horizon: week | month | term | year | null. status: active | done | dropped (only active goals show on Home).
 // An objective can be sent to a to-do list; once linked, the to-do's state decides `done` (see syncTodos).
 // Everything that comes in is checked here; a damaged file is never overwritten (reads throw, writes refuse).
@@ -14,6 +16,16 @@ export const HORIZONS = ['week', 'month', 'term', 'year'];
 const STATUSES = ['active', 'done', 'dropped'];
 const ID = /^[a-z0-9]{6,24}$/;
 const BOARD_ID = /^[A-Za-z0-9_-]{6,128}$/;
+export const MAX_CHILDREN = 50;
+const sameCard = (a, b) => a.projectId === b.projectId && a.cardId === b.cardId;
+// Where a Board card is linked, if anywhere: { goal, objective, entry, parent } (parent is null for a card linked straight to the objective).
+function findLink(data, card) {
+  for (const goal of data.items) for (const objective of goal.objectives) for (const entry of objective.cards ?? []) {
+    if (sameCard(entry, card)) return { goal, objective, entry, parent: null };
+    if ((entry.children ?? []).some((k) => sameCard(k, card))) return { goal, objective, entry: card, parent: entry };
+  }
+  return null;
+}
 const newId = () => randomBytes(5).toString('hex');
 const text = (v, name, max) => { const t = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : ''; if (!t || t.length > max) throw bad(`${name} is 1-${max} characters`); return t; };
 const optText = (v, name, max) => (v == null || v === '' ? null : text(v, name, max));
@@ -95,13 +107,12 @@ export function createGoalsStore({ dir, now = () => new Date() }) {
       const card = cardRef(ref);
       return change((data) => {
         const g = findGoal(data, id), o = findObj(g, objId);
-        for (const other of data.items) for (const step of other.objectives) {
-          if ((step.cards ?? []).some((c) => c.projectId === card.projectId && c.cardId === card.cardId)) {
-            if (other.id === id && step.id === objId) return o; // idempotent
-            throw bad('that Board card is already linked to another objective', 409);
-          }
+        const at = findLink(data, card);
+        if (at) {
+          if (!at.parent && at.goal === g && at.objective === o) return o; // idempotent
+          throw bad(at.parent ? 'that Board card is already a child of another card' : 'that Board card is already linked to another objective', 409);
         }
-        o.cards ??= []; o.cards.push(card); stamp(g); return o;
+        o.cards ??= []; o.cards.push({ ...card }); stamp(g); return o;
       });
     },
     unlinkCard(id, objId, ref) {
@@ -109,10 +120,54 @@ export function createGoalsStore({ dir, now = () => new Date() }) {
       return change((data) => {
         const g = findGoal(data, id), o = findObj(g, objId);
         const before = o.cards?.length ?? 0;
-        o.cards = (o.cards ?? []).filter((c) => c.projectId !== card.projectId || c.cardId !== card.cardId);
+        o.cards = (o.cards ?? []).filter((c) => !sameCard(c, card)); // a parent takes its child links with it; the Board cards stay
         if (o.cards.length === before) throw bad('that Board card is not linked to this objective', 404);
         stamp(g); return o;
       });
+    },
+    // Make `child` a child of `parent`, a card already linked to this objective. Idempotent; a card has only one place in the plans.
+    linkChild(id, objId, parentRef, childRef) {
+      const parentCard = cardRef(parentRef), child = cardRef(childRef);
+      if (sameCard(parentCard, child)) throw bad('a card cannot be its own child');
+      return change((data) => {
+        const g = findGoal(data, id), o = findObj(g, objId);
+        const parent = (o.cards ?? []).find((c) => sameCard(c, parentCard));
+        if (!parent) throw bad('the parent card is not linked to this objective', 404);
+        const at = findLink(data, child);
+        if (at) {
+          if (at.parent === parent) return o; // idempotent
+          throw bad(at.parent ? 'that Board card is already a child of another card' : 'that Board card is already linked to an objective', 409);
+        }
+        parent.children ??= [];
+        if (parent.children.length >= MAX_CHILDREN) throw bad(`at most ${MAX_CHILDREN} child cards`);
+        parent.children.push({ ...child }); stamp(g); return o;
+      });
+    },
+    unlinkChild(id, objId, parentRef, childRef) {
+      const parentCard = cardRef(parentRef), child = cardRef(childRef);
+      return change((data) => {
+        const g = findGoal(data, id), o = findObj(g, objId);
+        const parent = (o.cards ?? []).find((c) => sameCard(c, parentCard));
+        if (!parent) throw bad('the parent card is not linked to this objective', 404);
+        const before = parent.children?.length ?? 0;
+        parent.children = (parent.children ?? []).filter((c) => !sameCard(c, child));
+        if (parent.children.length === before) throw bad('that Board card is not a child of this card', 404);
+        if (!parent.children.length) delete parent.children;
+        stamp(g); return o;
+      });
+    },
+    // Child lookup: the child card refs under one parent card of an objective.
+    children(id, objId, parentRef) {
+      const parentCard = cardRef(parentRef);
+      const g = findGoal(read(), id), o = findObj(g, objId);
+      const parent = (o.cards ?? []).find((c) => sameCard(c, parentCard));
+      if (!parent) throw bad('the parent card is not linked to this objective', 404);
+      return (parent.children ?? []).map((c) => ({ ...c }));
+    },
+    // Where a Board card sits in the plans: null, or { goal, objective, parent } with ids only (parent is null for a top-level link).
+    locate(ref) {
+      const at = findLink(read(), cardRef(ref));
+      return at ? { goal: at.goal.id, objective: at.objective.id, parent: at.parent ? { projectId: at.parent.projectId, cardId: at.parent.cardId } : null } : null;
     },
     // Linked objectives follow their to-do: completed there -> done here; gone from the list -> unlinked (it was deleted).
     // states: Map "entity:uid" -> 'needs_action' | 'completed'; lists we could not read are left alone (`readable`).

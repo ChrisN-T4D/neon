@@ -22,6 +22,13 @@
 .plans-card-state.done{background:var(--ok-soft);color:var(--ok)}
 .plans-card-state.review{background:var(--agent-soft);color:var(--agent)}
 .plans-card .btn{margin-left:auto}
+.plans-card-progress{font-size:.75rem;border-radius:99px;padding:2px 7px;background:var(--panel);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.plans-card-progress.all{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.plans-children{margin-left:34px;border-left:2px solid var(--line)}
+.plans-children .plans-card{padding-left:12px;font-size:.8rem}
+.plans-add-child{padding:6px 0 0 34px;font-size:.8rem}
+.plans-add-child summary{cursor:pointer;color:var(--accent)}
+.plans-add-child .plans-pick{padding-left:0}
 .plans-pick{padding:10px 0 0 34px;flex-wrap:wrap}
 .plans-pick input{min-width:180px;flex:1;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);padding:7px}
 .plans-pick select{max-width:100%;min-width:220px;flex:1;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);padding:7px}
@@ -30,4 +37,4 @@
 .plans-unlinked{border:1px solid var(--line);border-radius:9px;padding:12px 16px;background:var(--panel)}
 .plans-unlinked summary{cursor:pointer;font-weight:600}
 .plans-unlinked a{display:block;margin:8px 0 0 12px;font-size:.85rem}
-@media(max-width:720px){.plans-view{height:calc(100dvh - var(--top-h) - var(--bar-h) - var(--sab));padding:12px}.plans-head{margin-bottom:12px}.plans-head h1{font-size:1.35rem}.plans-goal-head{display:block}.plans-count{display:block;margin-top:7px}.plans-card{padding-left:0}.plans-pick{padding-left:0}}
+@media(max-width:720px){.plans-view{height:calc(100dvh - var(--top-h) - var(--bar-h) - var(--sab));padding:12px}.plans-head{margin-bottom:12px}.plans-head h1{font-size:1.35rem}.plans-goal-head{display:block}.plans-count{display:block;margin-top:7px}.plans-card{padding-left:0}.plans-pick{padding-left:0}.plans-children{margin-left:12px}.plans-children .plans-card{padding-left:8px}.plans-add-child{padding-left:12px}}
