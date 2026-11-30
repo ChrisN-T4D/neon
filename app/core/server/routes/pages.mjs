@@ -12,6 +12,8 @@ export async function pagesRoutes({ tokens, oidc, webDir, elevation, uiConfig, s
     PAGES['/elevation-time.js'] = ['elevation-time.js', 'text/javascript; charset=utf-8'];
     PAGES['/layout-editor.css'] = ['layout-editor.css', 'text/css; charset=utf-8'];
     PAGES['/layout-editor.js'] = ['layout-editor.js', 'text/javascript; charset=utf-8'];
+    PAGES['/job-status.js'] = ['job-status.js', 'text/javascript; charset=utf-8']; // the pipeline's job chip in the header
+    PAGES['/job-status.css'] = ['job-status.css', 'text/css; charset=utf-8'];
     PAGES['/home-cards.css'] = ['home-cards.css', 'text/css; charset=utf-8'];
     PAGES['/plans.js'] = ['plans.js', 'text/javascript; charset=utf-8'];
     PAGES['/plans.css'] = ['plans.css', 'text/css; charset=utf-8'];

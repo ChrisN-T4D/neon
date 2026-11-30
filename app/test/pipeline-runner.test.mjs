@@ -625,3 +625,27 @@ test('Retry that ran the models again and ended the same way is off on the next 
   await answer(w, id, 'retry'); await fail();
   assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['replan', 'cancel']); assert.equal(w.card().data.after, 'retry');
 });
+
+test('live progress for the header chip: a run\'s tool calls are counted; status lists jobs going now and ones that ended in the last 15 minutes', async (t) => {
+  const w = world({ ports: { checkCommands: async () => [] } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
+  const plan = w.last('plan');
+  w.p.activity(plan.scope, 'read_file'); w.p.activity(plan.scope, 'list_dir');
+  w.p.activity({ job: id, run: 'run-old' }, 'read_file'); // a run that isn't the current one doesn't count
+  let s = w.p.status().find((x) => x.id === id);
+  assert.deepEqual([s.state, s.run.purpose, s.run.role, s.run.engine, s.run.calls, s.run.lastTool], ['planning', 'plan', 'Orchestrator', 'Claude Code', 2, 'list_dir']);
+  assert.equal(s.title, 'add a greeting'); assert.equal(s.run.startedAt, new Date(T0).toISOString());
+  await assert.rejects(w.p.submit(plan.scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, files: ['secrets/x'] }] }));
+  s = w.p.status().find((x) => x.id === id);
+  assert.equal(s.run.rejected, 1); assert.match(s.run.lastRejection, /secrets/); assert.equal(s.planTries, 1);
+  await hand(w, id, plan, 'submit_plan', PLAN);
+  s = w.p.status().find((x) => x.id === id);
+  assert.equal(s.run, null); assert.deepEqual(s.card, { kind: 'plan' }); assert.equal(s.title, 'Add a greeting', 'the plan\'s goal once there is one');
+  await answer(w, id, 'approve');
+  s = w.p.status().find((x) => x.id === id);
+  assert.deepEqual(s.steps, { done: 0, total: 2, current: { id: 's1', title: 'Add greet()', state: 'running' } });
+  await w.p.cancel(id); await w.p.settled(id);
+  assert.equal(w.p.status().find((x) => x.id === id).state, 'cancelled', 'an ended job stays a while');
+  w.clock += 16 * 60000;
+  assert.equal(w.p.status().find((x) => x.id === id), undefined, 'and then goes');
+});

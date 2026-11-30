@@ -1,0 +1,39 @@
+/* The job chip next to "Neon" in the header and its details panel (web/job-status.js). Its own file because the page's
+   Content-Security-Policy is style-src 'self': an injected <style> would be blocked. */
+.brand .jobchip{display:inline-flex;align-items:center;gap:6px;margin-left:8px;padding:2px 10px;min-height:24px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--fg);font:500 .74rem/1.3 var(--sans);letter-spacing:0;cursor:pointer;white-space:nowrap;max-width:30em;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.brand .jobchip[hidden]{display:none}
+.brand .jobchip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.jobchip .lbl-s,.jobchip .lbl-l{overflow:hidden;text-overflow:ellipsis}
+.jobchip .lbl-s{display:none}
+.jobchip .dot,.jobpop .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none;display:inline-block}
+.jobchip[data-k=work] .dot,.jobpop .dot.k-work{animation:jobchip-pulse 1.6s ease-in-out infinite}
+.jobchip[data-k=quiet] .dot,.jobpop .dot.k-quiet{background:#d4950f}
+.jobchip[data-k=you] .dot,.jobpop .dot.k-you{background:var(--agent)}
+.jobchip[data-k=you]{border-color:var(--agent);background:var(--agent-soft)}
+.jobchip[data-k=stuck] .dot,.jobchip[data-k=ended] .dot,.jobpop .dot.k-stuck,.jobpop .dot.k-ended{background:var(--bad)}
+.jobchip[data-k=stuck]{border-color:var(--bad);background:var(--bad-soft)}
+.jobchip[data-k=done] .dot,.jobpop .dot.k-done{background:var(--ok)}
+@keyframes jobchip-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
+@media (prefers-reduced-motion:reduce){.jobchip .dot,.jobpop .dot{animation:none!important}}
+/* The long label only where the header has room for it next to the tabs; the short one ("Planning 13m") elsewhere. */
+@media (max-width:1400px){.jobchip .lbl-l{display:none}.jobchip .lbl-s{display:inline}.brand .jobchip{max-width:13em}}
+@media (max-width:720px){.brand .jobchip{margin-left:4px;padding:2px 7px;min-height:22px;font-size:.66rem;max-width:12em}}
+/* The phone app's one-row header: while the job chip shows, the engine chip beside it is only as wide as its name (not its
+   usual 8.5em), which leaves room for "Planning 13m" on most phones; on a very narrow one the job chip shortens, never the row. */
+.phone-shell-compact .brand .jobchip{gap:5px;padding:2px 7px;min-width:30px}
+.in-app.phone-shell-compact .top .brand:has(.jobchip:not([hidden])){min-width:0}
+.in-app.phone-shell-compact .top:has(.jobchip:not([hidden]))>.chip{flex:0 1 auto;min-width:3.5em}
+.jobpop{position:fixed;z-index:70;width:min(440px,calc(100vw - 16px));max-height:min(70vh,560px);overflow:auto;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 48px rgba(10,15,30,.35);padding:8px 12px 10px;font:.82rem/1.45 var(--sans)}
+.jobpop[hidden]{display:none}
+.jobpop .jp-head{display:flex;align-items:center;gap:8px;padding:2px 0 6px;border-bottom:1px solid var(--line)}
+.jobpop .jp-head .grow{flex:1}
+.jobpop .jp-x{border:0;background:transparent;color:var(--muted);font-size:1.2rem;line-height:1;cursor:pointer;padding:2px 6px}
+.jobpop .jp-job{display:flex;flex-direction:column;gap:3px;padding:9px 0;border-bottom:1px solid var(--line)}
+.jobpop .jp-job:last-child{border-bottom:0}
+.jobpop .jp-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.jobpop .jp-tag{margin-left:auto;font-size:.7rem;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.jobpop .jp-title{color:var(--muted);overflow-wrap:anywhere}
+.jobpop .jp-warn{color:#b07a08}
+.jobpop .jp-bad{color:var(--bad);overflow-wrap:anywhere}
+.jobpop .jp-you{color:var(--agent);font-weight:600}
+.jobpop .jp-none{color:var(--muted);margin:8px 0 0}

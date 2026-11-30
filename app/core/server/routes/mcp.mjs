@@ -32,6 +32,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         if (rq.method === 'ping') return rpc({});
         // A pipeline key (core/pipeline): it sees and may call only its run's tools, plus its submit_* tool, which hands the work to the job runner.
         const scope = who.pipeline;
+        if (scope && rq.method === 'tools/call') { try { pipeline?.control?.activity?.(scope, rq.params?.name); } catch {} } // the job chip's "41 calls, last read_file 20 s ago"
         if (scope && rq.method === 'tools/list') return rpc({ tools: [...(pipeline ? pipeline.toolDefs(scope.submit) : []), ...(gateway ? gateway.list().filter((t) => scope.tools.includes(t.name)) : [])] });
         if (scope && rq.method === 'tools/call') {
           const name = rq.params?.name, text = (t, isError) => rpc({ content: [{ type: 'text', text: String(t).slice(0, 8000) }], isError });

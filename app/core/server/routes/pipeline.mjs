@@ -65,6 +65,8 @@ export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, jso
   const [, , id, action] = parts;
   try {
     if (!id && req.method === 'GET') return json(res, 200, { jobs: ctl.list().map(summary) });
+    // The header's job chip (web/job-status.js): what is going on now, polled every few seconds. "now" lets it age times by the server's clock.
+    if (id === 'status' && req.method === 'GET') return json(res, 200, { now: new Date().toISOString(), jobs: ctl.status() });
     if (!id && req.method === 'POST') {
       const b = await body(req, 200000);
       const jid = await ctl.start({ lane: b.lane ?? 'job', request: { text: String(b.text ?? ''), from: who.user }, local: b.local === true, plan: b.plan ?? null });

@@ -72,3 +72,25 @@ test('/pipeline/config: Settings > Pipeline reads, checks with the runner\'s own
   assert.equal(stale.status, 409); assert.match(stale.body.error, /changed since you opened it \(now version 1\)/);
   assert.equal((await call('op', 'GET', '/pipeline/config')).status, 403, 'the operator key can run jobs but not change the pipeline');
 });
+
+test('/pipeline/jobs/status: the header chip\'s feed, for the owner (and the operator key), not for an engine', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pipeline-status-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const keyring = createKeyring();
+  const keys = [];
+  const ports = { run: async ({ key }) => { keys.push(key); return { done: new Promise(() => {}) }; }, card: async ({ kind }) => `card-${kind}`, worktree: { create: async (j) => ({ device: 'mainhost', root: `/x/${j.id}` }), commit: async () => {}, discard: async () => {} } };
+  const control = createPipeline({ dir: join(dir, 'jobs'), store: createPipelineStore({ file: join(dir, 'p.json') }), keyring, ports });
+  const srv = createSessionServer({ dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, eng: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } }, pipeline: { ...control.mcp, control } });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const get = async (tok) => { const r = await fetch(`${base}/pipeline/jobs/status`, { headers: { authorization: `Bearer ${tok}` } }); return { status: r.status, body: await r.json() }; };
+  const id = await control.start({ lane: 'job', request: { text: 'add greet' } }); await control.settled(id);
+  const ok = await get('ui-1');
+  assert.equal(ok.status, 200); assert.ok(Date.parse(ok.body.now));
+  assert.deepEqual(ok.body.jobs.map((j) => [j.id, j.state, j.run.purpose]), [[id, 'planning', 'plan']]);
+  assert.equal((await get('eng')).status, 403);
+  // The run's own key calling a tool through /mcp/shell counts on its run, whatever the tool's answer.
+  const r = await fetch(`${base}/mcp/shell`, { method: 'POST', headers: { authorization: `Bearer ${keys[0]}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { device: 'mainhost', path: '/home/owner/demo/a.js' } } }) });
+  assert.equal(r.status, 200);
+  const after = (await get('ui-1')).body.jobs[0].run;
+  assert.equal(after.calls, 1); assert.equal(after.lastTool, 'read_file');
+});

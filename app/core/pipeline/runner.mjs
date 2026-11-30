@@ -578,6 +578,22 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     }
   }
 
+  // ---- live progress (the job chip in the header, web/job-status.js). activity: every tool call a run's key makes, counted on
+  // the run (in memory; saved with the job's next change). status: the jobs going now, and ones that ended in the last 15 minutes.
+  function activity(scope, tool) {
+    const job = jobs.get(scope?.job); if (!job?.run || job.run.id !== scope.run) return;
+    job.run.calls = (job.run.calls ?? 0) + 1; job.run.lastTool = String(tool ?? '').slice(0, 60); job.run.lastAt = iso();
+  }
+  function statusOf(job) {
+    const cfg = cfgOf(job), r = job.run && job.run.id !== 'interrupted' ? job.run : null, role = r ? cfg.roles[r.role] : null;
+    const cur = job.steps.find((s) => ['running', 'checking', 'reviewing'].includes(s.state));
+    const head = (t, n) => { const x = String(t ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+    return { id: job.id, lane: job.lane, state: job.state, local: !!job.local, title: head(job.plan?.goal ?? job.request?.text, 160), createdAt: job.createdAt, updatedAt: job.updatedAt,
+      run: r ? { purpose: r.purpose, role: role?.name ?? r.role, engine: ENGINES[role?.engine]?.label ?? role?.engine ?? null, local: ENGINES[role?.engine]?.cls === 'local', model: (r.standin ? role?.standin : role?.model) ?? null,
+        startedAt: r.startedAt, calls: r.calls ?? 0, lastTool: r.lastTool ?? null, lastAt: r.lastAt ?? null, rejected: r.badSubmits ?? 0, lastRejection: r.lastErrors?.[0] ? head(r.lastErrors[0], 300) : null } : null,
+      steps: { done: job.steps.filter((s) => s.state === 'passed').length, total: job.steps.length, current: cur ? { id: cur.id, title: cur.title, state: cur.state } : null },
+      planTries: job.counters.planTries ?? 0, op: job.op?.name ?? null, card: job.card ? { kind: job.card.kind } : null, blocked: job.blocked?.reason ?? null, outcome: job.outcome ?? null };
+  }
   const stepOf = (job, id) => job.steps.find((s) => s.id === id);
   const snapshot = (job) => JSON.parse(JSON.stringify(job));
   // A brainstorm turn: the thinker's role (Strata when the thread touches student data) and a read-only key with submit_brief.
@@ -681,6 +697,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       if (j.lane === 'fix' && ['scoping', 'fixing', 'fix_checking'].includes(j.state) && fixOverTime(j)) return promote(j, `the quick fix ran past its ${j.fixLimits.minutes} minutes`);
     }))),
     get: (id) => (jobs.has(id) ? snapshot(jobs.get(id)) : null),
+    activity,
+    status: ({ endedWithinMs = 15 * 60000 } = {}) => [...jobs.values()].filter((j) => j.lane !== 'brainstorm' && j.state !== 'new' && (!FINAL.includes(j.state) || now() - Date.parse(j.outcome?.at ?? j.updatedAt ?? 0) < endedWithinMs))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(statusOf),
     list: () => [...jobs.values()].map(snapshot),
     events: (id) => { const f = `${dir}/${id}/events.jsonl`; return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; },
     // Resolves when everything queued for the job (including what that queued) has run. For tests and shutdown.
