@@ -110,7 +110,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const model = standin && r.standin ? r.standin : r.model;
     job.counters.runs = (job.counters.runs ?? 0) + 1; // a block that comes back with no run in between is the same error again (block)
     const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}) };
-    const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence });
+    const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence, worktree: job.worktree ? { root: job.worktree.root, repo: job.worktree.repo ?? job.repo } : null });
     job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model, step: run.step, ...(standin ? { standin: true } : {}) }); save(job);
     let handle;
     try { handle = await ports.run({ job: snapshot(job), run: { ...run }, role: { ...r, model }, roleId, key, task }); }
@@ -125,14 +125,15 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (!job.run || job.run.id !== runId) return; // it handed in, and the job has moved on
     const run = job.run; finishRun(job);
     if (run.submitted || run.purpose === 'think') { save(job); return; }
-    const why = `the run ended without ${({ plan: 'submit_plan', work: 'submit_result', fix: 'submit_result', review: 'submit_review', accept: 'submit_acceptance', scope: 'submit_scope' })[run.purpose]}${res?.error ? ` (${tail(res.error, 300)})` : ''}`;
+    // A run that gave up after its submissions were rejected: say what they were rejected for, or nobody can tell why.
+    const why = `the run ended without ${({ plan: 'submit_plan', work: 'submit_result', fix: 'submit_result', review: 'submit_review', accept: 'submit_acceptance', scope: 'submit_scope' })[run.purpose]}${res?.error ? ` (${tail(res.error, 300)})` : ''}${run.lastErrors?.length ? `; its last try was rejected: ${tail(run.lastErrors.join(' '), 600)}` : ''}`;
     event(job, 'no-submit', { run: runId, purpose: run.purpose, why });
     if (res?.error && QUOTA.test(res.error)) {
       const r = cfgOf(job).roles[run.role], again = { purpose: run.purpose, role: run.role, step: run.step, task: run.task };
       // Out of quota: the role's stand-in model first (once), then for a step its fallback role (another engine), else wait for the owner.
       if (r?.standin && r.standin !== r.model && !run.standin) { event(job, 'standin', { role: run.role, model: r.standin }); return dispatch(job, run.purpose, { role: run.role, step: run.step ? stepOf(job, run.step) : null, task: run.task, standin: true }); }
       if (run.purpose === 'work') { const s = stepOf(job, run.step), cfg = cfgOf(job); if (!s.usedFallback && r?.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback) { s.roleAttempts = Math.max(s.roleAttempts, (r.retries ?? 1) + 1); return ladder(job, s, [{ severity: 'blocker', what: why }]); } }
-      return block(job, `${r?.name ?? run.role} is out of quota (${tail(res.error, 200)}). Retry once it resets; nothing else was lost.`, { resume: 'continue', rerun: again });
+      return block(job, `${r?.name ?? run.role} is out of quota (${tail(res.error, 200)}). Retry once it resets; nothing else was lost.`, { resume: 'continue', rerun: again, transient: true });
     }
     if (run.purpose === 'plan' && job.state === 'planning') {
       job.counters.planTries += 1;
@@ -160,7 +161,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     });
   }
   function badSubmit(job, name, errors) {
-    job.run.badSubmits += 1; event(job, 'rejected', { run: job.run.id, tool: name, errors }); save(job);
+    job.run.badSubmits += 1; job.run.lastErrors = errors; event(job, 'rejected', { run: job.run.id, tool: name, errors }); save(job);
     if (name === 'submit_plan' && job.state === 'planning') {
       job.counters.planTries += 1; save(job);
       if (job.counters.planTries >= MAX_PLAN_TRIES) { finishRun(job); later(job, () => finish(job, 'failed', `The plan was rejected ${MAX_PLAN_TRIES} times. Last errors: ${errors.join(' ')}`)); throw toModel(`Not accepted, and that was the last try, so the job stops:\n- ${errors.join('\n- ')}`); }
@@ -178,10 +179,24 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   async function onPlan(job, plan) {
     const cfg = cfgOf(job), replanning = job.state === 'replanning';
     const replan = replanning ? { stepId: job.replanOf, existingIds: job.steps.map((s) => s.id) } : null;
-    const { errors, steps } = checkPlan(plan, { pipeline: cfg, local: job.local, isWalled: (p) => ports.isWalled?.(p, job) ?? null, replan });
-    // Can a working copy be made from the repo? Checked before the user sees the plan, so a plan that can't run goes back to
-    // the orchestrator with the reason (a re-plan of one step keeps the job's repo).
-    if (!replanning && !errors.length) { let bad = null; try { bad = await ports.checkRepo?.(plan.repo); } catch (e) { log(`pipeline ${job.id}: could not check the repo (${e.message}); the working copy will tell`); } if (bad) errors.push(bad); }
+    // The walls are checked against the repo this plan works in (a first plan's repo isn't the job's yet).
+    const asJob = { ...job, repo: replanning ? job.repo : plan.repo };
+    // Student data (the repo, or a file in it): the job runs on local models only (the owner, 2026-11-29). That is Neon's call, not
+    // something a cloud orchestrator can plan around, so the plan goes to a local orchestrator instead of being rejected.
+    if (!job.local && (ports.isWalled?.('', asJob) === 'student data' || (plan.steps ?? []).some((st) => (st.files ?? []).some((f) => ports.isWalled?.(f, asJob) === 'student data')))) {
+      if (!runIsLocal(job)) return goLocal(job, plan, replanning);
+      markLocal(job, asJob.repo); asJob.local = true; // a local orchestrator could read it: the job is local from now on, and this plan stands
+    }
+    const { errors, steps } = checkPlan(plan, { pipeline: cfg, local: job.local, isWalled: (p) => ports.isWalled?.(p, asJob) ?? null, replan });
+    // Can a working copy be made from the repo, and can each check command run there? Checked before the user sees the plan,
+    // so a plan that can't run goes back to the orchestrator with the reason (a re-plan of one step keeps the job's repo).
+    if (!errors.length) {
+      try {
+        if (!replanning) { const bad = await ports.checkRepo?.(plan.repo); if (bad) errors.push(bad); }
+        const cmds = [...(plan.steps ?? []).flatMap((st) => (st.checks ?? []).filter((c) => c.type === 'command').map((c) => c.run)), ...(plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => c.run)];
+        errors.push(...((await ports.checkCommands?.(cmds)) ?? []));
+      } catch (e) { log(`pipeline ${job.id}: could not check the repo or commands (${e.message}); the working copy and checks will tell`); }
+    }
     if (errors.length) return badSubmit(job, 'submit_plan', errors);
     accepted(job);
     const fresh = (s) => ({ ...s, state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false, defects: [], result: null });
@@ -327,10 +342,16 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
 
   // ---- fix lane
   async function onScope(job, scope) {
+    const asJob = { ...job, repo: scope.repo };
+    if (!job.local && [' ', ...(scope.files ?? [])].some((f) => ports.isWalled?.(f.trim(), asJob) === 'student data')) {
+      job.scope = scope; job.repo = scope.repo;
+      if (!runIsLocal(job)) return goLocalFix(job);
+      markLocal(job, scope.repo); asJob.local = true; // the local fixer that sized it carries on
+    }
     let bad = null; try { bad = await ports.checkRepo?.(scope.repo); } catch (e) { log(`pipeline ${job.id}: could not check the repo (${e.message})`); }
     if (bad) return badSubmit(job, 'submit_scope', [bad]);
     accepted(job);
-    const { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, job) ?? null });
+    const { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, asJob) ?? null });
     job.scope = scope; job.repo = scope.repo; event(job, 'scope', { fits, reasons, files: scope.files, est_lines: scope.est_lines }); save(job);
     if (!fits) { later(job, () => promote(job, `too big for a quick fix: ${reasons.join('; ')}`)); return 'Received. This is bigger than a quick fix, so Neon turns it into a job with a plan. Stop here and end your turn.'; }
     later(job, async () => {
@@ -406,6 +427,25 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, previous: job.plan, problem: why, note, done } });
   }
 
+  // A cloud job reached student data: from here on it runs on local models only. The cloud run stops; the plan (written
+  // without reading that data: the walls refused it) goes to the local orchestrator to plan properly.
+  const runIsLocal = (job) => { const r = job.run && cfgOf(job).roles[job.run.role]; return !!r && ENGINES[r.engine]?.cls === 'local'; };
+  const markLocal = (job, repo) => { job.local = true; event(job, 'local', { why: `${repo} is behind the student-data wall` }); save(job); tell(job, { type: 'went-local', repo }); };
+  function goLocal(job, plan, replanning) {
+    const run = accepted(job), repo = replanning ? job.repo : plan.repo;
+    const why = `${repo} is behind the student-data wall, so this job runs on local models only`;
+    markLocal(job, repo);
+    if (job.worktree?.repo && job.worktree.repo !== repo) later(job, async () => { await ports.worktree.discard(snapshot(job)); job.worktree = null; save(job); });
+    later(job, () => dispatch(job, 'plan', { role: 'orchestrator', task: replanning ? run.task : { goal: job.request.text, brief: job.request.brief ?? null, previous: plan, problem: `${why}. A cloud model wrote the plan below without being able to read the repo; check it against the code.`, note: '', done: [] } }));
+    return 'This repo holds student data, so Neon moved the job to local models; they plan it from here. Stop now and end your turn.';
+  }
+  // A quick fix reached student data: same, its scope is sized again by a local fixer.
+  function goLocalFix(job) {
+    accepted(job); markLocal(job, job.scope?.repo ?? job.repo);
+    later(job, () => dispatch(job, 'scope', { role: job.fix.role, task: { request: job.request } }));
+    return 'This touches student data, so Neon moved the fix to a local model. Stop now and end your turn.';
+  }
+
   // ---- brainstorm lane: the chat runs the thinker with this key; its brief puts up the build card
   function onBrief(job, brief) {
     accepted(job); job.brief = brief; to(job, 'awaiting_build_card', 'brief written');
@@ -430,14 +470,17 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // Stop and ask the owner. What was in progress (a run, an operation) is kept, so "retry" picks it up exactly there.
   // The same reason again with no model run in between means Retry can't help (it would fail the same way at once): that
   // card offers only a re-plan or cancel.
-  async function block(job, reason, { resume = 'continue', step = null, rerun = null } = {}) {
+  // The same reason after a Retry that ran the models again (not a quota wait, which can pass) also drops Retry: it has been tried.
+  async function block(job, reason, { resume = 'continue', step = null, rerun = null, transient = false } = {}) {
     const run = rerun ?? (job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null);
     stopRun(job);
-    const runs = job.counters.runs ?? 0, prev = job.lastBlock, repeat = prev && prev.reason === reason && prev.runs === runs ? prev.repeat + 1 : 0;
-    job.lastBlock = { reason, runs, repeat };
+    const runs = job.counters.runs ?? 0, prev = job.lastBlock, same = prev && prev.reason === reason;
+    const instant = same && prev.runs === runs, retried = same && !instant && prev.retried && !transient;
+    const repeat = instant || retried ? (prev.repeat ?? 0) + 1 : 0;
+    job.lastBlock = { reason, runs, repeat, ...(retried ? { after: 'retry' } : {}) };
     job.blocked = { reason, resume, step, from: job.state, run, op: job.op }; job.op = null; to(job, 'blocked', reason);
     const choices = CARD_CHOICES.blocked.filter((c) => !(repeat && c === 'retry') && !(job.lane === 'brainstorm' && c === 'replan')); // a brainstorm has nothing to re-plan
-    return raise(job, 'blocked', { reason, ...(repeat ? { repeat } : {}), lane: job.lane }, choices);
+    return raise(job, 'blocked', { reason, ...(repeat ? { repeat, ...(retried ? { after: 'retry' } : {}) } : {}), lane: job.lane }, choices);
   }
   async function finish(job, state, text) {
     stopRun(job); keyring.revokeJob(job.id); job.op = null; job.card = null;
@@ -478,6 +521,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', `Cancelled while blocked: ${job.blocked.reason}`); }
         const b = job.blocked; job.blocked = null;
         if (choice === 'replan') return replanJob(job, b.reason, { note, by: 'owner' });
+        if (job.lastBlock) job.lastBlock.retried = true; // if it ends the same way again, Retry is off on that card
         if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', 'the owner asked to try again'); return next(job); }
         if (b.resume === 'accept') { job.state = 'executing'; return accept(job); }
         if (b.resume === 'ship') return ship(job);
@@ -566,7 +610,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       jobs.set(job.id, job); event(job, 'created', { pipelineVersion: version }); save(job);
       if (plan) {
         if (lane !== 'job') throw new Error('only a job starts from a plan');
-        const p = parse('submit_plan', plan); const { errors, steps } = p.ok ? checkPlan(plan, { pipeline: config, local: job.local, isWalled: (x) => ports.isWalled?.(x, job) ?? null }) : { errors: p.errors, steps: [] };
+        const p = parse('submit_plan', plan); const { errors, steps } = p.ok ? checkPlan(plan, { pipeline: config, local: job.local, isWalled: (x) => ports.isWalled?.(x, { ...job, repo: plan.repo }) ?? null }) : { errors: p.errors, steps: [] };
         if (errors.length) { jobs.delete(job.id); throw new Error(`The plan isn't valid: ${errors.join(' ')}`); }
         await enqueue(job.id, () => { job.request.text ||= plan.goal; job.run = { id: 'by-hand', purpose: 'plan', submitted: false, badSubmits: 0 }; to(job, 'planning', 'a plan written by hand'); return onPlan(job, plan); });
         return job.id;

@@ -60,7 +60,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       case 'blocked': {
         const fix = (data.lane ?? job.lane) === 'fix', replan = fix ? 'Make it a job plans it properly, with this error in hand.' : 'Re-plan sends the error to the orchestrator for a new plan; you approve that plan before anything runs.';
         return { question: cut(`${fix ? 'Fix' : 'Job'} ${j} is stuck: ${data.reason ?? ''}`, 400),
-          details: data.repeat ? [`Retry gave the same error straight away${data.repeat > 1 ? ` (${data.repeat + 1} times)` : ''}, so it's off: retrying can't fix this.`, replan, 'Or type what should change.']
+          details: data.repeat ? [data.after === 'retry' ? 'Retry already ran this again and it ended the same way, so it\'s off.' : `Retry gave the same error straight away${data.repeat > 1 ? ` (${data.repeat + 1} times)` : ''}, so it's off: retrying can't fix this.`, replan, 'Or type what should change.']
             : ['Retry picks it up where it stopped (for something that may pass now: a quota, a lock, a service that was down).', replan, 'Or type what should change.'] };
       }
       case 'diff': return { question: cut(`Quick fix ready: ${data.change ?? job.request.text}`, 400),
@@ -161,6 +161,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     progress(job, change) {
       const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local }); // a student-data job's lines stay marked
       if (change.type === 'card-retired') { this.retire(change.card, change.why ?? 'Shown again below (Neon restarted).'); return; }
+      if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }
       const { from, to } = change;

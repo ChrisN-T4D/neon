@@ -3,6 +3,7 @@
 // step's files inside the job's worktree; run_command runs only the plan's own commands, from the worktree root.
 // Returns the arguments to use (run_command's are rewritten to run in the worktree).
 import { posix } from 'node:path';
+import { isSecretPath, isStudentPath } from '../policy/policy.mjs';
 
 const refuse = (text) => { throw Object.assign(new Error(`refused: ${text}`), { fence: true }); };
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -19,6 +20,20 @@ export function inside(root, p) {
 
 export function checkFence(name, args, scope) {
   if (!scope.tools.includes(name)) refuse(`this step's key can't use ${name}. It can use: ${scope.tools.join(', ')}.`);
+  // A job's working copy sits at ~/neon-jobs/<id>, not under the repo's own name, so a wall written for the repo (a grader repo
+  // walled as student data by name) would not see it. Every path inside the copy is checked as the repo path it stands for.
+  const wt = scope.worktree;
+  if (wt) {
+    const cloud = scope.cls !== 'local';
+    for (const p of [args.path, args.cwd].filter((x) => typeof x === 'string' && x.startsWith('/'))) {
+      const n = posix.normalize(p), rel = n === wt.root ? '' : inside(wt.root, n);
+      if (rel === null) continue;
+      const real = rel ? `${wt.repo}/${rel}` : wt.repo;
+      if (isSecretPath(real)) refuse(`${p} is ${real} in the repo, which is behind the secrets wall.`);
+      if (cloud && isStudentPath(real)) refuse(`${p} is ${real} in the repo, which is behind the student-data wall: a cloud model can't read or change it.`);
+    }
+    if (name === 'run_command' && cloud && isStudentPath(wt.repo)) refuse(`this job's repo (${wt.repo}) is behind the student-data wall: a cloud model can't run commands in it.`);
+  }
   const f = scope.fence;
   if (name === 'write_file') {
     if (!f) refuse('this run may not write files.');

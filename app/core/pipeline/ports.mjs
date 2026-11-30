@@ -69,6 +69,26 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
       return null;
     },
 
+    // Before a plan is accepted: does each check command's program exist on the device? A check that can only exit 127
+    // fails every attempt whatever the work. Returns the problems, worded for the orchestrator (empty when fine). Programs
+    // given by a path (./x, node_modules/.bin/x) live in the working copy and are left to the checks.
+    async checkCommands(commands) {
+      const SKIP = new Set(['cd', '!', '(', '{', 'if', 'test', '[', 'true', 'false', 'exit', 'export', 'set', 'env', 'time', 'command', 'exec', 'echo', 'printf']);
+      const progOf = (cmd) => {
+        for (const part of String(cmd).split(/&&|\|\||;/)) {
+          const toks = part.trim().split(/\s+/).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t));
+          const t = toks[0]; if (!t || SKIP.has(t)) continue;
+          return /^[A-Za-z0-9_.+-]+$/.test(t) ? t : null;
+        }
+        return null;
+      };
+      const first = new Map(); for (const c of commands) { const p = progOf(c); if (p && !first.has(p)) first.set(p, c); }
+      if (!first.size) return [];
+      const r = await sh(`for p in ${[...first.keys()].map(q).join(' ')}; do command -v "$p" >/dev/null 2>&1 || echo "missing $p"; done; command -v python3 >/dev/null 2>&1 && echo has-python3; true`);
+      const lines = stdout(r).split('\n').map((l) => l.trim()), missing = lines.filter((l) => l.startsWith('missing ')).map((l) => l.slice(8));
+      return missing.map((p) => `\`${p}\` isn't installed on ${device}, so the check \`${first.get(p)}\` could only fail (exit 127).${p === 'python' && lines.includes('has-python3') ? ' Use python3.' : ' Use a program that is there.'}`);
+    },
+
     worktree: {
       async create(job) {
         const repo = String(job.repo ?? '').replace(/\/+$/, '');
@@ -112,7 +132,10 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
           const touched = (await must(`git -C ${q(root)} apply --numstat ${q(pf)}`, 'reading the patch')).split('\n').map((l) => l.match(NUMSTAT)?.[3]).filter(Boolean);
           const bad = touched.filter((p) => !ok(p));
           if (bad.length) throw new Error(`refused: the patch changes ${bad.join(', ')}, which ${who} list doesn't include`);
-          await must(`git -C ${q(root)} apply --whitespace=nowarn ${q(pf)}`, 'applying the patch');
+          // An agent that wrote the files itself sometimes hands in the same change as a patch too: it is already there, so
+          // applying it again would fail ("patch does not apply") and count as a failed attempt.
+          if ((await sh(`git -C ${q(root)} apply --reverse --check ${q(pf)}`)).ok) log(`pipeline ${job.id}: the patch is already in the working copy; not applied twice`);
+          else await must(`git -C ${q(root)} apply --whitespace=nowarn ${q(pf)}`, 'applying the patch');
         } finally { await sh(`rm -f ${q(pf)}`); }
       }
     },

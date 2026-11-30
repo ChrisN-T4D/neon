@@ -187,3 +187,22 @@ test('checkRepo: the top of a git repo with a commit passes; everything else say
   assert.match(await ports.checkRepo('demo'), /must be an absolute path/);
   assert.match(await ports.checkRepo(`${home}/neon-jobs/job-x`), /one of Neon's job working copies/);
 });
+
+test('checkCommands: a check whose program isn\'t installed is caught before the card; paths in the copy and shell words are left alone', async (t) => {
+  const { home } = repo(t), ports = createPorts({ devices: localDevices(home) });
+  assert.deepEqual(await ports.checkCommands(['node --test', 'cd src && npm test', 'sh -c \'! grep -r x .\'', './node_modules/.bin/vitest run', 'FOO=1 node x.js']), []);
+  const errs = await ports.checkCommands(['no-such-program-xyz --flag', 'no-such-program-xyz again']);
+  assert.equal(errs.length, 1); assert.match(errs[0], /`no-such-program-xyz` isn't installed on mainhost, so the check `no-such-program-xyz --flag` could only fail \(exit 127\)/);
+});
+
+test('apply: a patch the agent already wrote into the copy itself is not applied twice', async (t) => {
+  const { home, repo: r } = repo(t), devices = localDevices(home), ports = createPorts({ devices });
+  const w = await ports.worktree.create(job({ repo: r })), j = job({ repo: r, worktree: w }), step = { id: 's1', title: 'x', files: ['src/add.js'] };
+  writeFileSync(join(w.root, 'src/add.js'), 'export const add = (a, b) => a + b + 0;\n');
+  const patch = bash('git diff', w.root);
+  await ports.apply({ job: j, step, result: { patch } });
+  assert.equal(readFileSync(join(w.root, 'src/add.js'), 'utf8'), 'export const add = (a, b) => a + b + 0;\n');
+  bash('git checkout -q -- src/add.js', w.root);
+  await ports.apply({ job: j, step, result: { patch } });
+  assert.equal(readFileSync(join(w.root, 'src/add.js'), 'utf8'), 'export const add = (a, b) => a + b + 0;\n', 'a patch not yet there is applied as before');
+});

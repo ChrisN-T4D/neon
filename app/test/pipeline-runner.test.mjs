@@ -550,3 +550,78 @@ test('from the chat: replan a blocked job or a plan on its card; restart one tha
   await hand(w, id2, p, 'submit_plan', PLAN);
   assert.equal(w.card().data.from, id);
 });
+
+// ---- student data and walls (2026-11-30: a cloud job on batch-grader, a repo walled as student data by name. The first plan's
+// files were checked without its repo, so the wall missed them; Codex then worked in the job's copy, which the wall didn't
+// recognise; and every re-plan was rejected for the wall, which a cloud orchestrator can't plan around.)
+const GRADER = '/home/owner/batch-grader';
+const graderWall = (p, job) => { const abs = `${job.repo ?? ''}/${p}`; if (/(^|\/)\.env/.test(p)) return 'secrets'; return !job.local && abs.startsWith(GRADER) ? 'student data' : null; };
+
+test('a first plan\'s files are checked against the walls of the plan\'s own repo', async (t) => {
+  const seen = [];
+  const w = world({ ports: { isWalled: (p, job) => { seen.push(`${job.repo}/${p}`); return graderWall(p, job); } } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  await assert.rejects(w.p.submit(w.last('plan').scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, files: ['.env.example'] }] }), /\.env\.example is behind a wall \(secrets\)/);
+  assert.ok(seen.includes('/home/owner/demo/.env.example'), 'checked as a path in the plan\'s repo, not as "/.env.example"');
+});
+
+test('a cloud job that reaches student data goes local: the cloud run stops and a local orchestrator plans it; the plan card says so', async (t) => {
+  const w = world({ ports: { isWalled: graderWall } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'point the grader at flash' } }); await w.p.settled(id);
+  const cloud = w.last('plan'); assert.equal(cloud.engine, 'claude');
+  const text = await hand(w, id, cloud, 'submit_plan', { ...PLAN, repo: GRADER, steps: [{ ...STEP1, files: ['app/config.py'] }] });
+  assert.match(text, /holds student data, so Neon moved the job to local models/);
+  assert.equal(w.job(id).local, true); assert.equal(w.keyring.resolve(cloud.key), undefined);
+  const local = w.last('plan');
+  assert.notEqual(local, cloud); assert.equal(local.scope.purpose, 'plan');
+  assert.notEqual(local.engine, 'claude'); assert.notEqual(local.engine, 'codex');
+  assert.match(local.task.problem, /batch-grader is behind the student-data wall, so this job runs on local models only/);
+  assert.equal(local.task.previous.repo, GRADER);
+  await hand(w, id, local, 'submit_plan', { ...PLAN, repo: GRADER, steps: [{ ...STEP1, files: ['app/config.py'] }] });
+  assert.equal(w.card().kind, 'plan'); assert.equal(w.card().data.local, true);
+  await answer(w, id, 'approve');
+  const work = w.last('work'); assert.notEqual(work.engine, 'codex'); assert.notEqual(work.engine, 'claude');
+  assert.equal(work.scope.cls, 'local');
+});
+
+test('a quick fix whose scope reaches student data: a local fixer carries on; a cloud fixer hands it to a local one', async (t) => {
+  const w = world({ ports: { isWalled: graderWall } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id);
+  const scope = w.last('scope'); assert.equal(scope.scope.cls, 'local', 'the default fixer is local');
+  await hand(w, id, scope, 'submit_scope', { ...SCOPE, repo: GRADER, files: ['app/config.py'] });
+  assert.equal(w.job(id).local, true); assert.equal(w.job(id).state, 'fixing', 'the local fixer\'s scope stands');
+  // A fixer on a cloud engine: its run stops, and the scope is sized again by a local role.
+  const cfg = defaultPipeline(); cfg.roles.fixer = { ...cfg.roles.fixer, engine: 'codex', model: cfg.roles.codexcoder?.model ?? 'default', fallback: null };
+  const w2 = world({ config: cfg, ports: { isWalled: graderWall } }); t.after(w2.cleanup);
+  const id2 = await w2.p.start({ lane: 'fix', request: { text: 'x' } }); await w2.p.settled(id2);
+  const cloud = w2.last('scope'); assert.equal(cloud.scope.cls, 'cloud');
+  assert.match(await hand(w2, id2, cloud, 'submit_scope', { ...SCOPE, repo: GRADER, files: ['app/config.py'] }), /moved the fix to a local model/);
+  assert.equal(w2.job(id2).local, true); const again = w2.last('scope'); assert.notEqual(again, cloud); assert.equal(again.scope.cls, 'local');
+});
+
+test('a plan whose check command can\'t run there goes back before the card; a re-plan that keeps being rejected says why it stopped', async (t) => {
+  const w = world({ ports: { checkCommands: async (cmds) => cmds.filter((c) => c.startsWith('python ')).map((c) => `\`python\` isn't installed on mainhost, so the check \`${c}\` could only fail (exit 127). Use python3.`) } }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
+  const bad = { ...PLAN, steps: [{ ...STEP1, checks: [{ type: 'command', run: 'python -m pytest -q' }] }, STEP2] };
+  await assert.rejects(w.p.submit(w.last('plan').scope, 'submit_plan', bad), /`python` isn't installed on mainhost.*Use python3/);
+  assert.equal(w.cards.length, 0);
+  await hand(w, id, w.last('plan'), 'submit_plan', PLAN); await answer(w, id, 'approve');
+  // s1 keeps failing: retry, fallback, its retry, then a step re-plan that is rejected and gives up.
+  for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  assert.equal(w.job(id).state, 'replanning');
+  const rp = w.last('plan');
+  await assert.rejects(w.p.submit(rp.scope, 'submit_plan', { ...PLAN, replaces: 's1', steps: [{ ...STEP1, id: 's1b', checks: [{ type: 'command', run: 'python x.py' }] }] }), /isn't installed/);
+  rp.end(); await w.p.settled(id);
+  assert.equal(w.job(id).state, 'blocked');
+  assert.match(w.card().data.reason, /The re-plan of step s1 failed: the run ended without submit_plan; its last try was rejected: `python` isn't installed on mainhost/);
+});
+
+test('Retry that ran the models again and ended the same way is off on the next card', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  const fail = async () => { for (let i = 0; i < 4; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); } const rp = w.last('plan'); rp.end(); await w.p.settled(id); };
+  await fail();
+  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['retry', 'replan', 'cancel']);
+  await answer(w, id, 'retry'); await fail();
+  assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['replan', 'cancel']); assert.equal(w.card().data.after, 'retry');
+});
