@@ -9,7 +9,64 @@
   const st = { w: Math.min(72, Math.max(28, saved.w ?? 42)), narrow: saved.narrow === 'stage' ? 'stage' : 'chat' };
   const el = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'text') n.textContent = v; else if (k === 'class') n.className = v; else if (typeof v === 'function') n[k] = v; else n.setAttribute(k, v); } n.append(...kids.flat()); return n; };
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ w: st.w, narrow: st.narrow })); } catch {} };
-  let root, chatPane, termPane, splitter, body, frame = null, status;
+  let root, chatPane, termPane, splitter, body, frame = null, status, navNote, ctrlButton;
+  let stickyCtrl = false;
+  const keys = {
+    Up: '\x1b[A', Down: '\x1b[B', Right: '\x1b[C', Left: '\x1b[D', Enter: '\r', Esc: '\x1b', Tab: '\t',
+    'Shift+Tab': '\x1b[Z', Backspace: '\x7f', 'Ctrl+C': '\x03', 'Ctrl+D': '\x04', 'Ctrl+L': '\x0c', 'Ctrl+R': '\x12',
+    'Page Up': '\x1b[5~', 'Page Down': '\x1b[6~', Home: '\x1b[H', End: '\x1b[F',
+    'Shift+Up': '\x1b[1;2A', 'Shift+Down': '\x1b[1;2B',
+  };
+  const controlLetter = (letter) => /^[a-z]$/i.test(letter) ? String.fromCharCode(letter.toUpperCase().charCodeAt(0) - 64) : null;
+  const term = () => { try { return frame?.contentWindow?.term; } catch { return null; } };
+  const note = (message) => { navNote.textContent = message; };
+  const input = (data) => {
+    const t = term();
+    if (!t?.input) { note('Terminal is not ready'); return false; }
+    t.input(data);
+    return true;
+  };
+  const setCtrl = (on) => { stickyCtrl = on; ctrlButton.classList.toggle('on', on); ctrlButton.setAttribute('aria-pressed', String(on)); };
+  const keyButton = (key, label = key) => el('button', { class: 'term-nav-key', type: 'button', text: label, title: key, 'aria-label': key,
+    'data-key': key, onpointerdown: (e) => e.preventDefault(), onclick: () => input(keys[key]) });
+  const repeatButton = (key, label) => {
+    const b = keyButton(key, label);
+    let delay, repeat;
+    const stop = () => { clearTimeout(delay); clearInterval(repeat); delay = repeat = null; };
+    b.onpointerdown = (e) => { e.preventDefault(); if (e.pointerType === 'mouse' && e.button !== 0) return; stop(); input(keys[key]);
+      b.setPointerCapture?.(e.pointerId); delay = setTimeout(() => { repeat = setInterval(() => input(keys[key]), 80); }, 400); };
+    b.onpointerup = b.onpointercancel = b.onlostpointercapture = stop;
+    b.onclick = (e) => { if (e?.detail) return; input(keys[key]); };
+    return b;
+  };
+  const actionButton = (label, action) => el('button', { class: 'term-nav-key', type: 'button', text: label,
+    onpointerdown: (e) => e.preventDefault(), onclick: action });
+  const pasteText = (text) => input(`\x1b[200~${text.replace(/\x1b\[201~/g, '').replace(/\r\n|\n/g, '\r')}\x1b[201~`);
+  function navigatorBar() {
+    navNote = el('span', { class: 'term-nav-note', role: 'status', 'aria-live': 'polite' });
+    ctrlButton = actionButton('Ctrl', () => setCtrl(!stickyCtrl));
+    ctrlButton.setAttribute('aria-pressed', 'false');
+    const row = (items) => el('div', { class: 'term-nav-row' }, items);
+    const keysRow = row([
+      actionButton('⌨ Keyboard', () => { const t = term(); if (t?.focus) t.focus(); else note('Terminal is not ready'); }),
+      repeatButton('Up', '↑'), repeatButton('Down', '↓'), repeatButton('Left', '←'), repeatButton('Right', '→'),
+      keyButton('Enter', '↵ Enter'), keyButton('Esc'), keyButton('Tab'), keyButton('Shift+Tab', '⇧ Tab'), keyButton('Backspace', '⌫'),
+    ]);
+    const extraRow = row([
+      ctrlButton, keyButton('Ctrl+C'), keyButton('Ctrl+D'), keyButton('Ctrl+L'), keyButton('Ctrl+R'),
+      keyButton('Page Up', 'PgUp'), keyButton('Page Down', 'PgDn'), keyButton('Home'), keyButton('End'),
+      keyButton('Shift+Up', '⇧ ↑'), keyButton('Shift+Down', '⇧ ↓'),
+      actionButton('Copy', async () => { const selection = term()?.getSelection?.(); if (!selection) { note('Select terminal text first'); return; }
+        try { await navigator.clipboard.writeText(selection); note('Copied'); } catch { note('Clipboard unavailable'); } }),
+      actionButton('Paste', async () => { try { const text = await navigator.clipboard.readText(); if (text) pasteText(text); }
+        catch { note('Clipboard unavailable'); } }),
+    ]);
+    const details = el('div', { class: 'term-nav-keys', id: 'term-nav-keys' }, keysRow, extraRow, navNote);
+    const toggle = actionButton('Keys ▾', () => { const collapsed = details.hidden = !details.hidden;
+      toggle.textContent = collapsed ? 'Keys ▴' : 'Keys ▾'; toggle.setAttribute('aria-expanded', String(!collapsed)); });
+    toggle.classList.add('term-nav-toggle'); toggle.setAttribute('aria-controls', 'term-nav-keys'); toggle.setAttribute('aria-expanded', 'true');
+    return el('div', { class: 'term-nav', 'aria-label': 'Terminal navigator' }, toggle, details);
+  }
 
   const layout = () => { root.style.setProperty('--chat-w', `${st.w}%`); root.dataset.narrow = st.narrow; root.querySelectorAll('.split-switch [data-k]').forEach((b) => { const on = b.dataset.k === st.narrow; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); splitter.setAttribute('aria-valuenow', String(Math.round(st.w))); };
 
@@ -24,6 +81,13 @@
       status.textContent = 'offline'; return;
     }
     frame = el('iframe', { src: TERM, title: 'Terminal', sandbox: 'allow-scripts allow-same-origin allow-forms', allow: 'clipboard-read; clipboard-write' });
+    frame.onload = () => {
+      try { frame.contentWindow.document.addEventListener('keydown', (e) => {
+        if (!stickyCtrl || e.isComposing || e.altKey || e.metaKey || e.ctrlKey || !/^[a-z]$/i.test(e.key)) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        input(controlLetter(e.key)); setCtrl(false);
+      }, true); } catch { /* The terminal may still be showing an error page. */ }
+    };
     body.replaceChildren(frame); status.textContent = 'tmux session “coding”';
   }
 
@@ -33,7 +97,7 @@
     const reload = el('button', { class: 'btn quiet', type: 'button', text: 'Reconnect', title: 'Reload the terminal; your tmux session keeps running', onclick: connect });
     const tab = el('a', { class: 'btn quiet', href: TERM, target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' });
     body = el('div', { class: 'stage-body term-body' });
-    termPane = el('aside', { class: 'stage term', 'aria-label': 'Terminal' }, el('div', { class: 'stage-head' }, el('b', { text: 'Terminal' }), status, el('span', { class: 'grow' }), reload, tab), body);
+    termPane = el('aside', { class: 'stage term', 'aria-label': 'Terminal' }, el('div', { class: 'stage-head' }, el('b', { text: 'Terminal' }), status, el('span', { class: 'grow' }), reload, tab), body, navigatorBar());
     splitter = el('div', { class: 'splitter', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize chat and terminal', 'aria-valuemin': '28', 'aria-valuemax': '72', tabindex: '0', title: 'Drag to resize; double-click to reset' });
     const switcher = el('div', { class: 'split-switch', role: 'group', 'aria-label': 'Chat or terminal' }, ['chat', 'stage'].map((k) => el('button', { class: 'btn', type: 'button', 'data-k': k, text: k === 'chat' ? 'Chat' : 'Terminal', onclick: () => { st.narrow = k; layout(); persist(); } })));
     root = el('div', { class: 'chatsplit codingsplit' }, switcher, chatPane, splitter, termPane);

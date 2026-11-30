@@ -698,7 +698,19 @@ dialog#memory-dialog::backdrop{background:rgba(8,10,22,.6);backdrop-filter:blur(
 .term-body{display:flex}
 .term-body iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:#0b0f14}
 .term-status{color:var(--muted);font-size:.78rem;margin-left:6px}
+.term-nav{display:none}
 @media (max-width:999px){
+  .term-nav{display:block;flex:none;padding:5px 6px 7px;border-top:1px solid var(--line);background:var(--panel);touch-action:pan-x}
+  .term-nav-toggle,.term-nav-key{min-height:44px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--fg);font:600 .82rem var(--sans);white-space:nowrap;touch-action:manipulation}
+  .term-nav-toggle{width:100%;text-align:left;padding:0 12px}
+  .term-nav-keys{padding-top:5px}
+  .term-nav-keys[hidden]{display:none}
+  .term-nav-row{display:flex;gap:5px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;padding-bottom:3px}
+  .term-nav-key{flex:0 0 auto;min-width:44px;padding:0 10px}
+  .term-nav-key.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .term-nav-key:focus-visible,.term-nav-toggle:focus-visible{outline:2px solid var(--cy);outline-offset:-2px}
+  .term-nav-note{display:block;min-height:0;font-size:.72rem;color:var(--muted)}
+  .term-nav-note:empty{display:none}
   .chatsplit{display:flex;flex-direction:column;gap:8px}.chatsplit .splitter,.chatsplit .stage-show{display:none}
   .split-switch{display:flex;gap:6px;flex:none}.split-switch .btn{flex:1}
   .chatsplit[data-narrow=chat] .stage,.chatsplit[data-narrow=stage] .chatpane{display:none}
@@ -908,6 +920,10 @@ dialog#roles-dialog::backdrop{background:rgba(8,10,22,.6);backdrop-filter:blur(3
 @keyframes nsp-once{from{background-position-x:0}to{background-position-x:calc(-1920px*var(--k))}}
 .desk-center>.hero .nsprite[data-state=greet]{animation-duration:.68s}
 body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
+.nsprite.has-3d,.nsprite.has-3d.is-diving,.nsprite.has-3d.is-emerging,.phone-radial-face.has-3d{background-image:none!important;animation:none!important}
+.nsprite.has-3d,.phone-radial-face.has-3d{position:relative}
+.nsprite.has-3d canvas,.phone-radial-face.has-3d canvas{display:block;width:100%;height:100%}
+.nsprite.has-3d.face{overflow:hidden}
 @keyframes deskfull{from{opacity:.6;transform:scale(.97)}to{opacity:1;transform:none}}
 
 /* Laptop widths (901 to 1279): Neon becomes a band across the top, two cards per row; the page scrolls and each card scrolls inside itself. */
