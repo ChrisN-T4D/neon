@@ -22,6 +22,7 @@ import { createPorts } from '../core/pipeline/ports.mjs';
 import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mjs';
 import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
+import { createRegistry } from '../core/projects/registry.mjs';
 import { createShipper } from '../core/pipeline/ship.mjs';
 import { createIntakeLabels } from '../core/pipeline/intake-labels.mjs';
 import { createSystemOneDecider, deciderFrom } from '../core/pipeline/decider-s1.mjs';
@@ -552,6 +553,14 @@ pipelinePorts.bind(pipelineRunner);
 { const f = `${CFG}/pipeline-operator.token`; if (!existsSync(f)) writeFileSync(f, randomBytes(24).toString('base64url'), { mode: 0o600 });
   tokens = { ...tokens, [readFileSync(f, 'utf8').trim()]: { user: 'operator', kind: 'operator', scope: 'pipeline' } }; }
 if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 30000).unref();
+// The project registry (core/projects/registry.mjs; docs/NEON-PROJECTS-PLAN.md): one repo per project, with what belongs to it.
+// The owner's own layout is a seed in the install's config folder (side-config/projects-seed.json), imported once per seed version;
+// after that projects are edited in Neon. Worktrees are re-read from git a minute after start and every 10 minutes.
+const projectsDevice = process.env.NEON_PIPELINE_DEVICE || 'mainhost';
+const projects = createRegistry({ file: `${DATA}/projects.json`, devices, device: projectsDevice, jobsDir: `${devices.homeOf?.(projectsDevice) ?? '/home/owner'}/neon-jobs`, log: (m) => console.log(m) });
+{ const seedFile = `${DOCKER ? '/run/neon' : CFG}/projects-seed.json`;
+  if (existsSync(seedFile)) { try { const r = projects.importSeed(JSON.parse(readFileSync(seedFile, 'utf8'))); if (!r.already) console.log(`projects: seed imported, ${r.added.length} added${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.map((x) => `${x.id}: ${x.why}`).join('; ')})` : ''}`); } catch (e) { console.log(`projects: seed ${seedFile} unreadable: ${e.message}`); } } }
+setTimeout(() => { projects.refreshAllWorktrees(); setInterval(() => projects.refreshAllWorktrees(), 600000).unref(); }, 60000).unref();
 const engineControl = createEngineControl({ engines, home: HOME, localModel: lm, config, configFile: `${CFG_DIR}/local-model.json`, seenFile: `${CFG_DIR}/engines-seen.json`, addons: config.addons, board: !!boardTok, maintenance: addon('maintenance') });
 // "On" is not "connected": Maintenance and Memory are on by default, and an install may have nothing behind them yet (no address, no token file).
 // The Settings tabs and the Add-ons page say what is missing instead of calling the module off, which sent people round in a circle.
@@ -660,7 +669,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

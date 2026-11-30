@@ -22,6 +22,7 @@ import { BoardNotices, noticeRunner, restartNotices, starterFromAudit } from '..
 import { TZ } from '../config/index.mjs';
 import { NEXT } from './routes/next.mjs';
 import { pipelineRoutes } from './routes/pipeline.mjs';
+import { projectsRoutes } from './routes/projects.mjs';
 import { createPipelineChat } from '../pipeline/chat.mjs';
 import { createBrainstorm } from '../pipeline/brainstorm.mjs';
 import { createIntakeRouter } from '../pipeline/intake-router.mjs';
@@ -52,7 +53,7 @@ const validate = ajv.compile(JSON.parse(readFileSync(join(here, '../../../contra
 
 // tokens: { '<bearer>': { user: 'owner', kind: 'ui' | 'agent', class: 'cloud' | 'local' } }
 // ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write student data.
-export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null }) {
+export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null, projects = null }) {
   // gatewayRules: { store (gateway/rules-store.mjs), logic: () => the read-only notes, tools: () => rows } behind GET/PUT /settings/gateway and POST /settings/gateway/reset.
   // persona: { store (chat/persona-store.mjs) } behind GET/PUT /settings/persona and POST /settings/persona/reset. Both: signed-in person only.
   // engineRoles: { store (chat/engine-roles.mjs createRolesStore), brokerUp?: async () => true | false } behind GET/PUT /settings/roles and POST /settings/roles/reset.
@@ -173,7 +174,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   // Live intake (core/pipeline/intake-router.mjs): shadow until the owner switches it on in Settings > Intake, past the bar.
   const intakeRouter = pipelineChat && pipeline?.intake && pipeline?.intakeModeFile ? createIntakeRouter({ file: pipeline.intakeModeFile, intake: pipeline.intake, decider: pipeline.decider ?? null, labels: pipeline.intakeLabels ?? null, control: pipeline.control, brainstorm, cards: pipelineChat, recent: () => store.recent('main', 400), log: (m) => console.log(m) }) : null;
   if (intakeRouter) { pipelineChat.setLaneStarter((lane, text, user, local) => intakeRouter.start(lane, text, user, local)); pipelineChat.setOutcome((kind, o) => intakeRouter.outcome(kind, o)); }
-  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm, intakeRouter };
+  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm, intakeRouter, projects };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
     if (oidc && (await oidc.handle(req, res, url))) return;
@@ -203,8 +204,8 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (who.scope === 'phone' && !url.pathname.startsWith('/phone/')) return json(res, 403, { error: 'the phone token can only use /phone/*' });
     if (who.scope === 'node' && !url.pathname.startsWith('/node/')) return json(res, 403, { error: 'a node can only use /node/*' });
     if (who.scope === 'board-hook' && !(req.method === 'POST' && url.pathname === '/hooks/board')) return json(res, 403, { error: 'this token can only post Board notifications' });
-    // The pipeline operator key (bin/serve.mjs): only /pipeline/*, and only from inside the container (loopback), so a copy that leaked out is useless.
-    if (who.scope === 'pipeline' && !(url.pathname.startsWith('/pipeline/') && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress))) return json(res, 403, { error: 'the operator key works only for /pipeline/* from inside the container' });
+    // The pipeline operator key (bin/serve.mjs): only /pipeline/* (and reading /projects), and only from inside the container (loopback), so a copy that leaked out is useless.
+    if (who.scope === 'pipeline' && !((url.pathname.startsWith('/pipeline/') || (req.method === 'GET' && (url.pathname === '/projects' || url.pathname.startsWith('/projects/')))) && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress))) return json(res, 403, { error: 'the operator key works only for /pipeline/* (and reading /projects) from inside the container' });
     { const r = await stageBrowserRoutes(ctx, { req, res, url, who }); if (r !== NEXT) return r; }
     const parts = url.pathname.split('/').filter(Boolean); // sessions[/:id[/stream|events|read]]
     try {
@@ -213,6 +214,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     { const r = await nodeRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await mcpRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await pipelineRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
+    { const r = await projectsRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await actionsRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await hooksRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }
     { const r = await elevationRoutes(ctx, { req, res, parts, who }); if (r !== NEXT) return r; }

@@ -1,0 +1,41 @@
+// Routes: the project registry (core/projects/registry.mjs; docs/NEON-PROJECTS-PLAN.md). The signed-in owner can list, read,
+// add and edit projects; the pipeline operator key (a script inside the container) may only read them. Returns NEXT when the
+// request is not one of these.
+//   GET   /projects[?all=1]             the projects (archived ones too with all=1)
+//   GET   /projects/find?q=TEXT         the projects TEXT names, best first, and the one it names for sure (or null)
+//   GET   /projects/resolve?path=P      the project a path on mainhost belongs to (asks git for worktrees it doesn't know)
+//   GET   /projects/ID                  one project
+//   POST  /projects                     add one
+//   PATCH /projects/ID                  edit one (only the fields below)
+//   POST  /projects/ID/worktrees        re-read its worktrees from git
+import { NEXT } from './next.mjs';
+
+const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'otherRepos', 'board', 'goals', 'mockups', 'note'];
+const pick = (b) => Object.fromEntries(EDITABLE.filter((k) => b && Object.hasOwn(b, k)).map((k) => [k, b[k]]));
+const brief = (p) => ({ id: p.id, name: p.name, status: p.status, local: p.local, home: p.home, aliases: p.aliases });
+
+export async function projectsRoutes({ projects, json, body }, { req, res, parts, who }) {
+  if (parts[0] !== 'projects') return NEXT;
+  if (!projects) return json(res, 404, { error: 'the project registry is not running' });
+  const read = req.method === 'GET', owner = who.kind === 'ui';
+  if (!owner && !(read && who.scope === 'pipeline')) return json(res, 403, { error: 'projects are for the signed-in user (the operator key may only read them)' });
+  const qs = new URL(req.url, 'http://neon').searchParams;
+  try {
+    if (!parts[1]) {
+      if (read) return json(res, 200, { projects: projects.list({ includeArchived: qs.get('all') === '1' }) });
+      if (req.method === 'POST') return json(res, 201, projects.add(await body(req, 50000)));
+      return json(res, 405, { error: 'method not allowed' });
+    }
+    if (parts[1] === 'find' && read) { const q = String(qs.get('q') ?? '').slice(0, 500); return json(res, 200, { projects: projects.find(q).map(brief), best: projects.byName(q)?.id ?? null }); }
+    if (parts[1] === 'resolve' && read) { const p = await projects.resolveRepo(String(qs.get('path') ?? '').slice(0, 1000)); return json(res, 200, { project: p ? brief(p) : null }); }
+    const p = projects.get(parts[1]);
+    if (!p) return json(res, 404, { error: `no project ${parts[1]}` });
+    if (!parts[2]) {
+      if (read) return json(res, 200, p);
+      if (req.method === 'PATCH') return json(res, 200, projects.update(p.id, pick(await body(req, 50000))));
+      return json(res, 405, { error: 'method not allowed' });
+    }
+    if (parts[2] === 'worktrees' && req.method === 'POST') return json(res, 200, await projects.refreshWorktrees(p.id));
+    return json(res, 404, { error: 'not found' });
+  } catch (e) { return json(res, 400, { error: String(e.message).slice(0, 500) }); }
+}
