@@ -22,6 +22,7 @@ MODEL_ALIAS=Kev-4B
 
 HOST='' PORT=8160 BACKEND=vulkan DIR="$HOME/decision-model" DRY=0 PRINT=0
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ME="${USER:-$(id -un)}"   # USER is not set everywhere (containers, some service contexts)
 die() { echo "install.sh: $*" >&2; exit 1; }
 say() { echo "== $*"; }
 while [ $# -gt 0 ]; do
@@ -82,8 +83,8 @@ else mkdir -p "$(dirname "$UNIT")"; unit > "$UNIT.tmp" && mv "$UNIT.tmp" "$UNIT"
 run systemctl --user daemon-reload
 run systemctl --user enable decision-model.service
 run systemctl --user restart decision-model.service
-if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo no)" != yes ]; then
-  echo "   NOTE: lingering is off, so the service stops when you log out. Once, with sudo: loginctl enable-linger $USER"
+if [ "$(loginctl show-user "$ME" -p Linger --value 2>/dev/null || echo no)" != yes ]; then
+  echo "   NOTE: lingering is off, so the service stops when you log out. Once, with sudo: loginctl enable-linger $ME"
 fi
 [ "$DRY" = 1 ] && exit 0
 

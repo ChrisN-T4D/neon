@@ -54,7 +54,8 @@ test('the installer: a private address only, a known backend, the service file i
   assert.match(unit.stdout, new RegExp(`ExecStart=${home}/decision-model/llama-b12375/llama-b12375/llama-server -m ${home}/decision-model/Kev-4B-Q8_0\\.gguf --alias Kev-4B --host 192\\.168\\.50\\.194 --port 8160 -ngl 99 -c 4096 -np 2\\n`));
   assert.match(unit.stdout, /^Description=Neon intake decision model \(Kev-4B, llama\.cpp b12375 vulkan\), on this machine's LAN address only, port 8160$/m);
   assert.match(sh(['--host', '127.0.0.1', '--backend', 'cpu', '--port', '9000', '--print-unit'], env).stdout, /--host 127\.0\.0\.1 --port 9000 -c 4096 -np 2\n/, 'no GPU layers on the CPU');
-  const dry = sh(['--host', '192.168.1.10', '--dry-run'], env);
+  const { USER: _u, ...noUser } = process.env; // USER is not set everywhere (a container, some service contexts)
+  const dry = spawnSync('bash', [join(HOST_DIR, 'install.sh'), '--host', '192.168.1.10', '--dry-run'], { encoding: 'utf8', env: { ...noUser, ...env } });
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /would: curl -fSL --retry 3 -o \S+ https:\/\/github\.com\/ggml-org\/llama\.cpp\/releases\/download\/b12375\/llama-b12375-bin-ubuntu-vulkan-x64\.tar\.gz/);
   assert.match(dry.stdout, /would: curl -fSL --retry 3 -C - -o \S+ https:\/\/huggingface\.co\/ggml-org\/Kev-4B-GGUF\/resolve\/f4624b6bb7072f1bab726a622c1cad3f96030b9e\/Kev-4B-Q8_0\.gguf/);
