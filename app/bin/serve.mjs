@@ -24,6 +24,9 @@ import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
 import { createRegistry } from '../core/projects/registry.mjs';
 import { createProjectState } from '../core/projects/state.mjs';
+import { createProjectRouting } from '../core/projects/routing.mjs';
+import { createProjectFence } from '../core/projects/fence.mjs';
+import { classify as classifyCommand } from '../core/policy/classify.mjs';
 import { createShipper } from '../core/pipeline/ship.mjs';
 import { createIntakeLabels } from '../core/pipeline/intake-labels.mjs';
 import { createSystemOneDecider, deciderFrom } from '../core/pipeline/decider-s1.mjs';
@@ -430,7 +433,8 @@ const emailAccounts = createEmailAccounts({ file: `${CFG}/email/accounts.json` }
 const googleSignin = createGoogleSignin({ cfgDir: CFG, accounts: emailAccounts, origin: () => { try { return config.publicUrl ? new URL(config.publicUrl).origin : null; } catch { return null; } },
   client: () => { const id = tokenStore.get('google-client-id'), secret = tokenStore.get('google-client-secret'); return id && secret ? { id, secret } : null; } });
 const emailClient = addon('gmail') ? createGmail({ cfgDir: CFG, accounts: emailAccounts }) : null;
-gateway = createGateway({ email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+let projectFence = null; // core/projects/fence.mjs, set once the project registry exists (below)
+gateway = createGateway({ projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);
@@ -562,6 +566,9 @@ const projects = createRegistry({ file: `${DATA}/projects.json`, devices, device
 { const seedFile = `${DOCKER ? '/run/neon' : CFG}/projects-seed.json`;
   if (existsSync(seedFile)) { try { const r = projects.importSeed(JSON.parse(readFileSync(seedFile, 'utf8'))); if (!r.already) console.log(`projects: seed imported, ${r.added.length} added${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.map((x) => `${x.id}: ${x.why}`).join('; ')})` : ''}`); } catch (e) { console.log(`projects: seed ${seedFile} unreadable: ${e.message}`); } } }
 setTimeout(() => { projects.refreshAllWorktrees(); setInterval(() => projects.refreshAllWorktrees(), 600000).unref(); }, 60000).unref();
+// Projects routing (off | shadow | on) and the main-chat fence share one switch and one shadow log.
+const projectRouting = createProjectRouting({ registry: projects, modeFile: `${CFG}/projects-mode.json`, shadowFile: `${DATA}/projects-routing-shadow.jsonl`, log: (m) => console.log(m) });
+projectFence = createProjectFence({ registry: projects, mode: projectRouting.mode, shadowFile: `${DATA}/projects-routing-shadow.jsonl`, classify: (d, c) => (devices.classifyFor ? devices.classifyFor(d, c) : classifyCommand(c)), home: (d) => devices.homeOf?.(d) ?? HOME, log: (m) => console.log(m) });
 const engineControl = createEngineControl({ engines, home: HOME, localModel: lm, config, configFile: `${CFG_DIR}/local-model.json`, seenFile: `${CFG_DIR}/engines-seen.json`, addons: config.addons, board: !!boardTok, maintenance: addon('maintenance') });
 // "On" is not "connected": Maintenance and Memory are on by default, and an install may have nothing behind them yet (no address, no token file).
 // The Settings tabs and the Add-ons page say what is missing instead of calling the module off, which sent people round in a circle.
@@ -679,7 +686,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectsModeFile: `${CFG}/projects-mode.json`, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

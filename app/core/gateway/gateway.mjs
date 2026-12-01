@@ -32,7 +32,7 @@ import { register as goalsTools } from './tools/goals.mjs';
 import { register as emailTools } from './tools/email.mjs';
 import { checkFence } from '../pipeline/fence.mjs';
 
-export function createGateway({ email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [] }) {
+export function createGateway({ email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null }) {
   const tools = new Map();
   // Tools that take a device default to the one the user is using right now (presence), when there is one.
   const add = (name, description, properties, required, handler) => {
@@ -109,6 +109,8 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
     async call(name, args, caller) { const t = tools.get(name); if (!t) bad(`unknown tool '${name}'`); const p = asks?.checkPaused?.(caller); if (p) bad(pausedText(p.kind));
       // A pipeline key (core/pipeline/keys.mjs) reaches only its run's tools, writes only its step's files in the job's worktree and runs only the plan's commands.
       if (caller?.pipeline) { try { args = checkFence(name, args ?? {}, caller.pipeline); } catch (e) { log(caller, name, 'refused', '', 'refused:pipeline-fence'); throw e; } }
+      // The main-chat fence (core/projects/fence.mjs): once projects routing is on, changes inside a project's repo belong to that project's own conversation.
+      { const why = projectFence?.(name, args ?? {}, caller); if (why) { log(caller, name, 'refused', '', 'refused:project-fence'); bad(`refused: ${why}`); } }
       // A tool the user marked "always ask" (Settings > Gateway rules) shows a card before it runs, whatever its own rules say. The shell's own clock is exempt.
       // Tools with walls of their own (secrets, student data) check those FIRST and then ask instead of running, so a refused call never raises a card; every other tool just asks.
       if (t.localOnly && caller.class !== "local") {
