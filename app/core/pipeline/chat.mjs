@@ -28,12 +28,14 @@ const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_c
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
 export const stateText = (s) => STATE_TEXT[s] ?? String(s).replace(/_/g, ' ');
 
-export function createPipelineChat({ publish, control, store, now = () => Date.now(), log = () => {} }) {
+// sessionFor(job): the session a job's cards, checklist and lines go to (core/projects/routing.mjs: main, or that project's own conversation
+// once projects routing is on). Cards that aren't about a job (hand-off, lane) always stay in the main chat.
+export function createPipelineChat({ publish, control, store, now = () => Date.now(), log = () => {}, sessionFor = () => 'main' }) {
   const open = new Map(); // askId -> { job, kind }
   const lastRow = new Map(); // job id -> the checklist last shown, so an unchanged one isn't posted again
   const iso = () => new Date(now()).toISOString(), newId = (p) => `${p}-${now().toString(36)}-${randomBytes(3).toString('hex')}`;
   const ev = (type, data, { id = newId('pl'), actor = ACTOR, dataClass = 'normal' } = {}) => ({ v: 1, id, at: iso(), workspace: 'chat', type, actor, dataClass, data });
-  const sayAs = (text, { local = false } = {}) => publish('main', ev('message', { role: 'assistant', text }, { dataClass: local ? 'student' : 'normal' })), say = sayAs;
+  const sayAs = (text, { local = false, job = null } = {}) => publish(job ? sessionFor(job) : 'main', ev('message', { role: 'assistant', text }, { dataClass: local ? 'student' : 'normal' })), say = sayAs;
   const classOf = (c) => (c?.local || (c?.job && control.get(c.job)?.local) ? 'student' : 'normal'); // an open card's data class
   let laneStarter = null; // set by the intake router: (lane, text, user, local) => starts that lane
   let onOutcome = () => {}; // set by the intake router: what the user did with a hand-off card (it learns from that)
@@ -94,15 +96,16 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   const showRow = (job) => {
     const r = row(job), key = JSON.stringify(r);
     if (lastRow.get(job.id) === key) return; lastRow.set(job.id, key);
-    publish('main', ev('plan.set', { steps: r }, { dataClass: job.local ? 'student' : 'normal' })); // step titles can quote a student-data job
+    publish(sessionFor(job), ev('plan.set', { steps: r }, { dataClass: job.local ? 'student' : 'normal' })); // step titles can quote a student-data job
   };
 
   return {
     // ports.card: put a job's card in the chat.
     card({ id, job, kind, data, choices }) {
       const { question, details } = describe(job, kind, data), options = labelsFor(kind, choices, job.lane, data);
-      open.set(id, { job: job.id, kind, options, whole: !!data?.whole });
-      publish('main', ev('ask.question', { askId: id, kind: 'question', question, options: options.map(([label]) => label), details }, { id, dataClass: job.local ? 'student' : 'normal' })); // a student-data job's cards never reach a cloud engine
+      const session = sessionFor(job);
+      open.set(id, { job: job.id, kind, options, whole: !!data?.whole, session });
+      publish(session, ev('ask.question', { askId: id, kind: 'question', question, options: options.map(([label]) => label), details }, { id, dataClass: job.local ? 'student' : 'normal' })); // a student-data job's cards never reach a cloud engine
     },
     // An answer from the chat (or the phone) to a pipeline card. Typed words on a plan card mean "change it like this".
     async answer(askId, { choice, text } = {}, user = 'owner') {
@@ -134,9 +137,9 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       else throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
       open.delete(askId);
       const label = pick === 'change' ? `Change: ${note}` : pick === 'decline' && note ? `Instead: ${note}` : note ? `${c.whole ? 'Re-plan' : 'Adjust'}: ${note}` : choice;
-      publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) }));
+      publish(c.session ?? 'main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) }));
       // The runner may take a while (a commit, a ship); the answer is in, so the chat doesn't wait for it.
-      control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`); });
+      control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`, { job: control.get(c.job) }); });
       return { ok: true, text: label };
     },
     // A plain line from the pipeline in the chat (for example: a leftover card was made). local: it's about a student-data message.
@@ -163,12 +166,12 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     },
     isCard: (askId) => open.has(askId) || /^pcard-/.test(String(askId)),
     // A card answered somewhere else (/pipeline/jobs): close it in the chat too, showing what was chosen.
-    answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = (c.options ?? CHOICES[c.kind]).find(([, v]) => v === pick)?.[0] ?? pick; publish('main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) })); },
+    answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = (c.options ?? CHOICES[c.kind]).find(([, v]) => v === pick)?.[0] ?? pick; publish(c?.session ?? 'main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) })); },
     // A card nobody needs any more (its job ended, or a restart showed it again): close it so its buttons don't linger.
-    retire(askId, why) { if (!open.has(askId) && !/^pcard-/.test(String(askId))) return; const c = open.get(askId); open.delete(askId); publish('main', ev('ask.answer', { askId, text: why, outcome: 'answered' }, { id: `ans-${askId}`, dataClass: classOf(c) })); },
+    retire(askId, why) { if (!open.has(askId) && !/^pcard-/.test(String(askId))) return; const c = open.get(askId); open.delete(askId); publish(c?.session ?? 'main', ev('ask.answer', { askId, text: why, outcome: 'answered' }, { id: `ans-${askId}`, dataClass: classOf(c) })); },
     // ports.progress: a job changed. { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' }.
     progress(job, change) {
-      const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local }); // a student-data job's lines stay marked
+      const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local, job }); // a student-data job's lines stay marked; they go where the job's cards go
       if (change.type === 'card-retired') { this.retire(change.card, change.why ?? 'Shown again below (Neon restarted).'); return; }
       if (change.type === 'amended') { showRow(job); say(cut(`Job ${j}, plan v${change.version}: ${change.ops}, because ${change.reason}`, 700)); return; }
       if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }

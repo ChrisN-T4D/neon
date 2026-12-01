@@ -221,7 +221,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (!replanning) {
       // A whole new plan for another repo: the old working copy (and anything committed there) goes.
       if (job.worktree && job.worktree.repo !== String(plan.repo).replace(/\/+$/, '')) { await ports.worktree.discard(snapshot(job)); job.worktree = null; }
-      job.repo = plan.repo;
+      job.repo = plan.repo; job.projectId = ports.projectOf?.(plan.repo) ?? null; // the project this job belongs to (core/projects/registry.mjs)
       job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })), scope: scopeOf(plan), version: 1 };
       job.planLog = [];
       job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
@@ -365,7 +365,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   async function onScope(job, scope) {
     const asJob = { ...job, repo: scope.repo };
     if (!job.local && [' ', ...(scope.files ?? [])].some((f) => ports.isWalled?.(f.trim(), asJob) === 'student data')) {
-      job.scope = scope; job.repo = scope.repo;
+      job.scope = scope; job.repo = scope.repo; job.projectId = ports.projectOf?.(scope.repo) ?? null;
       if (!runIsLocal(job)) return goLocalFix(job);
       markLocal(job, scope.repo); asJob.local = true; // the local fixer that sized it carries on
     }
@@ -373,7 +373,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (bad) return badSubmit(job, 'submit_scope', [bad]);
     accepted(job);
     const { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, asJob) ?? null });
-    job.scope = scope; job.repo = scope.repo; event(job, 'scope', { fits, reasons, files: scope.files, est_lines: scope.est_lines }); save(job);
+    job.scope = scope; job.repo = scope.repo; job.projectId = ports.projectOf?.(scope.repo) ?? null; event(job, 'scope', { fits, reasons, files: scope.files, est_lines: scope.est_lines }); save(job);
     if (!fits) { later(job, () => promote(job, `too big for a quick fix: ${reasons.join('; ')}`)); return 'Received. This is bigger than a quick fix, so Neon turns it into a job with a plan. Stop here and end your turn.'; }
     later(job, async () => {
       if (fixOverTime(job)) return promote(job, `the quick fix ran past its ${job.fixLimits.minutes} minutes`);

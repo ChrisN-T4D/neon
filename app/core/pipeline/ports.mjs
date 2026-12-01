@@ -19,7 +19,7 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 // A job's commits use the repo's own git identity; a repo (or machine) with none gets this one, for that command only.
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {} }) {
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   const sh = (cmd, timeout = 120000) => devices.runCommand(device, cmd, { approved: true, timeout });
@@ -38,6 +38,8 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
   let pipeline = null;
   const ports = {
     bind(p) { pipeline = p; return ports; },
+    // The project a repo belongs to (core/projects/registry.mjs byPath), stamped on a job as job.projectId; null outside every project.
+    projectOf(repo) { try { return projectOf(repo) ?? null; } catch { return null; } },
     isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs)) return 'secrets'; if (!job.local && isStudentPath(abs)) return 'student data'; return null; },
 
     run(args) {

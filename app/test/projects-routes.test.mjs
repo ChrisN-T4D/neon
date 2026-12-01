@@ -73,3 +73,18 @@ test('project routes: owner reads and edits, the operator key only reads, others
   const otherList = await call('other', 'GET', '/projects');
   assert.equal(otherList.status, 403);
 });
+
+test('projects routing mode: shadow by default, the owner switches it, the operator key may only read it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'projects-mode-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const projects = createRegistry({ file: join(dir, 'projects.json') });
+  const srv = createSessionServer({ dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, op: { user: 'operator', kind: 'operator', scope: 'pipeline' } }, projects, projectsModeFile: join(dir, 'projects-mode.json') });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const call = async (token, method, path, b) => { const r = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(b ? { body: JSON.stringify(b) } : {}) }); return { status: r.status, body: await r.json() }; };
+  assert.equal((await call('ui-1', 'GET', '/projects/_mode')).body.mode, 'shadow');
+  assert.equal((await call('op', 'GET', '/projects/_mode')).body.mode, 'shadow');
+  assert.equal((await call('op', 'PUT', '/projects/_mode', { mode: 'on' })).status, 403);
+  assert.equal((await call('ui-1', 'PUT', '/projects/_mode', { mode: 'sideways' })).status, 400);
+  assert.equal((await call('ui-1', 'PUT', '/projects/_mode', { mode: 'off' })).body.mode, 'off');
+  assert.equal((await call('ui-1', 'GET', '/projects/_mode')).body.mode, 'off');
+});

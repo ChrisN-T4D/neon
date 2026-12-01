@@ -4,6 +4,8 @@
 //   GET   /projects[?all=1]             the projects (archived ones too with all=1)
 //   GET   /projects/find?q=TEXT         the projects TEXT names, best first, and the one it names for sure (or null)
 //   GET   /projects/resolve?path=P      the project a path on mainhost belongs to (asks git for worktrees it doesn't know)
+//   GET   /projects/_mode               projects routing: off | shadow | on (core/projects/routing.mjs)
+//   PUT   /projects/_mode               set it: { mode } (owner only)
 //   GET   /projects/ID                  one project
 //   POST  /projects                     add one
 //   PATCH /projects/ID                  edit one (only the fields below)
@@ -17,7 +19,7 @@ const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'othe
 const pick = (b) => Object.fromEntries(EDITABLE.filter((k) => b && Object.hasOwn(b, k)).map((k) => [k, b[k]]));
 const brief = (p) => ({ id: p.id, name: p.name, status: p.status, local: p.local, home: p.home, aliases: p.aliases });
 
-export async function projectsRoutes({ projects, projectSessions, json, body }, { req, res, parts, who }) {
+export async function projectsRoutes({ projects, projectSessions, projectRouting, json, body }, { req, res, parts, who }) {
   if (parts[0] !== 'projects') return NEXT;
   if (!projects) return json(res, 404, { error: 'the project registry is not running' });
   const read = req.method === 'GET', owner = who.kind === 'ui';
@@ -27,6 +29,12 @@ export async function projectsRoutes({ projects, projectSessions, json, body }, 
     if (!parts[1]) {
       if (read) return json(res, 200, { projects: projects.list({ includeArchived: qs.get('all') === '1' }) });
       if (req.method === 'POST') return json(res, 201, projects.add(await body(req, 50000)));
+      return json(res, 405, { error: 'method not allowed' });
+    }
+    if (parts[1] === '_mode') {
+      if (!projectRouting) return json(res, 404, { error: 'projects routing is not running' });
+      if (read) return json(res, 200, { mode: projectRouting.mode() });
+      if (req.method === 'PUT') return json(res, 200, { mode: projectRouting.setMode(String((await body(req, 2000))?.mode ?? '')) });
       return json(res, 405, { error: 'method not allowed' });
     }
     if (parts[1] === 'find' && read) { const q = String(qs.get('q') ?? '').slice(0, 500); return json(res, 200, { projects: projects.find(q).map(brief), best: projects.byName(q)?.id ?? null }); }
