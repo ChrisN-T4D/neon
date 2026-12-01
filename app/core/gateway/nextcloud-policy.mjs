@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { DATA_DIR } from '../config/index.mjs';
 import { posix } from 'node:path';
 
@@ -12,8 +13,41 @@ export function ncStudentFolders(file = FILE) {
   return DEFAULT_NC_STUDENT;
 }
 const norm = (p) => posix.normalize('/' + String(p ?? '/').replace(/\\/g, '/')).replace(/\/+$/, '').toLowerCase() || '/';
-// True when `path` is inside (or is) a protected folder. Listing the root or a parent of one is fine: it shows folder names, not contents.
-export const isNcStudent = (path, folders = ncStudentFolders()) => {
-  const p = norm(path); if (p.split('/').includes('..')) return true;
-  return folders.some((f) => { const q = norm(f); return p === q || p.startsWith(q + '/'); });
+// Paths the owner marked "not student data" inside those folders (a textbook in /School Work): nextcloud-safe-paths.json in the data folder,
+// [{ path, why, by, at }], re-read on every call like the private list. Only the owner's tap on a card (mark_not_student_data) or Settings adds
+// one; it stays until removed in Settings > Gateway rules. A safe path never covers a whole private folder or a parent of one.
+const SAFE_FILE = `${DATA_DIR}/nextcloud-safe-paths.json`;
+export function ncSafePaths(file = SAFE_FILE) {
+  try { const a = JSON.parse(readFileSync(file, 'utf8')); if (Array.isArray(a)) return a.map((x) => (typeof x === 'string' ? { path: x } : x)).filter((x) => typeof x?.path === 'string'); } catch { /* none */ }
+  return [];
+}
+const under = (p, q) => p === q || p.startsWith(q + '/');
+const dotdot = (path) => String(path ?? '').replace(/\\/g, '/').split('/').includes('..'); // checked on the RAW path: norm() would resolve it away
+export const isNcSafe = (path, safe = ncSafePaths()) => !dotdot(path) && safe.some((s) => under(norm(path), norm(s.path)));
+// Why a path can't be marked safe (null when it can): it must be inside a private folder, and strictly below its top.
+export function ncSafeProblem(path, folders = ncStudentFolders()) {
+  const p = norm(path);
+  if (!String(path ?? '').trim() || dotdot(path)) return 'give the full Nextcloud path of the file or folder';
+  const top = folders.map(norm).find((q) => under(p, q));
+  if (!top) return `${path} isn't in a folder marked as student data, so it is already open to every assistant`;
+  if (p === top) return `${path} is a whole student-data folder; mark the textbook or folder inside it instead`;
+  return null;
+}
+export function markNcSafe(path, { why = '', by = 'owner' } = {}, file = SAFE_FILE, folders = ncStudentFolders(), now = Date.now) {
+  const problem = ncSafeProblem(path, folders); if (problem) throw Object.assign(new Error(problem), { status: 400 });
+  const list = ncSafePaths(file).filter((x) => norm(x.path) !== norm(path));
+  list.push({ path: String(path).trim(), why: String(why ?? '').slice(0, 300), by: String(by), at: new Date(now()).toISOString() });
+  mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(list, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
+  return list;
+}
+export function unmarkNcSafe(path, file = SAFE_FILE) {
+  const list = ncSafePaths(file), keep = list.filter((x) => norm(x.path) !== norm(path));
+  mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(keep, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
+  return list.length !== keep.length;
+}
+// True when `path` is inside (or is) a protected folder and not marked safe. Listing the root or a parent of one is fine: it shows folder names, not contents.
+export const isNcStudent = (path, folders = ncStudentFolders(), safe = ncSafePaths()) => {
+  const p = norm(path); if (dotdot(path)) return true;
+  if (safe.some((x) => under(p, norm(x.path)))) return false;
+  return folders.some((f) => under(p, norm(f)));
 };

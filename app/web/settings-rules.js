@@ -19,6 +19,72 @@
     return j;
   };
   const send = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+  // Gateway rules section: files/folders the owner marked as not student data.
+  // Shows the list, lets the owner remove or add entries, and reports status/errors.
+  function ncSafeBox() {
+    const sec = el('section');
+    sec.appendChild(el('h3', { class: 'rules-h', text: 'Not student data (Nextcloud)' }));
+    sec.appendChild(el('p', { class: 'sub', text: 'Files or folders inside the student-data folders that you marked as not student data, such as a course textbook. Every assistant may read them without a card. An assistant can ask with a card; you can also add or remove one here.' }));
+    const list = el('div');
+    sec.appendChild(list);
+
+    const form = el('form');
+    const pathInput = el('input', { type: 'text', required: true, placeholder: '/School Work/Family Therapy An Overview 9th Edition.pdf' });
+    const whyInput = el('input', { type: 'text', required: true, placeholder: 'the course textbook' });
+    form.appendChild(el('label', {}, 'Nextcloud path ', pathInput)); // the label wraps its input, so it is announced with it
+    form.appendChild(el('label', {}, ' What it is ', whyInput));
+    form.appendChild(el('button', { class: 'btn pri', text: 'Mark as not student data' }));
+    sec.appendChild(form);
+
+    const status = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
+    sec.appendChild(status);
+
+    function setStatus(msg, bad) {
+      status.textContent = msg;
+      status.className = bad ? 'roles-status bad' : 'roles-status';
+    }
+
+    function draw(items) {
+      list.textContent = '';
+      if (!items || !items.length) {
+        list.appendChild(el('p', { class: 'sub', text: 'Nothing marked yet.' }));
+        return;
+      }
+      items.forEach((item) => {
+        const row = el('div');
+        row.appendChild(el('code', { text: item.path }));
+        row.appendChild(el('span', { class: 'sub', text: (item.why || '') + ' · marked ' + String(item.at).slice(0, 10) }));
+        row.appendChild(el('button', { class: 'btn', text: 'Remove', 'aria-label': 'Remove ' + item.path, onclick: async () => {
+          if (!confirm('Make ' + item.path + ' student data again? Cloud assistants will need a card to read it.')) return;
+          try {
+            const res = await api('/settings/nextcloud-safe?path=' + encodeURIComponent(item.path), { method: 'DELETE' });
+            draw(res.items);
+            setStatus('Removed.', false);
+          } catch (e) {
+            setStatus('Could not do that: ' + e.message, true);
+          }
+        } }));
+        list.appendChild(row);
+      });
+    }
+
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        const res = await api('/settings/nextcloud-safe', send('POST', { path: pathInput.value, why: whyInput.value }));
+        draw(res.items);
+        pathInput.value = '';
+        whyInput.value = '';
+        setStatus('Marked. Every assistant may read it now.', false);
+      } catch (e) {
+        setStatus('Could not do that: ' + e.message, true);
+      }
+    };
+
+    api('/settings/nextcloud-safe').then((res) => draw(res.items)).catch((e) => setStatus('Could not do that: ' + e.message, true));
+
+    return sec;
+  }
   const statusBar = () => {
     const node = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
     return { node, say(text, bad = false, list = null) { node.className = `roles-status${bad ? ' bad' : ''}`; node.replaceChildren(text, ...(list ?? []).map((t) => el('div', { text: t }))); } };
@@ -124,7 +190,7 @@
         view.problem ? el('div', { class: 'warnbar', role: 'alert', text: view.problem }) : null,
         el('h3', { class: 'rules-h', text: 'Check a path' }),
         el('p', { class: 'sub', text: 'Type a path to see what the walls say about it: secret, student data, and whether a write needs a card. It uses your SAVED walls, so save first to test an edit.' }),
-        checkBox(), ...sections,
+        checkBox(), ncSafeBox(), ...sections,
         el('div', { class: 'rules-bar' }, el('div', { class: 'roles-actions' }, save, revert, resetAll, el('span', { class: 'sp' }), el('span', { class: 'chip', text: view.source === 'local' ? 'you have edited the walls' : 'all built-in' })), st.node),
         el('h3', { class: 'rules-h', text: 'Logic in the code (read-only)' }),
         el('p', { class: 'sub', text: 'What the lists above cannot express: how a command is judged, the per-flag checks, and the layers that stay on. To change one of these, ask for a code change.' }),

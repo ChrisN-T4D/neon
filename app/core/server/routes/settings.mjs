@@ -1,6 +1,7 @@
 // Routes: settings. Returns NEXT when the request is not one of these, so the next group is tried.
 import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineStatus } from '../../engines/engine-roles.mjs';
 import { explainPath } from '../../policy/policy.mjs';
+import { ncSafePaths, markNcSafe, unmarkNcSafe } from '../../gateway/nextcloud-policy.mjs';
 import { NEXT } from './next.mjs';
 import { KEY as ACCOUNT_KEY } from '../../email/accounts.mjs';
 import { ADDONS, config } from '../../config/index.mjs';
@@ -139,6 +140,17 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
           if (parts[2] === 'reset' && req.method === 'POST') { engineRoles.store.reset(); return json(res, 200, await view()); }
         } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 1500), ...(e.errors ? { errors: e.errors } : {}) }); }
         return json(res, 404, { error: 'not found' });
+      }
+      // Settings > Gateway rules: Nextcloud files and folders marked "not student data" (a textbook inside /School Work; gateway/nextcloud-policy.mjs).
+      // An assistant asks with mark_not_student_data (a card); here the owner sees the list, adds one directly, or removes one. Signed-in owner only.
+      if (parts[0] === 'settings' && parts[1] === 'nextcloud-safe') {
+        if (who.kind !== 'ui') return json(res, 403, { error: 'for the signed-in user only' });
+        try {
+          if (req.method === 'GET') return json(res, 200, { items: ncSafePaths() });
+          if (req.method === 'POST') { const b = await body(req, 4000); markNcSafe(String(b?.path ?? ''), { why: b?.why, by: who.user }); return json(res, 200, { items: ncSafePaths() }); }
+          if (req.method === 'DELETE') { const path = String(new URL(req.url, 'http://neon').searchParams.get('path') ?? ''); const removed = unmarkNcSafe(path); return json(res, removed ? 200 : 404, { removed, items: ncSafePaths() }); }
+          return json(res, 405, { error: 'method not allowed' });
+        } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
       }
       if (parts[0] === 'settings' && parts[1] === 'gateway') { // Settings > Gateway rules: the user's own walls on top of the built-in ones. A save applies to the next tool call.
         if (!gatewayRules) return json(res, 404, { error: 'gateway rules are not configured' });
