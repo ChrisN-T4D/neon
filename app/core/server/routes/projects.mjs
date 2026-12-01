@@ -14,16 +14,18 @@
 //   GET   /projects/ID/grant            its repo grant (core/projects/grants.mjs): { on, until }
 //   POST  /projects/ID/grant            switch it on: { hours } (1-8; owner only)
 //   DELETE /projects/ID/grant           switch it off (owner only)
+//   GET   /projects/ID/preview          its Preview pane (owner only): the outline its conversation drew last, what to show first, and its mockups
 //   GET   /projects/ID/chat             its own conversation: the session id (stream it at /sessions/<id>/stream) and status
 //   POST  /projects/ID/chat             send a message to it: { text, runner? } (owner only)
 //   POST  /projects/ID/chat/cancel      stop its running turn (owner only)
 import { NEXT } from './next.mjs';
+import { findMockup } from '../mockups.mjs';
 
 const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'otherRepos', 'board', 'goals', 'mockups', 'note'];
 const pick = (b) => Object.fromEntries(EDITABLE.filter((k) => b && Object.hasOwn(b, k)).map((k) => [k, b[k]]));
 const brief = (p) => ({ id: p.id, name: p.name, status: p.status, local: p.local, home: p.home, aliases: p.aliases });
 
-export async function projectsRoutes({ projects, projectSessions, projectRouting, projectState, projectGrants, json, body }, { req, res, parts, who }) {
+export async function projectsRoutes({ projects, projectSessions, projectRouting, projectState, projectGrants, projectPreviews, webDir, mockupsDir, json, body }, { req, res, parts, who }) {
   if (parts[0] !== 'projects') return NEXT;
   if (!projects) return json(res, 404, { error: 'the project registry is not running' });
   const read = req.method === 'GET', owner = who.kind === 'ui';
@@ -57,6 +59,11 @@ export async function projectsRoutes({ projects, projectSessions, projectRouting
       if (req.method === 'POST') { const b = await body(req, 2000); projectGrants.grant(p.id, { hours: b?.hours ?? 4, by: who.user }); return json(res, 200, projectGrants.status(p.id)); }
       if (req.method === 'DELETE') { projectGrants.revoke(p.id); return json(res, 200, projectGrants.status(p.id)); }
       return json(res, 405, { error: 'method not allowed' });
+    }
+    if (parts[2] === 'preview' && read) { // core/projects/previews.mjs; a mockup whose file is gone is left out (the list itself is the project's to edit)
+      if (!owner) return json(res, 403, { error: 'a project\'s Preview is for the signed-in user only' });
+      const pv = projectPreviews?.get(p.id) ?? { diagram: null, show: null }, mockups = p.mockups.filter((m) => findMockup({ webDir, mockupsDir }, m));
+      return json(res, 200, { id: p.id, diagram: pv.diagram, show: pv.show?.kind === 'mockup' && !mockups.includes(pv.show.name) ? null : pv.show, mockups });
     }
     if (parts[2] === 'state' && read) { if (!projectState) return json(res, 404, { error: 'project state is not running' }); return json(res, 200, { id: p.id, text: await projectState(p.id) }); }
     if (parts[2] === 'chat') {

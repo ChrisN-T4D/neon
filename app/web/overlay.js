@@ -316,8 +316,12 @@
         } }));
         add(card); break;
       }
+      case 'workspace.open': // only a project's conversation logs this (a mockup in its Preview pane); the main chat's opens are the toast's (web/toast.js)
+        if (view.project && d.workspace === 'mockup') add(el('div', { class: 'neon-act ok' }, `Showing ${d.label ?? 'a mockup'} in Preview `, el('button', { class: 'neon-link', type: 'button', text: 'Show', onclick: () => window.neonProjects?.showPreview(view.project, { kind: 'mockup', name: String(d.link ?? '').replace(/^\/mockups\//, '') }) })));
+        break;
       case 'diagram.set': {
-        if (!isMain(view)) break; // diagrams belong to the main chat's Stage; a document or project session cannot draw one
+        if (view.project) { add(el('div', { class: 'neon-act ok' }, `Drew an outline${d.title ? `: ${d.title}` : ''} (${d.nodes?.length ?? 0} boxes) in Preview `, el('button', { class: 'neon-link', type: 'button', text: 'Show', onclick: () => window.neonProjects?.showPreview(view.project, { kind: 'diagram' }) }))); break; }
+        if (!isMain(view)) break; // the main chat's diagrams belong to its Stage; a document session cannot draw one
         window.neonLastDiagram = d; // the Stage may not be loaded yet when history replays; it picks this up when it starts
         window.neonStage?.setDiagram(d, { reveal: fresh(ev) && location.hash.startsWith('#/chat') });
         add(el('div', { class: 'neon-act ok' }, `Drew a diagram${d.title ? `: ${d.title}` : ''} (${d.nodes?.length ?? 0} boxes) `, el('a', { href: '#/chat', text: 'Show', onclick: () => setTimeout(() => window.neonStage?.open({ tab: 'diagram' }), 0) })));
@@ -409,9 +413,12 @@
     for (const t of ['message', 'message.delta', 'tool.call', 'tool.result', 'plan.set', 'thought.delta', 'thought.summary', 'run.started', 'run.finished', 'run.error', 'session.segment', 'read.cursor', 'ask.question', 'ask.answer', 'workspace.open', 'diagram.set']) {
       es.addEventListener(t, (m) => {
         const ev = JSON.parse(m.data);
-        if (!isMain(v) && (t === 'workspace.open' || t === 'diagram.set')) return; // a document session never drives the main chat's screens
+        // A project's conversation shows its outline and mockups in that project's own Preview pane (web/projects.js), never on the main screens;
+        // the line in its log says so. A document session never drives any screen.
+        if (v.project && (t === 'workspace.open' || t === 'diagram.set')) document.dispatchEvent(new CustomEvent('neon:project-preview', { detail: { project: v.project, ev } }));
+        else if (!isMain(v) && (t === 'workspace.open' || t === 'diagram.set')) return;
         if (t === 'read.cursor') { if (isMain(v)) refreshBadge(); return; }
-        if (t === 'workspace.open') { document.dispatchEvent(new CustomEvent('neon:open', { detail: ev })); return; }
+        if (t === 'workspace.open' && !v.project) { document.dispatchEvent(new CustomEvent('neon:open', { detail: ev })); return; }
         renderTo(v, ev);
         if (v !== cur || panel.hidden) { if (isMain(v)) refreshBadge(); } else markRead();
       });

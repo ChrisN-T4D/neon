@@ -1,6 +1,7 @@
 // Routes: pages. Returns NEXT when the request is not one of these, so the next group is tried.
-import { readFileSync, existsSync, lstatSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { findMockup } from '../mockups.mjs';
 import { NEXT } from './next.mjs';
 
 export async function pagesRoutes({ tokens, oidc, webDir, elevation, uiConfig, ssoCheck, cache, store, moneyMattersSignin, googleSignin, addonControl, mockupsDir, json, body }, { req, res, url, who, px }) {
@@ -59,9 +60,9 @@ export async function pagesRoutes({ tokens, oidc, webDir, elevation, uiConfig, s
       }
       if (who.kind !== 'ui') return json(res, 403, { error: 'pages are for the signed-in user only' });
       const [file, type] = PAGES[url.pathname]; let f = join(webDir, file), made = false;
-      // A mockup Neon wrote itself lives in the workspace (write_file to workspace:/home/neon/workspace/mockups/<name>.html, no card). The shipped ones win on a name clash, so a written page can
-      // never stand in for one of them. A plain file only (a symlink is refused), under 2 MB, and served with a stricter wall than the shipped ones (see the policy below).
-      if (mock && !existsSync(f) && mockupsDir) { const g = join(mockupsDir, mock[1]); try { const st = lstatSync(g); if (st.isFile() && st.size <= 2_000_000) { f = g; made = true; } } catch { /* not there */ } }
+      // A mockup Neon wrote itself lives in the workspace (core/server/mockups.mjs: the shipped ones win on a name clash; a plain file under 2 MB). It is served with a
+      // stricter wall than the shipped ones (see the policy below).
+      if (mock && !existsSync(f)) { const m = findMockup({ mockupsDir }, mock[1]); if (m) { f = m.path; made = true; } }
       if (!existsSync(f)) return json(res, 404, { error: 'not found' });
       res.writeHead(200, { 'content-type': type, 'cache-control': type === 'image/png' ? 'private, max-age=86400' : 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': mock ? 'SAMEORIGIN' : 'DENY', 'referrer-policy': 'same-origin',
         'content-security-policy': made ? "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:; sandbox allow-scripts; frame-ancestors 'self'; base-uri 'none'; form-action 'none'" // walled: its own scripts run, but in an empty origin (no sign-in cookie, no Neon page to reach) with no network, no forms, no frames, no popups

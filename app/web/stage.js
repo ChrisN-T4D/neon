@@ -51,7 +51,7 @@
   }
   const NS = 'http://www.w3.org/2000/svg';
   const svgEl = (tag, attrs = {}, ...kids) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...kids); return n; };
-  let scale = 1;
+  const zoom = { scale: 1 }; // the main Stage's zoom; a project's Preview pane keeps its own (web/projects.js)
   function drawDiagram() {
     const p = panels.diagram; if (!p) return;
     if (!diagram?.nodes?.length) {
@@ -59,8 +59,13 @@
         el('div', { class: 'stage-try' }, ['Brainstorm ways to improve the Home page', 'Map out the Spring 2027 course prep', 'Draw how the CLIs report to Neon'].map((t) => el('button', { class: 'btn', type: 'button', text: t, onclick: () => say(t) })))));
       return;
     }
+    renderDiagram(p, diagram, zoom);
+  }
+  // Draws a diagram (a diagram.set event's data) into box: a bar (title, zoom, Save SVG) over the tree. Clicking a box puts a question about it in the chat box.
+  function renderDiagram(p, diagram, zoom) {
+    const redraw = () => renderDiagram(p, diagram, zoom);
     const L = layout(diagram.nodes), PAD = 24, w = L.width + PAD * 2, h = L.height + PAD * 2;
-    const svg = svgEl('svg', { class: 'dia', viewBox: `0 0 ${w} ${h}`, width: w * scale, height: h * scale, role: 'img', 'aria-label': diagram.title || 'Diagram' });
+    const svg = svgEl('svg', { class: 'dia', viewBox: `0 0 ${w} ${h}`, width: w * zoom.scale, height: h * zoom.scale, role: 'img', 'aria-label': diagram.title || 'Diagram' });
     const g = svgEl('g', { transform: `translate(${PAD},${PAD})` });
     for (const { n, x, y, hue } of L.pos.values()) { // edges first, so boxes sit on top
       if (n.parent === null) continue; const a = L.pos.get(n.parent), x1 = a.x + L.W, y1 = a.y + 20, x2 = x, y2 = y + 20, mx = (x1 + x2) / 2;
@@ -76,9 +81,9 @@
     }
     svg.append(g);
     const bar = el('div', { class: 'dia-bar' }, el('b', { text: diagram.title || 'Diagram' }), el('span', { class: 'grow' }),
-      el('button', { class: 'btn', type: 'button', text: '−', 'aria-label': 'Zoom out', onclick: () => { scale = Math.max(.4, scale - .15); drawDiagram(); } }),
-      el('button', { class: 'btn', type: 'button', text: 'Fit', onclick: () => { const box = p.querySelector('.dia-wrap'); scale = Math.min(1.4, Math.max(.4, Math.min((box.clientWidth - 8) / w, (box.clientHeight - 8) / h))); drawDiagram(); } }),
-      el('button', { class: 'btn', type: 'button', text: '+', 'aria-label': 'Zoom in', onclick: () => { scale = Math.min(2, scale + .15); drawDiagram(); } }),
+      el('button', { class: 'btn', type: 'button', text: '−', 'aria-label': 'Zoom out', onclick: () => { zoom.scale = Math.max(.4, zoom.scale - .15); redraw(); } }),
+      el('button', { class: 'btn', type: 'button', text: 'Fit', onclick: () => { const box = p.querySelector('.dia-wrap'); zoom.scale = Math.min(1.4, Math.max(.4, Math.min((box.clientWidth - 8) / w, (box.clientHeight - 8) / h))); redraw(); } }),
+      el('button', { class: 'btn', type: 'button', text: '+', 'aria-label': 'Zoom in', onclick: () => { zoom.scale = Math.min(2, zoom.scale + .15); redraw(); } }),
       el('button', { class: 'btn', type: 'button', text: 'Save SVG', onclick: () => { const s = new XMLSerializer().serializeToString(svg).replace('<svg ', `<svg xmlns="${NS}" `); const a = el('a', { href: URL.createObjectURL(new Blob([s], { type: 'image/svg+xml' })), download: `${(diagram.title || 'diagram').replace(/[^\w-]+/g, '-')}.svg` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); } }));
     p.replaceChildren(bar, el('div', { class: 'dia-wrap' }, svg));
   }
@@ -358,6 +363,8 @@
     mount, available: () => wide() && !!root,
     setVisible(value) { viewVisible = !!value; syncVisibility(); },
     open(spec) { if (!root) { pendingOpen = spec; return; } st.open = true; st.narrow = 'stage'; layoutSize(); show(spec.tab, spec); },
-    setDiagram(data, { reveal = false } = {}) { diagram = data; try { localStorage.setItem(`${KEY}.diagram`, JSON.stringify(data)); } catch {} scale = 1; if (root && st.tab === 'diagram') drawDiagram(); if (reveal && root) { st.open = true; layoutSize(); show('diagram'); } },
+    // A project's Preview pane draws its own outline with the same drawing (web/projects.js); zoom is its own { scale }.
+    renderDiagram: (box, data, zoom = { scale: 1 }) => renderDiagram(box, data, zoom),
+    setDiagram(data, { reveal = false } = {}) { diagram = data; try { localStorage.setItem(`${KEY}.diagram`, JSON.stringify(data)); } catch {} zoom.scale = 1; if (root && st.tab === 'diagram') drawDiagram(); if (reveal && root) { st.open = true; layoutSize(); show('diagram'); } },
   };
 })();

@@ -20,6 +20,17 @@ export const TOOL = {
     reason: { type: 'string', description: 'Short reason shown in the prompt, under 120 characters' } }, required: ['workspace'] },
 };
 
+// The same tool as a project's own conversation sees it (core/server/routes/mcp.mjs): there it shows a mockup in that project's Preview pane, beside
+// the conversation, and adds the mockup to the project. It never switches the user's other screens from a project.
+export const PROJECT_TOOL = {
+  name: 'open_workspace',
+  description: 'Show a design mockup in this project\'s Preview pane, beside this conversation, and add it to the project\'s mockups. Write the page first, as one self-contained HTML file, to workspace:/home/neon/workspace/mockups/<name>.html (write_file, no card), then call this with workspace "mockup" and that name. Calling it with another mockup switches the pane to it. For an outline or mind map, use show_diagram: it shows in the same pane. In a project conversation this tool shows mockups only; it cannot switch the user\'s other screens.',
+  inputSchema: { type: 'object', properties: {
+    workspace: { type: 'string', enum: ['mockup'] },
+    name: { type: 'string', description: 'The mockup\'s name: lowercase letters, digits and dashes (the file is <name>.html).' },
+    reason: { type: 'string', description: 'Short reason, under 120 characters' } }, required: ['workspace', 'name'] },
+};
+
 // A page that may be shown beside the chat: https anywhere, or plain http on the local network. Never credentials in the URL.
 export function parseWebUrl(raw) {
   const dev = /^\/dev\/([a-z][a-z0-9-]{0,39})\/$/.exec(String(raw)); // a dev preview (the Dev previews module) is Neon's own path

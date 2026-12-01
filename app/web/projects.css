@@ -478,6 +478,16 @@
 .projects-view [hidden] { display: none !important; }
 .pj-pane h3 { margin: 4px 0 0; font-size: 15px; }
 
+/* Preview: a row that picks the outline or one of the mockups, over the picked one (web/projects.js drawPreview). */
+.pj-pv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex: none; }
+.pj-pv-pick { max-width: 100%; padding: 5px 11px; border: 1px solid var(--line); border-radius: 99px; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-pv-pick[aria-pressed="true"] { border-color: transparent; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.pj-pv-bar .pj-btn { margin-left: auto; text-decoration: none; }
+.pj-pv-dia { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+@media (max-width: 999px) { .pj-pv-bar { flex-wrap: nowrap; overflow-x: auto; } .pj-pv-pick, .pj-pv-bar .pj-btn { flex: none; } } /* a phone: one row that scrolls sideways */
+/* The Show button on a project chat's line about its outline or mockup (web/overlay.js). */
+.neon-act .neon-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+
 /* Phone layout for the Projects tab. */
 /* Bottom sheet and phone bar styles. */
 

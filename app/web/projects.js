@@ -2,7 +2,7 @@
 // The Projects tab (docs/NEON-PROJECTS-PLAN.md, phase 2). Browser-style tabs, one per open project (a project is one repo: core/projects/registry.mjs).
 // Each tab is that project's own conversation (the chat panel docks into the left column and shows the project's session: web/overlay.js
 // asks window.neonActiveProject() which one) beside panes for its Work (pipeline jobs, their steps and waiting cards), Repo (the same state
-// block the model gets, and its working copies), Preview (its mockups), Notes (its Board, sticky notes only) and Terminal.
+// block the model gets, and its working copies), Preview (the outline and mockups its conversation shows there), Notes (its Board, sticky notes only) and Terminal.
 // Closing a tab only hides it; its jobs keep running. Which tabs are open is remembered on this device.
 // On a phone (under 1000px) the tab strip gives way to a switcher (the current project; a sheet lists the open ones) and one segment shows at a
 // time: Chat, Work, Repo, or More (Preview, Notes, Terminal). Projects plan, phase 4.
@@ -142,10 +142,64 @@
     const k = st.pane[p.id] ?? 'work';
     if (k === 'work') { const g = el('div', { class: 'pj-row pj-grant' }, el('span', { class: 'grow pj-muted', text: 'Repo grant…' })); paneEl.replaceChildren(g, ...workPane(p)); grantBox(p, g); }
     else if (k === 'repo') repoPane(p, paneEl);
-    else if (k === 'preview') paneEl.replaceChildren(...(p.mockups.length ? [el('div', { class: 'pj-list' }, p.mockups.map((m) => el('div', { class: 'pj-row' }, el('span', { class: 'grow pj-mono', text: m }), el('a', { class: 'pj-btn', href: `/mockups/${encodeURIComponent(m)}`, target: '_blank', rel: 'noopener', text: 'Open' })))), el('iframe', { src: `/mockups/${encodeURIComponent(p.mockups[0])}`, title: p.mockups[0], loading: 'lazy', style: 'flex:1;min-height:360px;border:1px solid var(--line);border-radius:10px' })]
-      : [el('p', { class: 'pj-muted', text: 'No mockups for this project yet. A mockup Neon makes for it shows here.' })]));
+    else if (k === 'preview') previewPane(p);
     else if (k === 'notes') paneEl.replaceChildren(...(BOARD !== '/' && p.board.length ? framePane(`${BOARD}projects/${encodeURIComponent(p.board[0])}`, `${p.name} Board notes`) : [el('p', { class: 'pj-muted', text: 'This project has no Board notes.' })]));
     else if (k === 'terminal') paneEl.replaceChildren(el('p', { class: 'pj-muted' }, 'The shared terminal (it stays alive when you leave). This project lives in ', el('span', { class: 'pj-mono', text: `${p.home.path}` }), ' on ', p.home.device, '.'), ...framePane('/term/', 'Terminal'));
+  }
+
+  // ---- Preview: what this project's own conversation put there (core/projects/previews.mjs): the outline it drew (show_diagram) and its mockups
+  // (open_workspace adds one to the project). The thing it showed last comes up first; the row of buttons switches between them. On a computer a new
+  // outline or mockup turns the pane to Preview; on a phone the chat stays on screen and its line has a Show button (window.neonProjects.showPreview).
+  const previews = {}; // project id -> { diagram, show, mockups, sel (the user's pick, or what Neon showed last), zoom, loaded }
+  const blankPreview = (id) => ({ diagram: null, show: null, mockups: byId(id)?.mockups ?? [], sel: null, zoom: { scale: 1 }, loaded: false });
+  const samePick = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'diagram' || a.name === b.name);
+  async function loadPreview(id) {
+    const pv = previews[id] ?? (previews[id] = blankPreview(id));
+    try {
+      const r = await get(`/projects/${encodeURIComponent(id)}/preview`);
+      if (pv.loaded && r.show && !samePick(r.show, pv.show)) pv.sel = null; // Neon showed something new since the last read (on another screen): it comes up first
+      Object.assign(pv, { diagram: r.diagram, show: r.show, mockups: r.mockups ?? [], loaded: true });
+    } catch { /* keep what we have */ }
+    return pv;
+  }
+  function drawPreview(p, pv) {
+    if (st.active !== p.id || (st.pane[p.id] ?? 'work') !== 'preview') return; // moved on while it loaded
+    const items = [...(pv.diagram ? [{ kind: 'diagram', label: pv.diagram.title ? `Outline: ${pv.diagram.title}` : 'Outline' }] : []), ...[...new Set(pv.mockups)].map((m) => ({ kind: 'mockup', name: m, label: m.replace(/\.html$/, '') }))];
+    paneEl.classList.remove('frame');
+    if (!items.length) { paneEl.replaceChildren(el('p', { class: 'pj-muted', text: `Nothing to preview yet. Ask ${p.name}'s chat to outline something (it draws the outline here) or to make a mockup page (it shows here and joins this project's mockups).` })); return; }
+    const sel = items.find((it) => samePick(it, pv.sel)) ?? items.find((it) => samePick(it, pv.show)) ?? items[0]; // pv.sel is kept: a pick not loaded yet wins once it is
+    const src = sel.kind === 'mockup' ? `/mockups/${encodeURIComponent(sel.name)}` : null;
+    const bar = el('div', { class: 'pj-pv-bar', role: 'group', 'aria-label': 'What Preview shows' },
+      items.map((it) => el('button', { class: 'pj-pv-pick', type: 'button', 'aria-pressed': String(it === sel), text: it.label, title: it.kind === 'mockup' ? `Mockup ${it.name}` : 'The outline this project\'s chat drew', onclick: () => { pv.sel = { kind: it.kind, ...(it.name ? { name: it.name } : {}) }; drawPreview(p, pv); } })),
+      src ? el('a', { class: 'pj-btn', href: src, target: '_blank', rel: 'noopener', text: 'Open ↗', title: 'Open this mockup in its own tab' }) : null);
+    let body;
+    if (src) { const old = paneEl.querySelector('iframe.pj-pv-frame'); body = old && old.getAttribute('src') === src ? old : el('iframe', { class: 'pj-pv-frame', src, title: `${p.name}: ${sel.label}` }); } // the same page is not reloaded
+    else { body = el('div', { class: 'pj-pv-dia' }); if (window.neonStage?.renderDiagram) window.neonStage.renderDiagram(body, pv.diagram, pv.zoom); else body.append(el('p', { class: 'pj-muted', text: 'The outline could not be drawn (the drawing code did not load). Reload the page.' })); }
+    paneEl.classList.add('frame'); paneEl.replaceChildren(bar, body);
+  }
+  function previewPane(p) {
+    const pv = previews[p.id];
+    if (pv) drawPreview(p, pv); else paneEl.replaceChildren(el('p', { class: 'pj-muted', text: 'Reading the Preview…' }));
+    loadPreview(p.id).then((x) => drawPreview(p, x));
+  }
+  // web/overlay.js: a project's conversation drew an outline or opened a mockup (live, not history).
+  document.addEventListener('neon:project-preview', (e) => {
+    const { project, ev } = e.detail ?? {}; if (!project || !ev) return;
+    const pv = previews[project] ?? (previews[project] = blankPreview(project));
+    if (ev.type === 'diagram.set') { pv.diagram = ev.data; pv.show = { kind: 'diagram' }; pv.sel = { kind: 'diagram' }; pv.zoom = { scale: 1 }; }
+    else if (ev.type === 'workspace.open' && ev.data?.workspace === 'mockup') { const name = String(ev.data.link ?? '').replace(/^\/mockups\//, ''); if (!pv.mockups.includes(name)) pv.mockups = [...pv.mockups, name]; pv.show = { kind: 'mockup', name }; pv.sel = { kind: 'mockup', name }; }
+    else return;
+    if (!visible || st.active !== project) return; // it shows first when that project's Preview is opened
+    if (innerWidth >= 1000 && (st.pane[project] ?? 'work') !== 'preview') { st.pane[project] = 'preview'; save(); paintPanebar(); }
+    if ((st.pane[project] ?? 'work') === 'preview') paintPane();
+  });
+  function showPreview(id, pick) {
+    if (!byId(id)) return;
+    const pv = previews[id] ?? (previews[id] = blankPreview(id));
+    if (pick) pv.sel = pick;
+    st.pane[id] = 'preview'; if (innerWidth < 1000) st.seg = 'more'; save();
+    if (st.active !== id) { select(id); return; }
+    paintSeg(); paintPanebar(); paintPane();
   }
 
   // ---- phone: the switcher, its sheet, and one segment at a time
@@ -228,6 +282,7 @@
     },
     hide() { visible = false; closePicker(); closeSheet(); clearInterval(timer); timer = setInterval(refresh, POLL_MS * 6); },
     open: (id) => { location.hash = `#/projects?p=${encodeURIComponent(id)}`; },
+    showPreview, // the Show button on a chat line about an outline or mockup (web/overlay.js)
   };
   // web/overlay.js: which project's conversation the chat panel shows (only while the Projects tab is on screen with a project open).
   window.neonActiveProject = () => { const p = visible ? byId(st.active) : null; return p ? { id: p.id, name: p.name, home: p.home.path } : null; };
