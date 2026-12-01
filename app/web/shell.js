@@ -135,6 +135,7 @@
     document.documentElement.classList.add('phone-shell-compact');
     document.documentElement.classList.toggle('phone-chat-route', name === 'chat');
     document.documentElement.classList.toggle('phone-coding-route', name === 'coding');
+    document.documentElement.classList.toggle('phone-projects-route', name === 'projects');
     const anchor = top.querySelector('.sp');
     const engine = document.querySelector('.neon-grab .chip');
     if (engine && anchor && engine.parentNode !== top) top.insertBefore(engine, anchor);
@@ -179,12 +180,14 @@
 
   // Phone: while the on-screen keyboard is up, hide the bottom bar so the input row sits right above the keyboard (CSS: .kb). The keyboard
   // shows as a drop in the viewport height (the app web view and Chrome both resize for it) while a text field has focus.
-  let tallest = innerHeight, lastW = innerWidth;
+  const curH = () => Math.round(window.visualViewport?.height || innerHeight);
+  let tallest = curH(), lastW = innerWidth;
   const typing = () => { const a = document.activeElement; return !!a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file)$/.test(a.type)) || a.isContentEditable); };
   const kbCheck = () => {
-    if (innerWidth !== lastW) { lastW = innerWidth; tallest = innerHeight; } // rotated or resized: start over
-    tallest = Math.max(tallest, innerHeight);
-    document.documentElement.classList.toggle('kb', tallest - innerHeight > 150 && typing());
+    const h = curH();
+    if (innerWidth !== lastW) { lastW = innerWidth; tallest = h; } // rotated or resized: start over
+    tallest = Math.max(tallest, h);
+    document.documentElement.classList.toggle('kb', tallest - h > 150 && typing());
   };
   addEventListener('resize', kbCheck); addEventListener('focusin', kbCheck); addEventListener('focusout', (e) => { if (e.relatedTarget?.closest?.('.neon-form')) return; setTimeout(kbCheck, 0); }); // focus moving to the chat's own buttons is not the keyboard closing
   window.visualViewport?.addEventListener('resize', kbCheck);
@@ -195,7 +198,7 @@
     const bridge = window.NeonVoice;
     if (!bridge || typeof bridge.start !== 'function' || typeof bridge.stop !== 'function') return;
     const workbenches = [
-      ['home', '⌂', 'Home'], ['plans', '⚑', 'Plans and goals'], ...(window.NEON_UI?.writing ? [['write', '✎', 'Write']] : []), ['chat', '◌', 'Chatting'], ['projects', '▦', 'Projects'], ...(window.NEON_UI?.boardUrl ? [['code', '▤', 'Job Board']] : []), ['coding', '⌘', 'Coding'], ...(window.NEON_UI?.moneyMattersUrl ? [['money', '$', 'Money']] : [])
+      ['home', '⌂', 'Home'], ['plans', '⚑', 'Plans and goals'], ...(window.NEON_UI?.writing ? [['write', '✎', 'Write']] : []), ['chat', '◌', 'Chatting'], ['projects', '▦', 'Projects'], ...(window.NEON_UI?.moneyMattersUrl ? [['money', '$', 'Money']] : [])
     ];
     const radial = mk('div', { class: 'phone-radial', 'aria-label': 'Phone navigation and voice' });
     const scrim = mk('button', { class: 'phone-radial-scrim', type: 'button', 'aria-label': 'Close workbench menu' });

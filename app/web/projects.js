@@ -153,8 +153,12 @@
   function paintSwitch() {
     if (!switchEl) return;
     const p = byId(st.active), s = p ? statusOf(p) : null, n = needCount();
-    switchEl.replaceChildren(el('span', { class: `pj-dot ${s?.kind ?? 'idle'}`, 'aria-hidden': 'true' }), el('span', { class: 'pj-switch-name', text: p ? p.name : 'Open a project' }),
-      el('span', { class: 'pj-chev', 'aria-hidden': 'true', text: '▾' }), n ? el('span', { class: 'pj-badge needs', text: String(n), title: `${n} waiting on you` }) : null);
+    switchEl.replaceChildren(
+      el('span', { class: `pj-dot ${s?.kind ?? 'idle'}`, 'aria-hidden': 'true' }),
+      el('span', { class: 'pj-switch-name', text: p ? p.name : 'Open a project' }),
+      el('span', { class: 'pj-chev', 'aria-hidden': 'true', text: '▾' }),
+      ...(n ? [el('span', { class: 'pj-badge needs', text: String(n), title: `${n} waiting on you` })] : [])
+    );
     switchEl.setAttribute('aria-label', `${p ? p.name : 'No project'}: switch project${n ? ` (${n} waiting on you)` : ''}`);
   }
   function closeSheet() { sheet?.remove(); sheet = null; switchEl?.setAttribute('aria-expanded', 'false'); }

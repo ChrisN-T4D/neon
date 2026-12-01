@@ -300,26 +300,26 @@ body.bare .tabs { display: none; }
    cluster is level with the dome; the form's bottom padding reserves its
    space in the log so the last message remains readable. */
 @media (max-width:720px){
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-panel.docked .neon-form{
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-panel.docked .neon-form{
     position:relative;z-index:41;gap:4px;padding:5px 6px calc(5px + var(--sab));background:var(--panel)
   }
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-panel.docked .neon-btns{
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-panel.docked .neon-btns{
     position:fixed;left:6px;right:6px;bottom:calc(var(--sab) + 6px);z-index:45;height:56px;gap:4px;flex-wrap:nowrap;pointer-events:none
   }
-  .kb.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-panel.docked .neon-form{padding-bottom:calc(68px + var(--sab))}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns>*{pointer-events:auto}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-attach{flex:0 0 40px;width:40px;min-width:40px;min-height:40px;padding:4px}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-pick{flex:0 0 calc(50vw - 112px);width:calc(50vw - 112px);max-width:calc(50vw - 112px);min-width:0;height:40px;min-height:40px;padding:4px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;appearance:auto}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-mic{display:none}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-sp{display:block;flex:1 1 auto;min-width:8px}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .btn:not(.neon-attach):not(.neon-mic){flex:0 0 58px;width:58px;min-height:40px;padding:4px 6px}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-send,.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-stop{position:absolute;right:0}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns .neon-stop{z-index:1;right:66px}
+  .kb.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-panel.docked .neon-form{padding-bottom:calc(68px + var(--sab))}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns>*{pointer-events:auto}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-attach{flex:0 0 40px;width:40px;min-width:40px;min-height:40px;padding:4px}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-pick{flex:0 0 calc(50vw - 112px);width:calc(50vw - 112px);max-width:calc(50vw - 112px);min-width:0;height:40px;min-height:40px;padding:4px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;appearance:auto}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-mic{display:none}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-sp{display:block;flex:1 1 auto;min-width:8px}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .btn:not(.neon-attach):not(.neon-mic){flex:0 0 58px;width:58px;min-height:40px;padding:4px 6px}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-send,.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-stop{position:absolute;right:0}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns .neon-stop{z-index:1;right:66px}
   /* The fan owns this footer area while open, so no side button can steal a
      radial item’s hit target. Closing it restores the controls immediately. */
-  .phone-fan-open.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-btns{visibility:hidden}
-  .phone-fan-open.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-panel.docked .neon-form{z-index:auto}
-  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route) .neon-panel.docked .neon-log{padding-bottom:0}
+  .phone-fan-open.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-btns{visibility:hidden}
+  .phone-fan-open.radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-panel.docked .neon-form{z-index:auto}
+  .radial-phone-ready.phone-shell-compact:is(.phone-chat-route,.phone-coding-route,.phone-projects-route) .neon-panel.docked .neon-log{padding-bottom:0}
 }
 
 /* ---- phone radial dome: enabled only when the NeonVoice bridge is present ---- */

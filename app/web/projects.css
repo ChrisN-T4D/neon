@@ -503,6 +503,10 @@
 
 @media (max-width: 720px) {
   body.fill .projects-view { flex: 1 1 0; min-height: 0; height: auto; }
+  .pj-phonebar { padding: 4px 8px; gap: 4px 6px; }
+  .pj-switch { min-height: 34px; padding: 4px 10px; max-width: 48%; font-size: 13px; }
+  .pj-seg { gap: 2px; }
+  .pj-seg button { min-height: 34px; padding: 4px 7px; font-size: 13px; }
+  .pj-body { padding: 2px 4px 4px; gap: 4px; }
   .pj-picker { left: 12px !important; width: calc(100vw - 24px); }
-  .pj-seg button { padding: 6px 8px; }
 }
