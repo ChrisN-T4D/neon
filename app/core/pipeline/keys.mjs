@@ -6,8 +6,8 @@
 import { randomBytes } from 'node:crypto';
 
 // Gateway tools any pipeline run may use to look things up. Names that a gateway doesn't have are simply absent.
-export const READ_TOOLS = Object.freeze(['read_file', 'list_dir', 'list_nodes', 'web_search', 'web_fetch', 'skill_list', 'skill_get', 'vault_query', 'vault_get']);
-export const EDIT_TOOLS = Object.freeze(['write_file', 'edit_file', 'run_command']);
+export const READ_TOOLS = Object.freeze(['read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'list_nodes', 'lab_map', 'web_search', 'web_fetch', 'skill_list', 'skill_get', 'vault_query', 'vault_get']);
+export const EDIT_TOOLS = Object.freeze(['write_file', 'edit_file', 'delete_file', 'run_command']);
 // What each kind of run may use. A planner, reviewer or thinker can read but never write, so the work has to be handed off.
 export const TOOLSETS = Object.freeze({
   plan: [...READ_TOOLS, 'submit_plan'],

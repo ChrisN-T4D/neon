@@ -54,8 +54,12 @@ async function world(t) {
   const devices = { known: () => ['neon', 'mainhost'], activeDevice: () => 'neon', homeOf: () => '/home/owner',
     runCommand: async (d, c, o = {}) => { ran.push(`${d}: ${c}`); if (o.lift) lifts.push(['run', o.lift]); return { ok: true, code: 0, output: 'pass 3' }; },
     readFile: async (d, p, o = {}) => { if (o.lift) lifts.push(['read', o.lift]); return `contents of ${p}`; }, listDir: async () => 'a\nb',
+    findFiles: async (d, p) => `${p}/src/greet.js`,
+    searchFiles: async (d, p, o) => `${p}/src/greet.js:1:${o.pattern}`,
+    gitInfo: async (d, r, o) => `git ${o.action} ${r}`,
     writeFile: async (d, p, content, o = {}) => { wrote.push(`${d}:${p}`); if (o.lift) lifts.push(['write', o.lift]); return { bytes: content.length, backedUp: false, undoId: 'u1' }; },
-    editFile: async (d, p, oldText, newText, o = {}) => { wrote.push(`edit:${d}:${p}`); if (o.lift) lifts.push(['edit', o.lift]); return { bytes: newText.length, backedUp: true, undoId: 'u2', replacements: 1 }; }, undoWrite: async () => ({}) };
+    editFile: async (d, p, oldText, newText, o = {}) => { wrote.push(`edit:${d}:${p}`); if (o.lift) lifts.push(['edit', o.lift]); return { bytes: newText.length, backedUp: true, undoId: 'u2', replacements: 1 }; },
+    deleteFile: async (d, p, o = {}) => { wrote.push(`delete:${d}:${p}`); if (o.lift) lifts.push(['delete', o.lift]); return { deleted: true, backedUp: true, undoId: 'u3' }; }, undoWrite: async () => ({}) };
   const asks = new Asks({ dir, executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x' }) });
   const gateway = createGateway({ devices, ha: null, upstreams: {}, asks, home: '/home/owner' });
   const keyring = createKeyring(), runs = [], cards = [];
@@ -84,9 +88,9 @@ test('/mcp/shell with a pipeline key: a short tool list, out-of-scope calls refu
   const id = await w.pipeline.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.pipeline.settled(id);
   const planKey = w.last('plan').key;
   const tools = (await w.rpc(planKey, 'tools/list')).body.result.tools.map((x) => x.name).sort();
-  assert.deepEqual(tools, ['list_dir', 'list_nodes', 'read_file', 'skill_list', 'skill_get', 'submit_plan', 'web_fetch', 'web_search'].sort().filter((x) => tools.includes(x)));
-  assert.ok(tools.includes('submit_plan') && tools.includes('read_file'));
-  for (const hidden of ['write_file', 'run_command', 'ask_user', 'propose_action', 'conversation_history', 'open_workspace', 'sandbox_run', 'elevation_status']) assert.ok(!tools.includes(hidden), `${hidden} is not listed`);
+  assert.deepEqual(tools, ['find_files', 'git_info', 'lab_map', 'list_dir', 'list_nodes', 'read_file', 'search_files', 'skill_list', 'skill_get', 'submit_plan', 'web_fetch', 'web_search'].sort().filter((x) => tools.includes(x)));
+  assert.ok(tools.includes('submit_plan') && tools.includes('read_file') && tools.includes('find_files') && tools.includes('search_files') && tools.includes('git_info'));
+  for (const hidden of ['write_file', 'edit_file', 'delete_file', 'run_command', 'ask_user', 'propose_action', 'conversation_history', 'open_workspace', 'sandbox_run', 'elevation_status']) assert.ok(!tools.includes(hidden), `${hidden} is not listed`);
   const refused = await w.call(planKey, 'write_file', { device: 'mainhost', path: '/home/owner/demo/x.js', content: 'x' });
   assert.equal(refused.isError, true); assert.match(refused.text, /refused: this step's key can't use write_file/);
   assert.match((await w.call(planKey, 'ask_user', { question: 'ok?' })).text, /can't use ask_user/);
@@ -108,7 +112,7 @@ test('/mcp/shell with a worker key: the fence holds through the real gateway; a 
   await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const key = w.last('work').key, root = `/home/owner/neon-jobs/${id}`;
   const tools = (await w.rpc(key, 'tools/list')).body.result.tools.map((x) => x.name);
-  assert.ok(['write_file', 'edit_file', 'run_command', 'submit_result', 'read_file'].every((x) => tools.includes(x)));
+  assert.ok(['write_file', 'edit_file', 'delete_file', 'run_command', 'submit_result', 'read_file', 'find_files', 'search_files', 'git_info'].every((x) => tools.includes(x)));
   assert.ok(!tools.includes('submit_plan') && !tools.includes('sandbox_run') && !tools.includes('undo_change'));
   // A card waiting in the main chat for Codex pauses the main chat's Codex, not this job's Codex worker.
   w.asks.buildQuestion({ question: 'Which colour?' }, { user: 'codex', kind: 'agent', class: 'cloud' });
@@ -117,13 +121,17 @@ test('/mcp/shell with a worker key: the fence holds through the real gateway; a 
   assert.equal(write.isError, false, write.text); assert.deepEqual(w.wrote, [`mainhost:${root}/src/greet.js`]);
   const edit = await w.call(key, 'edit_file', { device: 'mainhost', path: `${root}/src/greet.js`, old_text: 'Hello', new_text: 'Hi' });
   assert.equal(edit.isError, false, edit.text); assert.ok(w.wrote.includes(`edit:mainhost:${root}/src/greet.js`));
+  const del = await w.call(key, 'delete_file', { device: 'mainhost', path: `${root}/src/greet.js` });
+  assert.equal(del.isError, false, del.text); assert.ok(w.wrote.includes(`delete:mainhost:${root}/src/greet.js`));
+  const outsideDel = await w.call(key, 'delete_file', { device: 'mainhost', path: `${root}/package.json` });
+  assert.equal(outsideDel.isError, true); assert.match(outsideDel.text, /package.json isn't one of this step's files/);
   const outsideEdit = await w.call(key, 'edit_file', { device: 'mainhost', path: `${root}/package.json`, old_text: 'a', new_text: 'b' });
   assert.equal(outsideEdit.isError, true); assert.match(outsideEdit.text, /package.json isn't one of this step's files/);
   const outside = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/package.json`, content: '{}' });
   assert.equal(outside.isError, true); assert.match(outside.text, /package.json isn't one of this step's files/);
   const escape = await w.call(key, 'write_file', { device: 'mainhost', path: '/home/owner/.bashrc', content: 'x' });
   assert.match(escape.text, /outside this job's worktree/);
-  assert.equal(w.wrote.length, 2, 'nothing else was written');
+  assert.equal(w.wrote.length, 3, 'nothing else was written');
   const cmd = await w.call(key, 'run_command', { device: 'mainhost', command: 'node --test test/greet.test.js' });
   assert.equal(cmd.isError, false, cmd.text); assert.deepEqual(w.ran, [`mainhost: cd '${root}' && node --test test/greet.test.js`]);
   assert.match((await w.call(key, 'run_command', { device: 'mainhost', command: 'git push origin main' })).text, /only this step's own check commands may run/);
@@ -173,6 +181,9 @@ test('fence: a path in a job\'s working copy is walled as the repo path it stand
   assert.equal(cloud.cls, 'cloud'); assert.deepEqual(cloud.worktree, { root: WT, repo: REPO });
   assert.throws(() => checkFence('read_file', { device: 'mainhost', path: `${WT}/app.py` }, cloud), /is \/home\/owner\/grading\/app\.py in the repo, which is behind the student-data wall/);
   assert.throws(() => checkFence('list_dir', { device: 'mainhost', path: WT }, review), /behind the student-data wall/, 'a reviewer or orchestrator is walled too, not only a worker');
+  assert.throws(() => checkFence('git_info', { device: 'mainhost', repo: WT, action: 'status' }, review), /behind the student-data wall/, 'git_info checks repo against worktree wall');
+  assert.throws(() => checkFence('git_info', { device: 'mainhost', repo: WT, action: 'diff', path: '.env' }, local), /behind the secrets wall/, 'git_info checks relative path against secrets wall');
+  assert.throws(() => checkFence('delete_file', { device: 'mainhost', path: `${WT}/app.py` }, cloud), /student-data wall/);
   assert.throws(() => checkFence('write_file', { device: 'mainhost', path: `${WT}/app.py`, content: 'x' }, cloud), /student-data wall/);
   assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'true' }, cloud), /repo \(\/home\/owner\/grading\) is behind the student-data wall/);
   assert.deepEqual(checkFence('read_file', { device: 'mainhost', path: `${WT}/app.py` }, local), { device: 'mainhost', path: `${WT}/app.py` }, 'a local model may');

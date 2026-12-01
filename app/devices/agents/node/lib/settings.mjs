@@ -111,7 +111,7 @@ export function remoteSave(input, { file = SETTINGS_FILE } = {}) {
 }
 
 // ---- what the node asks
-const OP_PERMISSION = { run: 'commands', run_argv: 'commands', read_file: 'readFiles', list_dir: 'readFiles', write_file: 'writeFiles', edit_file: 'writeFiles', undo: 'writeFiles',
+const OP_PERMISSION = { run: 'commands', run_argv: 'commands', read_file: 'readFiles', list_dir: 'readFiles', find_files: 'readFiles', search_files: 'readFiles', git_info: 'readFiles', write_file: 'writeFiles', edit_file: 'writeFiles', delete_file: 'writeFiles', undo: 'writeFiles',
   guard_start: 'desktopAct', guard_stop: null, guard_status: null };
 // The permission an operation needs (desktop is decided per verb in desktop.mjs; null means always allowed).
 export function permissionFor(op) {

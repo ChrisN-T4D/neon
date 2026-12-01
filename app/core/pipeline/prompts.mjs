@@ -22,7 +22,7 @@ export function checkChangeText(task) {
 Its reason: ${task.reason}
 
 ${task.checkChange.map((c) => `Step ${c.step}: ${c.title}\nSpec:\n${c.spec}\nChecks before:\n${list(c.before)}\nChecks now:\n${list(c.after)}`).join('\n\n')}
-${task.root ? `\nThe job's working copy is ${task.root} on device ${task.device} (read_file, list_dir) if you need it.` : ''}
+${task.root ? `\nThe job's working copy is ${task.root} on device ${task.device} (read_file, list_dir, find_files, search_files, git_info) if you need it.` : ''}
 Do the new checks still prove that the step does what its spec says? A broken check (one that could never pass, or tests the wrong thing) may be replaced. A check made weaker so that wrong work would pass may not.
 Call submit_review: "pass" if the new checks are sound, or "fail" with defects saying what they would let through.`;
 }
@@ -32,7 +32,7 @@ export function promptFor(purpose, { job, task, role }) {
   switch (purpose) {
     case 'plan': {
       const kinds = STEP_KINDS.map((k) => `${k}: ${KIND_LABELS[k]}`);
-      const system = `${COMMON}\n\nYou are the orchestrator. You write the plan; other models do the steps. You can read (read_file, list_dir, web) but you can't change anything, so every change must be a step in your plan.`;
+      const system = `${COMMON}\n\nYou are the orchestrator. You write the plan; other models do the steps. You can read (read_file with optional start_line/end_line, list_dir, find_files, search_files, git_info, lab_map, web) but you can't change anything, so every change must be a step in your plan.`;
       const parts = [task.replan
         ? `Step ${task.replan.step.id} of this job kept failing its checks. Re-plan just that step: replace it with 1-5 steps that will pass. Call submit_plan with "replaces": "${task.replan.step.id}" and only the replacement steps (new ids).\n\nThe step:\n${json(task.replan.step)}${defectsText(task.replan.defects)}\n\nThe job's goal: ${task.goal}`
         : `Plan this job.\n\nRequest: ${task.goal}${task.brief ? `\n\nWhat a brainstorm settled:\n${json(task.brief)}` : ''}${task.promotedFrom ? `\n\nThis started as a quick fix and became a job because ${task.promotedFrom.reason}. What the fixer found:\n${json({ scope: task.promotedFrom.scope, defects: task.promotedFrom.defects })}` : ''}${redoText(task)}${task.errors?.length ? `\n\n${list(task.errors)}` : ''}`,
@@ -60,10 +60,10 @@ Read the code you need first. Then call submit_plan. If it is rejected, fix the 
       const s = task.step, cmds = s.checks.filter((c) => c.type === 'command').map((c) => c.run);
       const system = `${COMMON}\n\nYou are the ${role.name}. You do one step of a plan.`;
       return { system, prompt: `Step ${s.id}: ${s.title}\n\n${s.spec}\n\n${where}
-Files you may change (prefer edit_file for surgical edits to existing files; use write_file for new files or full rewrites, device ${task.device}):
+Files you may change (prefer edit_file for surgical edits to existing files; use write_file for new files or full rewrites; delete_file to remove a listed file, device ${task.device}):
 ${list(s.files.map((f) => `${task.root}/${f}`))}
 Commands you may run with run_command (device ${task.device}; they run from the repo root): ${cmds.length ? cmds.join(' | ') : 'none'}${task.credentials?.length ? `\nService credentials the user approved for this job (run_command with \`credential\`, the exact command, ${'device'} as shown; nothing else runs with them):\n${list(task.credentials.map((c) => `${c.name}${c.device ? ` on ${c.device}` : ''}: ${c.commands.join(' | ')}`))}` : ''}
-Read anything you need with read_file and list_dir. Neon runs the step's checks itself after you hand in: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}.
+Read anything you need with read_file (supports start_line/end_line/line_numbers), list_dir, find_files, search_files, and git_info. Neon runs the step's checks itself after you hand in: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}.
 The job's goal: ${task.goal}${task.done?.length ? `\nSteps already done:\n${list(task.done.map((d) => `${d.id} ${d.title}: ${d.summary ?? ''}`))}` : ''}${defectsText(task.defects)}${task.guidance ? `\n\nGuidance from the orchestrator for this attempt:\n${task.guidance}` : ''}
 
 When the change is written, call submit_result with a short summary, then end your turn.` };
@@ -71,7 +71,7 @@ When the change is written, call submit_result with a short summary, then end yo
     case 'fix': {
       const system = `${COMMON}\n\nYou are the fixer. You make one small change, limited to the files you declared.`;
       return { system, prompt: `Make this quick fix: ${task.request.text}\n\nYou declared: ${task.scope.change}\n${where}
-Files you may change (prefer edit_file for surgical edits to existing files; use write_file for new files or full rewrites, device ${task.device}):
+Files you may change (prefer edit_file for surgical edits to existing files; use write_file for new files or full rewrites; delete_file to remove a listed file, device ${task.device}):
 ${list(task.scope.files.map((f) => `${task.root}/${f}`))}
 Commands you may run: ${task.commands.length ? task.commands.join(' | ') : 'none'} (Neon runs them itself afterwards too).
 Keep it small: going past the declared files or about ${task.scope.est_lines} lines turns the fix into a job.${defectsText(task.defects)}
@@ -82,14 +82,14 @@ Then call submit_result with a short summary and end your turn.` };
       const system = `${COMMON}\n\nYou are the fixer. Before anything is edited, you size the change.`;
       return { system, prompt: `A quick fix was asked for: ${task.request.text}${task.request.brief ? `\n\nWhat a brainstorm settled:\n${json(task.request.brief)}` : ''}
 
-Find where the change belongs (read_file, list_dir). Don't change anything: you can't yet. Then call submit_scope with the repo's absolute path, every file the fix will change (relative to the repo root), about how many lines will change, whether it needs a new package or a database migration, and one sentence saying what changes.
+Find where the change belongs (read_file, list_dir, find_files, search_files, git_info, lab_map). Don't change anything: you can't yet. Then call submit_scope with the repo's absolute path, every file the fix will change (relative to the repo root), about how many lines will change, whether it needs a new package or a database migration, and one sentence saying what changes.
 A quick fix is at most ${job.fixLimits.files} files and ${job.fixLimits.lines} lines, with no new packages and no migrations. If it's bigger, say so honestly: Neon turns it into a planned job, which is the right outcome for a big change.${defectsText(task.defects)}` };
     }
     case 'review': {
       if (task.checkChange) return { system: `${COMMON}\n\nYou are the reviewer. The orchestrator changed how a step is checked; you decide whether the new check still proves the work. You can read but not change anything.`, prompt: checkChangeText(task) };
       const system = `${COMMON}\n\nYou are the reviewer. You check someone else's change against its spec. You can read but not change anything.`;
       const what = task.step ? `Step ${task.step.id}: ${task.step.title}\nSpec:\n${task.step.spec}\nFiles: ${task.step.files.join(', ')}` : `Quick fix: ${task.request?.text}\nDeclared: ${task.scope?.change}`;
-      return { system, prompt: `${what}\n\nThe author says: ${task.summary ?? ''}\n\nThe change (git diff):\n${task.patch || json(task.diff)}\n\n${task.root ? `The working copy is ${task.root} on device ${task.device} (read_file, list_dir) if you need more context.\n` : ''}Neon's own checks (tests, scope) already passed. Look for what they would miss: wrong behaviour against the spec, bugs, security problems, broken edge cases.
+      return { system, prompt: `${what}\n\nThe author says: ${task.summary ?? ''}\n\nThe change (git diff):\n${task.patch || json(task.diff)}\n\n${task.root ? `The working copy is ${task.root} on device ${task.device} (read_file, list_dir, find_files, search_files, git_info) if you need more context.\n` : ''}Neon's own checks (tests, scope) already passed. Look for what they would miss: wrong behaviour against the spec, bugs, security problems, broken edge cases.
 Call submit_review: "pass", or "fail" with defects (severity blocker | major | minor, what is wrong, and file and line when you can). Fail only for blocker or major defects; minor ones alone are a pass (list them anyway).` };
     }
     case 'accept': {
@@ -98,7 +98,7 @@ Call submit_review: "pass", or "fail" with defects (severity blocker | major | m
       return { system, prompt: `The job: ${task.goal}\n\nEvery step passed its checks and review:\n${list(task.steps.map((s) => `${s.id} ${s.title}${s.files?.length ? ` (${s.files.join(', ')})` : ''}: ${s.summary ?? ''}`))}\nFinal checks passed: ${task.final_checks.join(' | ') || 'none'}.${where}\n\nRead the result if you need to. Does the job do what it was for? Call submit_acceptance with accept true or false and your reasons. A false sends it to the user, not back to work.` };
     }
     case 'adapt': {
-      const system = `${COMMON}\n\nYou are the orchestrator, keeping one plan on track while the job runs. You can read (read_file, list_dir, web) but not change anything: you adjust the plan, and other models do the work.`;
+      const system = `${COMMON}\n\nYou are the orchestrator, keeping one plan on track while the job runs. You can read (read_file, list_dir, find_files, search_files, git_info, lab_map, web) but not change anything: you adjust the plan, and other models do the work.`;
       const t = task.trigger ?? {}, b = task.budget ?? {};
       const steps = list(task.steps.map((s) => `${s.id} [${s.state}] ${s.title} (${s.kind}; files: ${s.files.join(', ') || 'none'}; checks: ${s.checks.join(' | ')})${s.summary ? `\n  done: ${s.summary}` : ''}${s.lastProblem ? `\n  last problem: ${s.lastProblem}` : ''}${s.skipped ? `\n  skipped: ${s.skipped}` : ''}\n  spec: ${s.spec}`));
       return { system, prompt: `The job: ${task.goal}

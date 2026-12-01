@@ -167,3 +167,53 @@ test('info reports which of the named CLIs the device has (version, or null), on
     assert.match(clis.node, /\d+\.\d+/); assert.equal(clis['no-such-cli-xyz'], null); assert.deepEqual(Object.keys(clis).sort(), ['no-such-cli-xyz', 'node']);
   } finally { t.stop(); }
 });
+
+test('read_file ranges/line_numbers, find_files, search_files, git_info and delete_file (with backup + undo) all respect protected paths', async () => {
+  const t = await boot(); try {
+    const repo = join(t.agentHome, 'demo-repo');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    mkdirSync(join(repo, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(repo, 'src', 'app.mjs'), 'line1\nconst greet = "hello";\nconst answer = 42;\nline4\n');
+    writeFileSync(join(repo, 'src', 'app.test.mjs'), 'import "./app.mjs";\n// test hello\n');
+    writeFileSync(join(repo, 'node_modules', 'pkg', 'ignored.mjs'), 'hello from node_modules\n');
+    writeFileSync(join(repo, '.env'), 'API_KEY=supersecretvalue123456\n');
+    writeFileSync(join(repo, 'src', 'my-secret.txt'), 'hello secret\n');
+    // read_file line range & line_numbers
+    const slice = await t.hub.call('lab-node', 'read_file', { path: join(repo, 'src', 'app.mjs'), start_line: 2, end_line: 3 });
+    assert.match(slice.text, /^2: const greet = "hello";\n3: const answer = 42;\n\[lines 2-3 of 5\]$/);
+    const numbered = await t.hub.call('lab-node', 'read_file', { path: join(repo, 'src', 'app.test.mjs'), line_numbers: true });
+    assert.match(numbered.text, /^1: import "\.\/app\.mjs";\n2: \/\/ test hello/);
+    // find_files: recursive, glob, skips node_modules and protected files
+    const allFiles = (await t.hub.call('lab-node', 'find_files', { path: repo })).text;
+    assert.match(allFiles, /src\/app\.mjs/); assert.match(allFiles, /src\/app\.test\.mjs/);
+    assert.doesNotMatch(allFiles, /node_modules/); assert.doesNotMatch(allFiles, /\.env/); assert.doesNotMatch(allFiles, /my-secret\.txt/);
+    const onlyTests = (await t.hub.call('lab-node', 'find_files', { path: repo, glob: '*.test.mjs' })).text;
+    assert.equal(onlyTests.trim(), 'src/app.test.mjs');
+    // search_files: regex, fixed, ignore_case, glob, skips protected files & node_modules
+    const hits = (await t.hub.call('lab-node', 'search_files', { path: repo, pattern: 'HELLO', ignore_case: true })).text;
+    assert.match(hits, /src\/app\.mjs:2:/); assert.match(hits, /src\/app\.test\.mjs:2:/);
+    assert.doesNotMatch(hits, /node_modules/); assert.doesNotMatch(hits, /my-secret\.txt/); assert.doesNotMatch(hits, /\.env/);
+    const filtered = (await t.hub.call('lab-node', 'search_files', { path: repo, pattern: 'const greet = "hello"', fixed: true, glob: '*.mjs' })).text;
+    assert.match(filtered, /src\/app\.mjs:2:/); assert.doesNotMatch(filtered, /app\.test\.mjs/);
+    // delete_file: backs up and deletes, undo restores, refuses folders and protected paths
+    const delPath = join(repo, 'src', 'temp.txt'); writeFileSync(delPath, 'bye\n');
+    const del = await t.hub.call('lab-node', 'delete_file', { path: delPath });
+    assert.equal(del.deleted, delPath); assert.equal(del.backedUp, true); assert.equal(existsSync(delPath), false);
+    await t.hub.call('lab-node', 'undo', { undoId: del.undoId });
+    assert.equal(readFileSync(delPath, 'utf8'), 'bye\n');
+    await assert.rejects(() => t.hub.call('lab-node', 'delete_file', { path: join(repo, 'src') }), /removes files only/);
+    await assert.rejects(() => t.hub.call('lab-node', 'delete_file', { path: join(repo, '.env') }), /protected on this device/);
+    // git_info: status, log, show, diff, ls_files, rejects bad targets and protected paths
+    const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    git('init'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
+    git('add', 'src/app.mjs', 'src/app.test.mjs'); git('commit', '-m', 'initial commit');
+    writeFileSync(join(repo, 'src', 'app.mjs'), 'line1\nconst greet = "hi";\nconst answer = 42;\nline4\n');
+    assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'status' })).text, /M src\/app\.mjs/);
+    assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'diff' })).text, /-const greet = "hello";\n\+const greet = "hi";/);
+    assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'log', limit: 5 })).text, /initial commit/);
+    assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'show', target: 'HEAD', stat: true })).text, /src\/app\.mjs/);
+    assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'ls_files' })).text, /src\/app\.mjs/);
+    await assert.rejects(() => t.hub.call('lab-node', 'git_info', { repo, action: 'log', target: '--exec=id' }), /invalid git target/);
+    await assert.rejects(() => t.hub.call('lab-node', 'git_info', { repo, action: 'diff', path: '.env' }), /protected on this device/);
+  } finally { t.stop(); }
+});

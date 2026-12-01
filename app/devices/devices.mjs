@@ -167,16 +167,118 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
   }
 
   // ---- files
-  async function readFile(d, path, { lift = null } = {}) {
-    dev(d); if (useNode(d)) return cap((await nodeCall(d, 'read_file', { path, ...(lift ? { lift } : {}) })).text); const p = normalize(path);
-    if (isLocal(d)) { const st = statSync(p); if (!st.isFile()) throw bad('not a file'); if (st.size > MAX_READ) throw bad(`file is ${st.size} bytes; the limit is ${MAX_READ}. Use run_command with head/tail/grep`); return cap(readFileSync(p, 'utf8')); }
+  const sliceLines = (text, { startLine = null, endLine = null, lineNumbers = null } = {}) => {
+    const s = startLine != null ? Math.max(1, Math.trunc(Number(startLine))) : null;
+    const e = endLine != null ? Math.max(1, Math.trunc(Number(endLine))) : null;
+    const ranged = s != null || e != null;
+    if (!ranged && !lineNumbers) return text;
+    const lines = text.split('\n'), total = lines.length, from = s ? Math.min(s, total) : 1, to = e ? Math.min(Math.max(e, from), total) : total;
+    const num = lineNumbers ?? ranged, body = lines.slice(from - 1, to).map((l, i) => (num ? `${from + i}: ${l}` : l)).join('\n');
+    return ranged ? `${body}\n[lines ${from}-${to} of ${total}]` : body;
+  };
+  async function readFile(d, path, { lift = null, startLine = null, endLine = null, lineNumbers = null } = {}) {
+    dev(d);
+    if (useNode(d)) return cap((await nodeCall(d, 'read_file', { path, ...(lift ? { lift } : {}), ...(startLine != null ? { start_line: startLine } : {}), ...(endLine != null ? { end_line: endLine } : {}), ...(lineNumbers != null ? { line_numbers: lineNumbers } : {}) })).text);
+    const p = normalize(path);
+    if (isLocal(d)) { const st = statSync(p); if (!st.isFile()) throw bad('not a file'); if (st.size > MAX_READ) throw bad(`file is ${st.size} bytes; the limit is ${MAX_READ}. Use run_command with head/tail/grep`); return cap(sliceLines(readFileSync(p, 'utf8'), { startLine, endLine, lineNumbers })); }
     const r = await ssh(d, `test -f ${shq(p)} && wc -c < ${shq(p)} | tr -d ' ' && head -c ${MAX_READ} ${shq(p)}`).catch((e) => { throw bad(`could not read ${p} on ${d}: ${String(e.stderr || e.message).slice(0, 120)}`); });
-    return cap(r.stdout.replace(/^\d+\n?/, ''));
+    return cap(sliceLines(r.stdout.replace(/^\d+\n?/, ''), { startLine, endLine, lineNumbers }));
   }
   async function listDir(d, path, { lift = null } = {}) {
     dev(d); if (useNode(d)) return cap((await nodeCall(d, 'list_dir', { path, ...(lift ? { lift } : {}) })).text); const p = normalize(path);
     if (isLocal(d)) return readdirSync(p, { withFileTypes: true }).slice(0, 500).map((e) => { let size = ''; try { size = e.isFile() ? statSync(join(p, e.name)).size : ''; } catch {} return `${e.isDirectory() ? 'd' : '-'} ${String(size).padStart(9)} ${e.name}`; }).join('\n');
     return cap((await ssh(d, `ls -la --time-style=long-iso -- ${shq(p)} | head -500`)).stdout);
+  }
+  const globMatch = (rel, glob) => {
+    if (!glob) return true;
+    const g = String(glob).replace(/\\/g, '/').replace(/^\.\//, '');
+    let re = '^';
+    for (let i = 0; i < g.length; i += 1) {
+      if (g[i] === '*' && g[i + 1] === '*') { re += g[i + 2] === '/' ? '(?:.*/)?' : '.*'; i += g[i + 2] === '/' ? 2 : 1; }
+      else if (g[i] === '*') re += '[^/]*';
+      else if (g[i] === '?') re += '[^/]';
+      else if (/[.+^${}()|[\]\\]/.test(g[i])) re += `\\${g[i]}`;
+      else re += g[i];
+    }
+    const rx = new RegExp(`${re}$`), base = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+    return g.includes('/') ? rx.test(rel) : rx.test(base) || rx.test(rel);
+  };
+  const walkLocal = (root, maxDepth, onFile) => {
+    let n = 0, stop = false;
+    const walk = (dir, relBase, depth) => {
+      if (stop || depth > maxDepth) return;
+      let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const e of entries) {
+        if (stop || e.isSymbolicLink()) continue;
+        const full = join(dir, e.name), rel = relBase ? `${relBase}/${e.name}` : e.name;
+        if (e.isDirectory()) { if (e.name === '.git' || e.name === 'node_modules') continue; walk(full, rel, depth + 1); }
+        else if (e.isFile()) { n += 1; if (onFile(full, rel) === false || n >= 5000) { stop = true; return; } }
+      }
+    };
+    walk(root, '', 0);
+  };
+  async function findFiles(d, path, { glob = null, maxDepth = 8, maxResults = 200, lift = null } = {}) {
+    dev(d);
+    if (useNode(d)) return cap((await nodeCall(d, 'find_files', { path, ...(glob ? { glob } : {}), max_depth: maxDepth, max_results: maxResults, ...(lift ? { lift } : {}) })).text);
+    const p = normalize(path), lim = Math.min(Math.max(Number(maxResults) || 200, 1), 500), dep = Math.min(Math.max(Number(maxDepth) || 8, 1), 20);
+    if (isLocal(d)) {
+      const out = []; let trunc = false;
+      walkLocal(p, dep, (_f, rel) => { if (!globMatch(rel, glob)) return true; if (out.length >= lim) { trunc = true; return false; } out.push(rel); return true; });
+      return cap(out.length ? `${out.join('\n')}${trunc ? `\n… stopped at ${lim} matches` : ''}` : '(no matching files)');
+    }
+    const r = await ssh(d, `cd ${shq(p)} && find . -maxdepth ${dep} \\( -name .git -o -name node_modules \\) -prune -o -type f -print | sed 's|^\\./||' | sort | head -${lim}`);
+    const lines = r.stdout.split('\n').filter((l) => l && globMatch(l, glob));
+    return cap(lines.length ? lines.join('\n') : '(no matching files)');
+  }
+  async function searchFiles(d, path, { pattern, glob = null, fixed = false, ignoreCase = false, maxResults = 80, lift = null } = {}) {
+    dev(d);
+    if (typeof pattern !== 'string' || !pattern.length || pattern.length > 500) throw bad('pattern must be 1-500 characters');
+    if (useNode(d)) return cap((await nodeCall(d, 'search_files', { path, pattern, ...(glob ? { glob } : {}), ...(fixed ? { fixed: true } : {}), ...(ignoreCase ? { ignore_case: true } : {}), max_results: maxResults, ...(lift ? { lift } : {}) })).text);
+    const p = normalize(path), lim = Math.min(Math.max(Number(maxResults) || 80, 1), 200);
+    let re = null; if (!fixed) { try { re = new RegExp(pattern, ignoreCase ? 'i' : ''); } catch (e) { throw bad(`invalid regex pattern: ${e.message}`); } }
+    if (isLocal(d)) {
+      const needle = ignoreCase ? pattern.toLowerCase() : pattern, out = []; let trunc = false;
+      const scan = (full, rel) => {
+        if (glob && !globMatch(rel, glob)) return true;
+        let st; try { st = statSync(full); } catch { return true; }
+        if (!st.isFile() || st.size > 512_000) return true;
+        let buf; try { buf = readFileSync(full); } catch { return true; }
+        if (buf.subarray(0, 4096).includes(0)) return true;
+        const lines = buf.toString('utf8').split('\n');
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i], hit = re ? re.test(line) : (ignoreCase ? line.toLowerCase().includes(needle) : line.includes(needle));
+          if (!hit) continue;
+          if (out.length >= lim) { trunc = true; return false; }
+          out.push(`${rel}:${i + 1}: ${line.length > 300 ? `${line.slice(0, 300)}…` : line}`);
+        }
+        return true;
+      };
+      const st = statSync(p);
+      if (st.isFile()) scan(p, p.split('/').pop()); else walkLocal(p, 12, scan);
+      return cap(out.length ? `${out.join('\n')}${trunc ? `\n… stopped at ${lim} matches` : ''}` : '(no matches)');
+    }
+    const flags = `${fixed ? '-F ' : ''}${ignoreCase ? '-i ' : ''}`;
+    const r = await ssh(d, `cd ${shq(p)} && grep -rnI ${flags}--exclude-dir=.git --exclude-dir=node_modules -- ${shq(pattern)} . | sed 's|^\\./||' | head -${lim} || true`);
+    return cap(r.stdout.trim() || '(no matches)');
+  }
+  async function gitInfo(d, repo, { action, target = null, path = null, stat = false, limit = 20, lift = null } = {}) {
+    dev(d);
+    if (!['status', 'diff', 'log', 'show', 'ls_files'].includes(action)) throw bad('action must be status, diff, log, show or ls_files');
+    const SAFE_REF = /^[A-Za-z0-9_./@^~:-]{1,120}$/;
+    if (target && (String(target).startsWith('-') || !SAFE_REF.test(String(target)))) throw bad(`invalid git target "${target}"`);
+    if (path && (String(path).startsWith('/') || String(path).startsWith('-') || String(path).includes('\\') || String(path).split('/').some((s) => s === '..' || s === ''))) throw bad(`invalid relative path "${path}"`);
+    if (useNode(d)) return cap((await nodeCall(d, 'git_info', { repo, action, ...(target ? { target } : {}), ...(path ? { path } : {}), ...(stat ? { stat: true } : {}), limit, ...(lift ? { lift } : {}) })).text);
+    const rpath = normalize(repo), lim = Math.min(Math.max(Number(limit) || 20, 1), 100);
+    const excl = ['.', ':(exclude)*.env', ':(exclude)*.env.*', ':(exclude)*.pem', ':(exclude)*.key'];
+    const argv = action === 'status' ? ['status', '--short', '--branch', ...(path ? ['--', path] : [])]
+      : action === 'diff' ? ['diff', '--no-ext-diff', ...(stat ? ['--stat'] : []), ...(target ? [target] : []), '--', ...(path ? [path] : excl)]
+      : action === 'log' ? ['log', '--oneline', `-n${lim}`, ...(target ? [target] : []), ...(path ? ['--', path] : [])]
+      : action === 'show' ? ['show', '--no-ext-diff', ...(stat ? ['--stat'] : []), target || 'HEAD', '--', ...(path ? [path] : excl)]
+      : target ? ['ls-tree', '-r', '--name-only', target, ...(path ? ['--', path] : [])] : ['ls-files', ...(path ? ['--', path] : [])];
+    if (isLocal(d)) { const r = await run('git', ['-C', rpath, ...argv], { timeout: 15000, maxBuffer: MAX_OUT * 4 }); return cap(r.stdout || '(empty)'); }
+    const r = await ssh(d, `git -C ${shq(rpath)} ${argv.map(shq).join(' ')}`);
+    return cap(r.stdout || '(empty)');
   }
   // Write with a backup of whatever was there. Returns an undo id.
   async function writeFile(d, path, content, { by = 'neon', lift = null } = {}) {
@@ -227,6 +329,30 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
     const updated = replaceAll ? parts.join(newText) : cur.slice(0, parts[0].length) + newText + cur.slice(parts[0].length + oldText.length);
     const w = await writeFile(d, p, updated, { by, lift });
     return { ...w, replacements: replaceAll ? count : 1 };
+  }
+  async function deleteFile(d, path, { by = 'neon', lift = null } = {}) {
+    dev(d);
+    if (useNode(d)) {
+      const r = await nodeCall(d, 'delete_file', { path, ...(lift ? { lift } : {}) });
+      const id = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      undo[id] = { id, device: d, path, node: true, nodeUndo: r.undoId, backedUp: !!r.backedUp, at: now().toISOString(), by }; saveUndo();
+      return { undoId: id, backedUp: !!r.backedUp, deleted: r.deleted ?? path };
+    }
+    const p = normalize(path);
+    const stamp = now().toISOString().replace(/[-:T]/g, '').slice(0, 14), id = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const bdir = `${home}/.neon/backups/${stamp}-${id}`, bpath = `${bdir}${p}`;
+    let backup = null;
+    if (isLocal(d)) {
+      if (!existsSync(p)) throw bad(`file not found: ${p}`);
+      if (!statSync(p).isFile()) throw bad('not a file (delete_file removes files only, never folders)');
+      mkdirSync(dirname(bpath), { recursive: true }); copyFileSync(p, bpath); backup = bpath;
+      unlinkSync(p);
+    } else {
+      await ssh(d, `set -e; p=${shq(p)}; test -f "$p"; mkdir -p ${shq(dirname(bpath))} && cp -p "$p" ${shq(bpath)} && rm -f "$p"`);
+      backup = bpath;
+    }
+    undo[id] = { id, device: d, path: p, backup, at: now().toISOString(), by }; saveUndo();
+    return { undoId: id, backedUp: !!backup, deleted: p };
   }
   async function undoWrite(id) {
     const u = undo[id]; if (!u) throw bad('unknown undo id'); if (u.done) throw bad('already undone');
@@ -313,5 +439,5 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
     const r = isLocal(d) ? await run('sh', ['-c', probe], { timeout: 10000 }) : await ssh(d, probe, { timeout: 15000 });
     return cap(r.stdout);
   }
-  return { known, canRunUnattended, runCommand, runArgv, readFile, listDir, writeFile, editFile, undoWrite, undoInfo: (id) => undo[id] ?? null, sandboxRun, sandboxPut, sandboxGet, sandboxList, sandboxClean, sandboxSweep, nodeProbe, classifyFor, pathInfo, homeOf, via, nodeOf, hasCap, desktop, activeDevice, presenceSummary, nodeOp };
+  return { known, canRunUnattended, runCommand, runArgv, readFile, listDir, findFiles, searchFiles, gitInfo, writeFile, editFile, deleteFile, undoWrite, undoInfo: (id) => undo[id] ?? null, sandboxRun, sandboxPut, sandboxGet, sandboxList, sandboxClean, sandboxSweep, nodeProbe, classifyFor, pathInfo, homeOf, via, nodeOf, hasCap, desktop, activeDevice, presenceSummary, nodeOp };
 }

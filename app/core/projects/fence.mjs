@@ -38,11 +38,11 @@ export function createProjectFence({ registry, mode, shadowFile, classify = (d, 
   // -> null (let it through) or the refusal text. caller: the gateway caller ({ user, class, docSession?, projectSession?, pipeline? }).
   return function check(name, args, caller) {
     if (caller?.pipeline || caller?.docSession || caller?.projectSession || caller?.user === 'scheduler') return null;
-    if (name !== 'write_file' && name !== 'run_command') return null;
+    if (!['write_file', 'edit_file', 'delete_file', 'run_command'].includes(name)) return null;
     const m = mode(); if (m === 'off') return null;
     const device = String(args?.device ?? 'mainhost');
     let hit = null, path = null;
-    if (name === 'write_file') { path = norm(args?.path, device); hit = path ? ownerOf(path, device) : null; }
+    if (name !== 'run_command') { path = norm(args?.path, device); hit = path ? ownerOf(path, device) : null; }
     else {
       const { readOnly, paths } = pathsOfCommand(device, args?.command, args?.cwd);
       if (!readOnly) for (const p of paths) { const o = ownerOf(p, device); if (o) { hit = o; path = p; break; } }

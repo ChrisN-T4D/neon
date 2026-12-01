@@ -6,10 +6,10 @@ import { stateText } from './chat.mjs';
 
 export const JOBS_TOOL = {
   name: 'pipeline_jobs',
-  description: 'See and steer Neon\'s build-pipeline jobs and quick fixes (what /job, /fix and hand_off start). action "list": recent jobs with their state and what stopped them. "get" (job): one job\'s request, plan, steps, where it is stuck, its open card and its last events. "replan" (job, note): a job that is stuck (blocked) has its plan adjusted by the orchestrator around what went wrong and your note (inside what the user approved; anything more comes to them as a card), and a plan still waiting on its card goes back with your note. "restart" (job, note): a job or quick fix that ended unfinished (failed, stopped, cancelled) starts again as a new job, planned with what ended it. Either way the user approves the new plan on a card before anything runs. Use replan or restart when the user wants a job fixed, adjusted or redone; don\'t do the job\'s work yourself instead.',
+  description: 'See and steer Neon\'s build-pipeline jobs and quick fixes (what /job, /fix and hand_off start). action "list": recent jobs with their state and what stopped them. "get" (job): one job\'s request, plan, steps, where it is stuck, its open card and its last events. "resend_card" (job): re-post a job\'s currently open waiting card (plan, permissions, blocked, ship, etc.) to the chat without running any model. "retry" (job): retry a blocked job whose open card offers Retry (for example after quota resets or an external issue is fixed; never triggers shipping). "replan" (job, note): a job that is stuck (blocked) has its plan adjusted by the orchestrator around what went wrong and your note (inside what the user approved; anything more comes to them as a card), and a plan still waiting on its card goes back with your note. "restart" (job, note): a job or quick fix that ended unfinished (failed, stopped, cancelled) starts again as a new job, planned with what ended it. Either way the user approves any new plan on a card before anything runs. Use these actions when the user wants a job checked, retried, fixed, adjusted or redone; don\'t do the job\'s work yourself instead.',
   inputSchema: { type: 'object', properties: {
-    action: { type: 'string', enum: ['list', 'get', 'replan', 'restart'] },
-    job: { type: 'string', description: 'The job id, with or without "job-" (for example c8707b1688). Needed for get, replan and restart.' },
+    action: { type: 'string', enum: ['list', 'get', 'replan', 'restart', 'resend_card', 'retry'] },
+    job: { type: 'string', description: 'The job id, with or without "job-" (for example c8707b1688). Needed for get, replan, restart, resend_card and retry.' },
     note: { type: 'string', description: 'For replan and restart: what should change, from the user and from what you found. Up to 2000 characters.' } }, required: ['action'] },
 };
 
@@ -52,6 +52,11 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
       }
     }
     const lastEvents = events.slice(-18).map((e) => `${e.at.slice(11, 19)} ${e.text}${e.reps > 1 ? (e.len > 1 ? ` (this and the next ${e.len - 1} lines happened ${e.reps} times)` : ` (×${e.reps})`) : ''}`);
+    const actions = [];
+    if (j.card) actions.push('resend_card');
+    if (j.state === 'blocked' && j.card?.kind === 'blocked' && (j.card.choices ?? ['retry']).includes('retry') && j.blocked?.resume !== 'ship') actions.push('retry');
+    if ((j.state === 'blocked' && !(j.blocked?.transient || /is out of quota\b/i.test(j.blocked?.reason ?? ''))) || j.state === 'awaiting_plan_card' || j.state === 'awaiting_permissions_card') actions.push('replan (with a note)');
+    else if (['failed', 'stopped', 'cancelled'].includes(j.state) && j.lane !== 'brainstorm') actions.push('restart (with a note)');
     return JSON.stringify({
       id: short(j.id), lane: j.lane, state: j.state, stateText: stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
       steps: (j.steps ?? []).map((s) => ({ id: s.id, title: s.title, state: s.state, files: s.files, ...(s.defects?.length && s.state !== 'passed' ? { lastProblem: cut(s.defects[0].what, 400) } : {}) })),
@@ -59,8 +64,20 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
       ...(j.blocked ? { stuckBecause: j.blocked.reason } : {}), ...(j.outcome ? { outcome: j.outcome } : {}), ...(j.redo ? { replannedBecause: j.redo } : {}), ...(j.from ? { picksUp: short(j.from.job) } : {}),
       card: j.card ? { kind: j.card.kind, choices: j.card.choices ?? null } : null, workingCopy: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
       lastEvents,
-      youCan: j.state === 'blocked' || j.state === 'awaiting_plan_card' || j.state === 'awaiting_permissions_card' ? 'replan (with a note)' : ['failed', 'stopped', 'cancelled'].includes(j.state) && j.lane !== 'brainstorm' ? 'restart (with a note)' : 'nothing: it is running or finished; the user can cancel it on its card',
+      youCan: actions.length ? actions.join(', ') : 'nothing: it is running or finished; the user can cancel it on its card',
     }, null, 1);
+  }
+  if (args.action === 'resend_card') {
+    const j = pick();
+    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
+    const r = await control.resendCard(j.id, { by: 'chat' });
+    return `Re-sent job ${short(j.id)}'s open ${r.kind} card to the chat. Tell the user in a line.`;
+  }
+  if (args.action === 'retry') {
+    const j = pick();
+    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
+    await control.retry(j.id, { by: 'chat' });
+    return `Retried job ${short(j.id)} from where it was blocked. Tell the user in a line, and don't do the work yourself.`;
   }
   if (args.action === 'replan' || args.action === 'restart') {
     const j = pick(), note = String(args.note ?? '').trim().slice(0, 2000);
@@ -69,5 +86,5 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
     const id = await control.restart(j.id, { note, by: 'chat' });
     return `Started job ${short(id)} to pick up job ${short(j.id)}. The orchestrator plans it with what ended the old one${note ? ' and your note' : ''}; the user gets the plan as a card to approve, and nothing runs before that. Tell them in a line, and don't do the work yourself.`;
   }
-  throw new Error('action is list, get, replan or restart.');
+  throw new Error('action is list, get, replan, restart, resend_card or retry.');
 }

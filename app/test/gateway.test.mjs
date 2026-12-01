@@ -54,7 +54,7 @@ function world({ ranWith = [], nodeOp, more = [] } = {}) {
 }
 const cloud = { user: 'claude', class: 'cloud' }, local = { user: 'opencode', class: 'local' };
 
-test('every assistant sees the same tools', () => { const w = world(); assert.deepEqual(w.gw.list().map((t) => t.name), ['run_command', 'read_file', 'list_dir', 'write_file', 'edit_file', 'undo_change', 'sandbox_run', 'sandbox_put', 'sandbox_get', 'sandbox_list', 'sandbox_clean', 'desktop_look', 'desktop_see', 'desktop_act', 'list_nodes']); });
+test('every assistant sees the same tools', () => { const w = world(); assert.deepEqual(w.gw.list().map((t) => t.name), ['run_command', 'read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'write_file', 'edit_file', 'delete_file', 'undo_change', 'sandbox_run', 'sandbox_put', 'sandbox_get', 'sandbox_list', 'sandbox_clean', 'desktop_look', 'desktop_see', 'desktop_act', 'list_nodes']); });
 
 
 test('read and safe commands run directly and are audited; output is redacted', async () => {

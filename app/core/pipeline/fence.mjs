@@ -25,7 +25,8 @@ export function checkFence(name, args, scope) {
   const wt = scope.worktree;
   if (wt) {
     const cloud = scope.cls !== 'local';
-    for (const p of [args.path, args.cwd].filter((x) => typeof x === 'string' && x.startsWith('/'))) {
+    const gitSub = name === 'git_info' && typeof args.repo === 'string' && args.repo.startsWith('/') && typeof args.path === 'string' && args.path && !args.path.startsWith('/') ? posix.normalize(`${args.repo}/${args.path}`) : null;
+    for (const p of [args.path, args.cwd, args.repo, gitSub].filter((x) => typeof x === 'string' && x.startsWith('/'))) {
       const n = posix.normalize(p), rel = n === wt.root ? '' : inside(wt.root, n);
       if (rel === null) continue;
       const real = rel ? `${wt.repo}/${rel}` : wt.repo;
@@ -36,7 +37,7 @@ export function checkFence(name, args, scope) {
     if (name === 'run_command' && cloud && isStudentPath(wt.repo)) refuse(`this job's repo (${wt.repo}) is behind the student-data wall: a cloud model can't run commands in it.`);
   }
   const f = scope.fence;
-  if (name === 'write_file' || name === 'edit_file') {
+  if (name === 'write_file' || name === 'edit_file' || name === 'delete_file') {
     if (!f) refuse('this run may not write files.');
     if (args.device !== f.device) refuse(`this job's worktree is on ${f.device}, not ${args.device}.`);
     const rel = inside(f.root, args.path);

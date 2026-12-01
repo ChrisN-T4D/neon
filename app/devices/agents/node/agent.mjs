@@ -13,7 +13,7 @@ import { hostname, platform, arch, release, uptime } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION, WIN, HOME, CFG, SAFE_ENV, exec, psArgs, isProtected, liftOf, protectedWhy, protectedText, refuse, log } from './lib/base.mjs';
-import { readFile, listDir, writeFileSafe, editFileSafe, undoWrite } from './ops/files.mjs';
+import { readFile, listDir, findFiles, searchFiles, gitInfo, writeFileSafe, editFileSafe, deleteFileSafe, undoWrite } from './ops/files.mjs';
 import { sandboxIso } from './ops/sandbox-iso.mjs';
 import { sandboxContainer, SANDBOX_DIR } from './ops/sandbox-container.mjs';
 import { desktop, guardStart, guardStop, guard, hasDesktop } from './ops/desktop.mjs';
@@ -42,7 +42,7 @@ const runArgv = (a) => {
   for (const [k, v] of Object.entries(a.env ?? {})) if (/^[A-Z_][A-Z0-9_]{0,63}$/.test(k) && typeof v === 'string') env[k] = v;
   return exec(a.argv[0], a.argv.slice(1), { cwd: a.cwd || HOME, timeout: Math.min(Number(a.timeout) || 30, 900), env, raw: true });
 };
-const files = { read_file: readFile, list_dir: listDir, write_file: (a) => writeFileSafe(a.path, a.content, liftOf(a)), edit_file: (a) => editFileSafe(a.path, a.old_text, a.new_text, { replaceAll: !!a.replace_all, lift: liftOf(a) }), undo: undoWrite };
+const files = { read_file: readFile, list_dir: listDir, find_files: findFiles, search_files: searchFiles, git_info: gitInfo, write_file: (a) => writeFileSafe(a.path, a.content, liftOf(a)), edit_file: (a) => editFileSafe(a.path, a.old_text, a.new_text, { replaceAll: !!a.replace_all, lift: liftOf(a) }), delete_file: (a) => deleteFileSafe(a.path, liftOf(a)), undo: undoWrite };
 const OPS = {
   sandbox: { sandbox: (op, a) => sandboxContainer(op, a) },
   // mcp: the local MCP servers in ops/mcp-host.mjs (REA, Codebase Memory). Only the workspace container offers them: never a paired PC.

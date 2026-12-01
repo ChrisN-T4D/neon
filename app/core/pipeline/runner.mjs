@@ -719,14 +719,12 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const activeMs = (job) => (job.clock ? job.clock.activeMs + (job.clock.since != null ? now() - job.clock.since : 0) : 0);
   const overTime = (job) => !!job.grant && activeMs(job) > job.budget.hours * 3600000;
 
-  async function answer(jobId, cardId, choice, { note = '' } = {}) {
-    return enqueue(jobId, async () => {
-      const job = jobs.get(jobId);
-      if (!job || !job.card || job.card.id !== cardId) throw toModel('That card is no longer current.');
-      const kind = job.card.kind;
-      if (!(job.card.choices ?? CARD_CHOICES[kind]).includes(choice)) throw toModel(`"${choice}" isn't a choice on this ${kind} card.`);
-      job.card = null; event(job, 'answer', { kind, choice, note: note ? tail(note, 500) : undefined }); save(job);
-      if (job.grant || choice === 'approve' || choice === 'approve_ask_ship') clockOn(job);
+  async function applyAnswer(job, cardId, choice, { note = '', by = null } = {}) {
+    if (!job || !job.card || job.card.id !== cardId) throw toModel('That card is no longer current.');
+    const kind = job.card.kind;
+    if (!(job.card.choices ?? CARD_CHOICES[kind]).includes(choice)) throw toModel(`"${choice}" isn't a choice on this ${kind} card.`);
+    job.card = null; event(job, 'answer', { kind, choice, ...(by ? { by } : {}), note: note ? tail(note, 500) : undefined }); save(job);
+    if (job.grant || choice === 'approve' || choice === 'approve_ask_ship') clockOn(job);
       if (kind === 'plan') {
         if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Cancelled on the plan card.'); }
         if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', 'the owner asked for changes'); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
@@ -815,7 +813,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         if (choice === 'keep') { to(job, 'thinking', 'keep brainstorming'); return; }
         return choice === 'build' ? startFix(job, request) : startJob(job, request);
       }
-    });
+  }
+  async function answer(jobId, cardId, choice, opts = {}) {
+    return enqueue(jobId, () => applyAnswer(jobs.get(jobId), cardId, choice, opts));
   }
 
   // ---- after a restart: pick each unfinished job up where it was. A model run that was going is started again (the
@@ -970,6 +970,36 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       return api.start({ lane: 'job', request: { text: old.request.text, from: old.request.from, ...(old.request.brief ? { brief: old.request.brief } : {}) }, local: old.local,
         from: { id: old.id, plan: old.plan, why: old.outcome?.text ?? old.blocked?.reason ?? 'it ended before finishing', note, by } });
     },
+    // Re-post an open waiting card (plan, permissions, blocked, adjust, budget, ship, diff, build, unmerged) to the chat without running any model.
+    resendCard: (jobId, { by = 'chat' } = {}) => enqueue(jobId, async () => {
+      const job = jobs.get(jobId);
+      if (!job) throw toModel(`There is no job ${short(jobId)}.`);
+      if (FINAL.includes(job.state)) throw toModel(`Job ${short(jobId)} has ended (${job.state}), so it has no open card.`);
+      if (!job.card) throw toModel(`Job ${short(jobId)} has no open card right now (state: ${job.state.replace(/_/g, ' ')}).`);
+      const c = job.card;
+      job.card = null;
+      tell(job, { type: 'card-retired', card: c.id, why: 'Re-sent below.' });
+      const qt = c.kind === 'blocked' && quotaBlock(job.blocked);
+      const data = { ...(c.data ?? {}), ...(c.kind === 'blocked' && askedBlock(job.blocked) ? { asked: true } : {}), ...(qt ? { transient: true } : {}) };
+      const choices = (c.choices ?? CARD_CHOICES[c.kind]).filter((x) => !(qt && x === 'replan'));
+      event(job, 'card-resent', { kind: c.kind, from: c.id, by });
+      const card = await raise(job, c.kind, data, choices);
+      return { kind: c.kind, card, choices };
+    }),
+    // Retry a blocked job whose open blocked card offers Retry (e.g. after quota resets or an external fix). Never triggers shipping.
+    retry: (jobId, { by = 'chat' } = {}) => enqueue(jobId, async () => {
+      const job = jobs.get(jobId);
+      if (!job) throw toModel(`There is no job ${short(jobId)}.`);
+      if (FINAL.includes(job.state)) throw toModel(`Job ${short(jobId)} has ended (${job.state}). Use restart to pick it up as a new job.`);
+      if (job.state !== 'blocked' || !job.card || job.card.kind !== 'blocked') throw toModel(`Job ${short(jobId)} isn't waiting on a blocked card (state: ${job.state.replace(/_/g, ' ')}).`);
+      if (job.blocked?.resume === 'ship') throw toModel(`Job ${short(jobId)} is waiting to retry shipping; the user has to tap the ship/retry card themselves (use resend_card to re-post it).`);
+      const choices = job.card.choices ?? CARD_CHOICES.blocked;
+      if (!choices.includes('retry')) throw toModel(`Retry isn't available on job ${short(jobId)}'s blocked card (it already failed the same way). Use replan instead.`);
+      const card = job.card;
+      tell(job, { type: 'card-retired', card: card.id, why: 'Retried from the chat.' });
+      await applyAnswer(job, card.id, 'retry', { by });
+      return { state: job.state, lane: job.lane };
+    }),
     // The thinker's key for a brainstorm thread: read-only tools plus submit_brief.
     thinkerKey: (jobId) => thinkTurn(jobId).key,
     thinkTurn,

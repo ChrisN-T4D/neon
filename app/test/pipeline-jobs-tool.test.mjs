@@ -32,9 +32,9 @@ function world(t) {
   return { control, runs, cards, last, plan, tap };
 }
 
-test('the tool is offered with list, get, replan and restart', () => {
+test('the tool is offered with list, get, replan, restart, resend_card and retry', () => {
   assert.equal(JOBS_TOOL.name, 'pipeline_jobs');
-  assert.deepEqual(JOBS_TOOL.inputSchema.properties.action.enum, ['list', 'get', 'replan', 'restart']);
+  assert.deepEqual(JOBS_TOOL.inputSchema.properties.action.enum, ['list', 'get', 'replan', 'restart', 'resend_card', 'retry']);
 });
 
 test('list and get: state, why it stopped, and its events with a Retry loop folded into one block', async (t) => {
@@ -48,7 +48,7 @@ test('list and get: state, why it stopped, and its events with a Retry loop fold
   assert.match(list, new RegExp(`^${short} · job · stuck, waiting on a card · .* · Open Neon to the internet behind two-factor · Neon couldn't make`));
   const got = JSON.parse(await runJobsTool(w.control, { action: 'get', job: short }));
   assert.equal(got.state, 'blocked'); assert.match(got.stuckBecause, /couldn't make the job's working copy of \/home\/owner\/lab: .*not the top folder/);
-  assert.deepEqual(got.card, { kind: 'blocked', choices: ['replan', 'cancel'] }); assert.equal(got.youCan, 'replan (with a note)');
+  assert.deepEqual(got.card, { kind: 'blocked', choices: ['replan', 'cancel'] }); assert.equal(got.youCan, 'resend_card, replan (with a note)');
   assert.ok(got.lastEvents.length <= 18); // 18: each approval is now two cards (plan, then permissions) assert.ok(got.lastEvents.some((l) => /replan-job: Neon couldn't make/.test(l)), got.lastEvents.join('\n'));
   await assert.rejects(runJobsTool(w.control, { action: 'get', job: 'nope' }), /There is no job nope/);
 });
@@ -99,4 +99,31 @@ test('the private note: jobs that matter now, no student-data text, nothing when
   await w.control.cancel(id); await w.control.settled(id);
   assert.match(jobsNote(w.control), /: cancelled \(Cancelled\.\)/, 'a job that ended recently is still in the note');
   assert.equal(jobsNote(w.control, { now: Date.now() + 4 * 3600000 })?.includes(id.slice(4)) ?? false, false, 'hours later it is gone');
+});
+
+test('resend_card re-posts an open card without running any model; retry retries a retryable blocked card and refuses non-retryable ones', async (t) => {
+  const w = world(t);
+  const id = await w.control.start({ lane: 'job', request: { text: 'make neon public' } }); await w.control.settled(id);
+  // While planning, there is no open card.
+  await assert.rejects(runJobsTool(w.control, { action: 'resend_card', job: id }), /no open card/);
+  await w.plan(id); // now awaiting_plan_card
+  const runsBefore = w.runs.length, cardBefore = w.control.get(id).card.id;
+  const resent = await runJobsTool(w.control, { action: 'resend_card', job: id });
+  assert.match(resent, /Re-sent job .* open plan card/);
+  assert.equal(w.runs.length, runsBefore, 'resend_card starts no model run');
+  assert.notEqual(w.control.get(id).card.id, cardBefore, 'a fresh card id is raised');
+  await assert.rejects(runJobsTool(w.control, { action: 'retry', job: id }), /isn't waiting on a blocked card/);
+  // Drive to a retryable blocked card (worktree create fails twice -> blocked with retry offered).
+  await w.tap(id, 'approve'); await w.plan(id); await w.tap(id, 'approve');
+  const got1 = JSON.parse(await runJobsTool(w.control, { action: 'get', job: id }));
+  assert.match(got1.youCan, /resend_card/); assert.match(got1.youCan, /retry/);
+  const retried = await runJobsTool(w.control, { action: 'retry', job: id });
+  await w.control.settled(id);
+  assert.match(retried, /Retried job/);
+  // Since worktree create failed again immediately with no model run in between, Retry is now off the card.
+  await assert.rejects(runJobsTool(w.control, { action: 'retry', job: id }), /Retry isn't available/);
+  // Student-data job: hidden from cloud caller for both resend_card and retry.
+  const lid = await w.control.start({ lane: 'job', request: { text: 'grade essays' }, local: true }); await w.control.settled(lid);
+  await assert.rejects(runJobsTool(w.control, { action: 'resend_card', job: lid }), /only the private \(local\) chat/);
+  await assert.rejects(runJobsTool(w.control, { action: 'retry', job: lid }), /only the private \(local\) chat/);
 });
