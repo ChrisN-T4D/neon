@@ -253,7 +253,7 @@
         const fixer = rid === 'fixer';
         h += field('f-fallback', fixer ? 'If its fix keeps failing the checks, hand it to' : 'If its work keeps failing the checks, hand it to', dropdown('f-fallback', [['', fixer ? 'No fallback: it becomes a job' : 'No fallback: the orchestrator re-plans'], ...Object.entries(S.roles).filter(([k]) => k !== rid).map(([k, v]) => [k, v.name])], r.fallback || ''));
         h += field('f-retries', 'Retries before the fallback', dropdown('f-retries', [['0', 'None'], ['1', 'One retry'], ['2', 'Two retries']], String(r.retries ?? 1)));
-      } else if (rid === 'orchestrator') {
+      } else if (rid === 'orchestrator' || rid === 'reviewer') {
         h += field('f-fallback', 'If its engine is out of quota, hand it to', dropdown('f-fallback', [['', 'No fallback: wait for quota'], ...Object.entries(S.roles).filter(([k, v]) => k !== rid && v.engine !== r.engine).map(([k, v]) => [k, v.name])], r.fallback || ''));
       }
       if (isWorker(rid)) {

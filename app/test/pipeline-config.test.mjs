@@ -61,7 +61,7 @@ test('the store: version 0 is the default; a save validates, bumps the version, 
     assert.equal(s.save(c, { by: 'owner' }), 1);
     assert.equal((statSync(file).mode & 0o777).toString(8), '600');
     assert.equal(s.get().config.roles.orchestrator.model, 'claude-fable-5-2');
-    assert.equal(s.at(0).roles.orchestrator.model, 'claude-opus-5-5', 'a job that started on version 0 keeps it');
+    assert.equal(s.at(0).roles.orchestrator.model, 'claude-sonnet-5-5', 'a job that started on version 0 keeps it');
     const bad = s.get().config; bad.roles.decider.engine = 'codex';
     assert.throws(() => s.save(bad), /decider reads every message/);
     assert.equal(createPipelineStore({ file }).get().version, 1, 'reloads from disk');

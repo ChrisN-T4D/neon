@@ -60,14 +60,14 @@ test('/pipeline/config: Settings > Pipeline reads, checks with the runner\'s own
   assert.deepEqual(got.body.engines.claude.models, ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5']);
   assert.equal(got.body.engines.agy.down, 'not signed in yet'); assert.equal(got.body.kinds.length, 9);
   assert.match(got.body.issues.map((i) => i.text).join(), /Antigravity \(Gemini\) is not signed in yet/);
-  assert.deepEqual(got.body.defaults.roles.orchestrator.model, 'claude-opus-5-5');
+  assert.deepEqual(got.body.defaults.roles.orchestrator.model, 'claude-sonnet-5-5');
   const cfg = structuredClone(got.body.config); cfg.roles.decider.engine = 'claude'; cfg.roles.decider.model = 'claude-haiku-5-5';
   const checked = await call('ui-1', 'POST', '/pipeline/config/check', { config: cfg });
   assert.match(checked.body.issues.filter((i) => i.level === 'error').map((i) => i.text).join(), /decider reads every message/);
   const refused = await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: cfg });
   assert.equal(refused.status, 400); assert.match(refused.body.error, /decider reads every message/);
   const good = structuredClone(got.body.config); good.roles.orchestrator.model = 'claude-fable-5-2';
-  assert.match((await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: { ...good, roles: { ...good.roles, reviewer: { ...good.roles.reviewer, model: 'gpt-9' } } } })).body.error, /gpt-9 isn't a model of codex/);
+  assert.match((await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: { ...good, roles: { ...good.roles, codexcoder: { ...good.roles.codexcoder, model: 'gpt-9' } } } })).body.error, /gpt-9 isn't a model of codex/);
   const saved = await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: good });
   assert.equal(saved.status, 200); assert.equal(saved.body.version, 1); assert.equal(store.get().config.roles.orchestrator.model, 'claude-fable-5-2');
   const stale = await call('ui-1', 'PUT', '/pipeline/config', { version: 0, config: good });

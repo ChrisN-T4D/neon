@@ -129,8 +129,8 @@ test('end to end on a real repo: a hand-written 2-step plan, Strata (stand-in) w
   const text = createTextWorker({ llm: () => ({ baseUrl: 'http://strata/v1', model: 'strata' }), readFile: devices.readFile, submit: (s, n, a) => pipeline.mcp.submit(s, n, a), fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: strata.shift() }, finish_reason: 'stop' }] }) }) });
   // Cloud engines stand-in: each run hands in through its own key, the way a real engine would through /mcp/shell.
   const engineRuns = [];
-  const forRun = (id, tokens) => ({ cleanup: () => {}, factories: Object.fromEntries(['claude-code', 'codex'].map((rid) => [rid, () => ({ start(opts) {
-    const key = tokens[rid === 'codex' ? 'codex' : 'claude'], scope = keyring.resolve(key).pipeline; engineRuns.push({ rid, purpose: scope.purpose, prompt: opts.prompt });
+  const forRun = (id, tokens) => ({ cleanup: () => {}, factories: Object.fromEntries(['claude-code', 'codex', 'agy'].map((rid) => [rid, () => ({ start(opts) {
+    const key = tokens[rid === 'claude-code' ? 'claude' : rid], scope = keyring.resolve(key).pipeline; engineRuns.push({ rid, purpose: scope.purpose, prompt: opts.prompt });
     const events = (async function* () {
       if (scope.purpose === 'review') { assert.match(opts.prompt, /\+export const greet/); await pipeline.mcp.submit(scope, 'submit_review', { verdict: 'pass', defects: [] }); }
       if (scope.purpose === 'accept') { assert.match(opts.prompt, /read the files in \/.*\/neon-jobs\/job-[a-f0-9]+, not in \/.*\/demo/); await pipeline.mcp.submit(scope, 'submit_acceptance', { accept: true, reasons: 'greet works and is documented' }); }
@@ -151,7 +151,7 @@ test('end to end on a real repo: a hand-written 2-step plan, Strata (stand-in) w
   for (let i = 0; i < 50 && !['done', 'failed', 'blocked', 'stopped'].includes(pipeline.get(id).state); i++) { await pipeline.settled(id); await new Promise((res) => setTimeout(res, 20)); }
   const j = pipeline.get(id);
   assert.equal(j.state, 'done', JSON.stringify({ state: j.state, blocked: j.blocked, events: pipeline.events(id).slice(-5) }));
-  assert.deepEqual(engineRuns.map((e) => [e.rid, e.purpose]), [['codex', 'review'], ['claude-code', 'accept']], 'Strata\'s step went to Codex for review; Claude signed off');
+  assert.deepEqual(engineRuns.map((e) => [e.rid, e.purpose]), [['agy', 'review'], ['claude-code', 'accept']], 'Strata\'s step went to Antigravity for review; Claude signed off');
   const root = j.worktree.root;
   assert.equal(bash('git log --format=%s main..HEAD', root).trim(), 'Neon job ' + id + ', step s2: Document greet\nNeon job ' + id + ', step s1: Add greet');
   assert.equal(bash('git show --name-only --format= HEAD~1', root).trim(), 'src/greet.js');

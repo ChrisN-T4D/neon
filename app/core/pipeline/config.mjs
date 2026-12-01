@@ -31,8 +31,8 @@ export const DEFAULT_PIPELINE = Object.freeze({
   roles: {
     decider: { name: 'Decider', engine: 'local', model: 'strata' },
     front: { name: 'Front', engine: 'local', model: 'strata' },
-    orchestrator: { name: 'Orchestrator', engine: 'claude', model: 'claude-opus-5-5', standin: 'claude-sonnet-5-5', fallback: 'reviewer' },
-    reviewer: { name: 'Reviewer', engine: 'codex', model: 'gpt-6-sol' },
+    orchestrator: { name: 'Orchestrator', engine: 'claude', model: 'claude-sonnet-5-5', fallback: 'codexcoder' },
+    reviewer: { name: 'Reviewer', engine: 'agy', model: 'default', fallback: 'orchestrator' },
     thinker: { name: 'Thinker', engine: 'codex', model: 'gpt-6-sol' },
     fixer: { name: 'Fixer', engine: 'opencode', model: 'local/strata', fallback: 'codexcoder', retries: 1 },
     coder: { name: 'Coder', engine: 'local', model: 'strata', fallback: 'codexcoder', retries: 1, worker: true },

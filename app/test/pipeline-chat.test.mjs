@@ -36,7 +36,7 @@ function world(t, { publish: pub, ports: over = {} } = {}) {
 test('/job in the chat: the message, a planning note, the plan card with roles and models, an answer that goes to the runner, the checklist, the end', async (t) => {
   const w = world(t);
   const id = await w.chat.command('job', 'add greet(name)', 'owner'); await w.control.settled(id);
-  assert.deepEqual(w.of('message').map((e) => [e.actor.kind, e.data.role, e.data.text]), [['user', 'user', '/job add greet(name)'], ['system', 'assistant', `Job ${id.slice(4)}: planning with Orchestrator (Claude Code claude-opus-5-5). You'll get the plan to approve.`]]);
+  assert.deepEqual(w.of('message').map((e) => [e.actor.kind, e.data.role, e.data.text]), [['user', 'user', '/job add greet(name)'], ['system', 'assistant', `Job ${id.slice(4)}: planning with Orchestrator (Claude Code claude-sonnet-5-5). You'll get the plan to approve.`]]);
   await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id);
   const card = w.of('ask.question').at(-1);
   assert.equal(card.session, 'main'); assert.equal(card.actor.id, 'pipeline'); assert.equal(card.data.kind, 'question');

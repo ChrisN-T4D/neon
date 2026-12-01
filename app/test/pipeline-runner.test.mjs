@@ -83,7 +83,7 @@ test('job, happy path: plan, one card, each step handed to its role, checks, rev
   assert.match(await hand(w, id, s1, 'submit_result', { step: 's1', summary: 'Added greet()' }), /running the step's checks/);
   assert.deepEqual(w.calls.checks[0], { step: 's1', runs: ['node --test test/greet.test.js'] });
   const rev = w.last('review');
-  assert.deepEqual([rev.roleId, rev.engine, rev.step], ['reviewer', 'codex', 's1']);
+  assert.deepEqual([rev.roleId, rev.engine, rev.step], ['reviewer', 'agy', 's1']);
   assert.ok(!rev.scope.tools.includes('write_file'));
   await hand(w, id, rev, 'submit_review', { verdict: 'pass', defects: [] });
   const s2 = w.last('work'); assert.equal(s2.step, 's2');
@@ -187,15 +187,20 @@ test('job: a changed check counts only once a reviewer on another engine agrees;
 
 test('job: a review fail climbs the same ladder, and a reviewer never reviews its own engine', async (t) => {
   const w = world(); t.after(w.cleanup);
-  const id = await approved(w, { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }] });
+  const id = await approved(w, { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }, { id: 'r1', kind: 'research', title: 'Research', spec: 'read', files: ['notes.md'], review: true, checks: [{ type: 'nonempty' }] }] });
   assert.equal(w.last('work').roleId, 'codexcoder');
   await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
   const rev = w.last('review');
-  assert.deepEqual([rev.roleId, rev.engine], ['orchestrator', 'claude'], 'Codex work goes to the orchestrator\'s engine for review');
+  assert.deepEqual([rev.roleId, rev.engine], ['reviewer', 'agy'], 'Codex work goes to Antigravity (reviewer), saving Claude quota');
   await assert.rejects(w.p.submit(rev.scope, 'submit_review', { verdict: 'fail', defects: [] }), /A fail needs at least one defect/);
   await hand(w, id, rev, 'submit_review', { verdict: 'fail', defects: [{ file: 'a.js', line: 3, severity: 'major', what: 'off by one' }] });
   assert.equal(w.last('work').roleId, 'codexcoder');
   assert.equal(w.last('work').task.defects[0].what, 'Review: off by one');
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'fixed' });
+  await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  assert.equal(w.last('work').roleId, 'researcher');
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'notes' });
+  assert.deepEqual([w.last('review').roleId, w.last('review').engine], ['orchestrator', 'claude'], 'Antigravity work goes to the orchestrator\'s engine for review');
 });
 
 test('job: a step that changes a file outside its list fails its scope check', async (t) => {
@@ -454,7 +459,7 @@ test('fix: review stands in when the repo has no tests; the diff card\'s other c
   const run = async () => { const id = await w.p.start({ lane: 'fix', request: { text: 'x' } }); await w.p.settled(id); await hand(w, id, w.last('scope'), 'submit_scope', SCOPE); await hand(w, id, w.last('fix'), 'submit_result', { summary: 'ok' }); return id; };
   const id = await run();
   assert.equal(w.job(id).state, 'fix_reviewing');
-  assert.deepEqual([w.last('review').roleId, w.last('review').engine], ['reviewer', 'codex']);
+  assert.deepEqual([w.last('review').roleId, w.last('review').engine], ['reviewer', 'agy']);
   await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
   assert.equal(w.job(id).state, 'awaiting_diff_card');
   await answer(w, id, 'apply'); // Apply only: merged, not pushed or deployed
@@ -530,7 +535,8 @@ test('an error inside the runner blocks the job with a card instead of losing it
 });
 
 test('out of quota: the role\'s stand-in model first, a step\'s fallback engine next, otherwise a card that waits; nothing counts as a failed attempt', async (t) => {
-  const w = world(); t.after(w.cleanup);
+  const cfg = defaultPipeline(); cfg.roles.orchestrator.model = 'claude-opus-5-5'; cfg.roles.orchestrator.standin = 'claude-sonnet-5-5';
+  const w = world({ config: cfg }); t.after(w.cleanup);
   const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 12:40pm" };
   const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
   w.last('plan').end(QUOTA); await w.p.settled(id);
@@ -550,13 +556,13 @@ test('out of quota: the role\'s stand-in model first, a step\'s fallback engine 
 });
 
 test('out of quota on a review with no stand-in waits on a card; Retry runs the review again, not the step', async (t) => {
-  const cfg = defaultPipeline(); delete cfg.roles.orchestrator.standin;
+  const cfg = defaultPipeline(); delete cfg.roles.reviewer.fallback;
   const w = world({ config: cfg }); t.after(w.cleanup);
   const id = await approved(w, { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }] });
   await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
-  assert.equal(w.last('review').roleId, 'orchestrator');
+  assert.equal(w.last('review').roleId, 'reviewer');
   w.last('review').end({ ok: false, error: "You've hit your 5-hour limit · resets 12:40pm" }); await w.p.settled(id);
-  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /Orchestrator is out of quota .*Retry once it resets/);
+  assert.equal(w.job(id).state, 'blocked'); assert.match(w.card().data.reason, /Reviewer is out of quota .*Retry once it resets/);
   const works = w.runs.filter((r) => r.purpose === 'work').length;
   await answer(w, id, 'retry');
   assert.equal(w.runs.filter((r) => r.purpose === 'work').length, works, 'the step was not redone');
@@ -991,7 +997,8 @@ test('a question card raised before that change (resume "adapt") also carries on
 });
 
 test('orchestrator out of quota: stand-in then fallback engine, cloudRuns refunded, and check-change review falls back to an adjust card (job-b37d458dc6)', async (t) => {
-  const w = world(); t.after(w.cleanup);
+  const cfg = defaultPipeline(); cfg.roles.orchestrator.model = 'claude-opus-5-5'; cfg.roles.orchestrator.standin = 'claude-sonnet-5-5';
+  const w = world({ config: cfg }); t.after(w.cleanup);
   const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 11:50am (America/Chicago)" };
   const id = await approved(w);
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
@@ -1000,14 +1007,16 @@ test('orchestrator out of quota: stand-in then fallback engine, cloudRuns refund
   w.last('adapt').end(QUOTA); await w.p.settled(id); // Opus out -> Sonnet stand-in
   assert.deepEqual([w.last('adapt').roleId, w.last('adapt').model, w.last('adapt').standin], ['orchestrator', 'claude-sonnet-5-5', true]);
   assert.equal(w.job(id).counters.cloudRuns, cloudBefore, 'quota failure refunded its cloud run');
-  w.last('adapt').end(QUOTA); await w.p.settled(id); // Sonnet out too -> fallback role (reviewer on Codex)
-  assert.deepEqual([w.last('adapt').roleId, w.last('adapt').engine], ['reviewer', 'codex']);
+  w.last('adapt').end(QUOTA); await w.p.settled(id); // Sonnet out too -> fallback role (codexcoder on Codex)
+  assert.deepEqual([w.last('adapt').roleId, w.last('adapt').engine], ['codexcoder', 'codex']);
   assert.equal(w.job(id).counters.cloudRuns, cloudBefore, 'second quota failure also refunded');
-  // Fallback changes a step's check -> Claude is called to review it, hits quota -> user gets an adjust card instead of waiting for quota.
+  // Fallback changes a step's check -> reviewer (agy) reviews it, hits quota -> falls back to orchestrator (claude), hits quota -> user gets an adjust card instead of waiting for quota.
   await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Fix broken node --test folder check.', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: `node --test 'test/*.test.js'` }] }] });
+  assert.equal(w.last('review').roleId, 'reviewer');
+  w.last('review').end(QUOTA); await w.p.settled(id); // reviewer (agy) out -> orchestrator (claude)
   assert.equal(w.last('review').roleId, 'orchestrator');
   w.last('review').end(QUOTA); await w.p.settled(id); // Opus out -> Sonnet
-  w.last('review').end(QUOTA); await w.p.settled(id); // Sonnet out; reviewer (codex) can't review its own check change -> adjust card
+  w.last('review').end(QUOTA); await w.p.settled(id); // Sonnet out; no third engine -> adjust card
   assert.equal(w.job(id).state, 'awaiting_adjust_card');
   assert.equal(w.card().data.noReviewer, true); assert.match(w.card().data.why[0], /out of quota, so you decide/);
   await answer(w, id, 'approve');
@@ -1021,8 +1030,7 @@ test('quota block: drops Adjust the plan, refuses chat replan, preserves adaptTr
   const id = await approved(w);
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
   const triggerBefore = w.job(id).adaptTrigger;
-  w.last('adapt').end(QUOTA); await w.p.settled(id); // Opus -> Sonnet
-  w.last('adapt').end(QUOTA); await w.p.settled(id); // Sonnet -> blocked (transient)
+  w.last('adapt').end(QUOTA); await w.p.settled(id); // Sonnet (no standin, no fallback) -> blocked (transient)
   assert.equal(w.job(id).state, 'blocked');
   assert.deepEqual(w.card().choices, ['retry', 'cancel'], 'no Adjust the plan on a quota block');
   assert.equal(w.card().data.transient, true);
