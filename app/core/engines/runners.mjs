@@ -16,10 +16,11 @@ const onPath = (name) => (process.env.PATH ?? '').split(':').some((d) => d && ex
 export const RUNNER_INFO = {
   'direct-local': { label: 'Local model', klass: 'local', attach: 'text', note: 'Direct local model connection through the Neon gateway.' },
   // attach = how an attached file reaches the engine (see chat/manager.mjs #attachmentBlock): native = image and PDF content blocks,
-  // path = images shown, other files at a read-only path inside its sandbox, text = text and PDF text only (cannot see images)
+  // path = images shown, other files at a read-only path inside its sandbox, text = text and PDF text only (cannot see images),
+  // vision = like text, but images are shown too; only while the engine runs on the local model (chat/manager.mjs falls back to text otherwise)
   'claude-code': { label: 'Claude', klass: 'cloud', attach: 'native', note: 'Fast. Same tools and access as the others; shows its thinking summary; cannot touch private data. Sees images and PDFs.' },
   codex: { label: 'Codex', klass: 'cloud', attach: 'path', note: 'Cloud. Same tools and access as the others; cannot touch private data. Sees images, reads other files.' },
-  opencode: { label: 'OpenCode', klass: 'local', attach: 'text', note: 'On the local model it is private; with a cloud model picked in Engine roles it counts as cloud. Reads text and PDF text; cannot see images.' },
+  opencode: { label: 'OpenCode', klass: 'local', attach: 'vision', note: 'On the local model it is private; with a cloud model picked in Engine roles it counts as cloud. Reads text and PDF text; sees images only on the local model.' },
   qwen: { label: 'Qwen', klass: 'cloud', attach: 'text', note: 'Cloud, or private on a local/ model (it then counts as local, like OpenCode). Runs in the engines container with the same tools and access as the others. Reads text and PDF text; cannot see images.' },
   agy: { label: 'Antigravity', klass: 'cloud', attach: 'text', note: "Google's Antigravity CLI. Cloud only. Runs in the engines container with the same tools and access as the others; its own run_command shows as the shell chip. Reads text and PDF text; cannot see images." },
 };
@@ -124,8 +125,9 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
         'claude-code': claude,
         codex: remote((launch) => new CodexAppRunner({ launch }), (_bin, args, { files = [] }) => ({ bin: 'codex', args, env: { CODEX_HOME: codexHome, LANG: 'C.UTF-8' },
           files: [{ path: `${codexHome}/config.toml`, b64: b64(codexToml), keep: true }, ...files.map((f) => ({ path: f }))] })),
-        opencode: remote((launch) => new OpenCodeV2Runner({ launch, model: ocDefault }), (_bin, args) => ({ bin: 'opencode-bridge', args,
-          env: { OPENCODE_CONFIG: ocConfig, XDG_CONFIG_HOME: `${ocHome}/config`, XDG_CACHE_HOME: `${ocHome}/cache`, LANG: 'C.UTF-8' }, files: [{ path: ocConfig, b64: b64(ocJson), keep: true }] })),
+        // files: this turn's image paths (strings, as the Codex launcher gets them), copied into the engines container for the run and removed after it.
+        opencode: remote((launch) => new OpenCodeV2Runner({ launch, model: ocDefault }), (_bin, args, { files = [] } = {}) => ({ bin: 'opencode-bridge', args,
+          env: { OPENCODE_CONFIG: ocConfig, XDG_CONFIG_HOME: `${ocHome}/config`, XDG_CACHE_HOME: `${ocHome}/cache`, LANG: 'C.UTF-8' }, files: [{ path: ocConfig, b64: b64(ocJson), keep: true }, ...files.map((f) => ({ path: f }))] })),
         qwen: remote((launch) => new QwenRunner({ launch, model: '' }), qwenLaunch),
         agy: remote((launch) => new AgyRunner({ launch }), agyLaunch),
       };
@@ -170,7 +172,8 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
   };
   if (engines) Object.assign(available, remoteAvail(engines.status));
   const order = localModel?.runner === 'direct' ? ['direct-local', 'claude-code', 'codex', 'opencode', 'qwen', 'agy'] : ['claude-code', 'codex', 'opencode', 'qwen', 'agy', 'direct-local'];
-  const info = order.map((id) => ({ id, ...RUNNER_INFO[id], ...available[id] }));
+  // Only the engines-container OpenCode (the v2 bridge) hands images to the model; the in-shell OpenCode runner cannot, so it stays text-only.
+  const info = order.map((id) => ({ id, ...RUNNER_INFO[id], ...(id === 'opencode' && !engines ? { attach: 'text' } : {}), ...available[id] }));
   // Docker: the engines' sign-ins can change at any time (./neon login codex), so the shell re-reads the agent's status and updates these rows in place.
   const refresh = (st) => { const a = remoteAvail(st); for (const row of info) if (a[row.id]) { delete row.reason; Object.assign(row, a[row.id]); } };
   return { factories, forSession, forRun, info, refresh, claudeTools: ['mcp__shell'] };

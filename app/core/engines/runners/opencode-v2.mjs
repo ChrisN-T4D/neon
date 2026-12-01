@@ -26,11 +26,13 @@ export class OpenCodeV2Runner {
     this.model = model; this.launch = launch; this.env = env; this.klass = klassOfModel(model);
   }
 
-  start({ prompt, cwd = process.cwd(), session, workspace, dataClass = 'normal', systemPrompt, resume, model, spawnImpl = spawn }) {
+  start({ prompt, cwd = process.cwd(), session, workspace, dataClass = 'normal', systemPrompt, resume, model, attachments = [], spawnImpl = spawn }) {
     const chosen = model || this.model, klass = klassOfModel(chosen);
     checkPolicy({ id: this.id, klass }, { dataClass });
     const emit = makeEmitter({ runnerId: this.id, klass, session, workspace, dataClass });
-    const L = this.launch ? this.launch('opencode-bridge', []) : { bin: 'opencode-bridge', args: [] };
+    // Images go to OpenCode only while it runs on the local model (Strata reads them); on a cloud model they are never sent, whatever the caller passed.
+    const images = klass === 'local' ? attachments.filter((a) => a.kind === 'image' && a.path) : [];
+    const L = this.launch ? this.launch('opencode-bridge', [], { files: images.map((a) => a.path) }) : { bin: 'opencode-bridge', args: [] };
     const child = spawnImpl(L.bin, L.args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], ...((L.env ?? this.env) ? { env: L.env ?? this.env } : {}) });
     const q = new EventQueue();
     q.push(emit('run.started', { runner: 'opencode', ...(chosen ? { model: chosen } : {}) }));
@@ -64,7 +66,7 @@ export class OpenCodeV2Runner {
       else finish(emit('run.error', errorData(`OpenCode bridge stopped (${code ?? signal ?? 'unknown'}): ${stderr.slice(-300)}`, { source: 'runner', exitCode: code })));
     });
     child.stdin.on('error', () => {});
-    child.stdin.write(`${JSON.stringify({ type: 'start', prompt: resume ? prompt : withInstructions(systemPrompt, prompt), cwd, resume, model: chosen })}\n`);
+    child.stdin.write(`${JSON.stringify({ type: 'start', prompt: resume ? prompt : withInstructions(systemPrompt, prompt), cwd, resume, model: chosen, ...(images.length ? { attachments: images.map(({ name, mime, path }) => ({ name, mime, path })) } : {}) })}\n`);
     return {
       id: `${this.id}-${Date.now().toString(36)}`, events: q,
       steer(text) {

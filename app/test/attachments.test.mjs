@@ -32,9 +32,9 @@ function fakeRunnerFactory(log, rid) {
       return { events: q, steer() {}, cancel() {} };
     } });
 }
-async function boot() {
+async function boot(extraInfo = []) {
   const log = [], dir = mkdtempSync(join(tmpdir(), 'att-')), attachments = new AttachmentStore({ dir });
-  const info = [{ id: 'claude-code', label: 'Claude', klass: 'cloud', attach: 'native', ok: true }, { id: 'codex', label: 'Codex', klass: 'cloud', attach: 'path', ok: true }, { id: 'opencode', label: 'OpenCode', klass: 'local', attach: 'text', ok: true }];
+  const info = [{ id: 'claude-code', label: 'Claude', klass: 'cloud', attach: 'native', ok: true }, { id: 'codex', label: 'Codex', klass: 'cloud', attach: 'path', ok: true }, { id: 'opencode', label: 'OpenCode', klass: 'local', attach: 'text', ok: true }, ...extraInfo];
   const srv = createSessionServer({ dir, attachments, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, 'cl-1': { user: 'c', kind: 'agent', class: 'cloud' }, 'ag-mcp': { user: 'x', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } },
     chat: ({ publish, history }) => new ChatManager({ publish, history, attachments, runnerFactories: Object.fromEntries(info.map((r) => [r.id, fakeRunnerFactory(log, r.id)])), runnerInfo: info, persona: 'PERSONA', dir, cwd: dir }) });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${srv.address().port}`;
@@ -202,4 +202,43 @@ test('a chat holds up to the per-chat cap of uploads, then says why and how to m
   for (let i = 0; i < LIMITS.perSession; i++) s.save({ bytes: Buffer.from(`note ${i}`), name: `n${i}.txt` });
   assert.throws(() => s.save({ bytes: Buffer.from('one more'), name: 'x.txt' }), (e) => e.status === 429 && /14 days/.test(e.message) && new RegExp(String(LIMITS.perSession)).test(e.message));
   now += 15 * 86400e3; assert.equal(s.sweep(14), LIMITS.perSession); assert.ok(s.save({ bytes: Buffer.from('fresh'), name: 'y.txt' }).id, 'room again after the 14 day sweep');
+});
+
+test('vision (OpenCode on the local model): the image is handed over and the prompt says it is shown; text files still go inline', async () => {
+  const t = await boot([{ id: 'oc-vision', label: 'OpenCode', klass: 'local', attach: 'vision', ok: true }]);
+  const img = (await t.upload('ui-1', 'chart.png', PNG)).body, txt = (await t.upload('ui-1', 'notes.csv', Buffer.from('a,b\n1,2\n'))).body;
+  const r = await t.call('ui-1', 'POST', '/chat/send', { text: 'what is this?', runner: 'oc-vision', attachments: [img.id, txt.id] }); assert.equal(r.status, 202); await t.settle();
+  const run = t.log[0];
+  assert.deepEqual(run.attachments.map((a) => [a.kind, a.name]), [['image', 'chart.png']], 'only the image is handed over as a file'); assert.ok(existsSync(run.attachments[0].path));
+  assert.match(run.prompt, /"chart\.png".*shown to you as an image/s); assert.doesNotMatch(run.prompt, /You cannot see images/);
+  assert.match(run.prompt, /a,b\n1,2/, 'the text file is inline, as for the text-only local engine');
+  const user = (await t.tail('ui-1')).find((e) => e.type === 'message' && e.data.role === 'user');
+  assert.equal(user.data.attachments.find((a) => a.id === img.id).note, undefined, 'no "cannot see images" note on the screen');
+  t.close();
+});
+
+test('vision on an engine that counts as cloud (OpenCode with a cloud model in Engine roles) falls back to text: no image is sent', async () => {
+  const t = await boot([{ id: 'oc-cloud', label: 'OpenCode', klass: 'cloud', attach: 'vision', ok: true }]);
+  const img = (await t.upload('ui-1', 'chart.png', PNG)).body;
+  const r = await t.call('ui-1', 'POST', '/chat/send', { text: 'what is this?', runner: 'oc-cloud', attachments: [img.id] }); assert.equal(r.status, 202); await t.settle();
+  const run = t.log[0];
+  assert.equal(run.attachments, undefined, 'no file is handed over'); assert.match(run.prompt, /"chart\.png".*You cannot see images/s);
+  t.close();
+});
+
+test('the engines-container OpenCode gets image paths as plain files on the local model, and none on a cloud model', async () => {
+  const { buildChatRunners } = await import('../core/engines/runners.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data'), spawned = [];
+  const engines = { status: { opencode: { installed: true } }, spawn: (bin, args, opts) => { const c = fakeChild(); let sent = ''; c.stdin.on('data', (d) => { sent += d; }); spawned.push({ bin, opts, sent: () => sent }); return c; } };
+  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, localModel: { baseUrl: 'http://local/v1', model: 'm' }, engines, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } }, toolNames: [] });
+  assert.equal(r.info.find((i) => i.id === 'opencode').attach, 'vision');
+  const atts = [{ kind: 'image', name: 'a.png', mime: 'image/png', path: '/up/main/a.png' }, { kind: 'pdf', name: 'b.pdf', mime: 'application/pdf', path: '/up/main/b.pdf' }];
+  r.factories.opencode().start({ prompt: 'p', attachments: atts });
+  const local = spawned[0], files = local.opts.files.map((f) => f.path);
+  assert.ok(files.every((f) => typeof f === 'string'), `file paths are strings: ${JSON.stringify(files)}`);
+  assert.ok(files.includes('/up/main/a.png') && !files.includes('/up/main/b.pdf'), 'the image is copied in, the PDF is not');
+  assert.deepEqual(JSON.parse(local.sent().trim()).attachments, [{ name: 'a.png', mime: 'image/png', path: '/up/main/a.png' }]);
+  r.factories.opencode().start({ prompt: 'p', model: 'openrouter/some-cloud-model', attachments: atts });
+  const cloud = spawned[1];
+  assert.ok(!cloud.opts.files.some((f) => f.path.startsWith('/up/')), 'a cloud model gets no image file'); assert.equal(JSON.parse(cloud.sent().trim()).attachments, undefined);
 });
