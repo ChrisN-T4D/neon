@@ -244,7 +244,7 @@ export class ChatManager {
     let rid = requested, meta = { role: 'explicit pick', model: '', klass: null }; // meta: which role (and model) this turn runs as; an explicit pick uses the engine's own default model
     if (requested === 'auto') {
       let snapshot = {}; try { snapshot = this.routing() ?? {}; } catch {}
-      const available = Object.fromEntries(['claude-code', 'codex', 'opencode', 'direct-local'].map((id) => [id, !!this.runnerFactories[id] && this.runnerInfo.find((r) => r.id === id)?.ok !== false]));
+      const available = Object.fromEntries(['claude-code', 'codex', 'agy', 'opencode', 'direct-local'].map((id) => [id, !!this.runnerFactories[id] && this.runnerInfo.find((r) => r.id === id)?.ok !== false]));
       const reasons = Object.fromEntries(this.runnerInfo.filter((r) => r.ok === false && r.reason).map((r) => [r.id, r.reason]));
       let roles = null; try { roles = this.roles(); } catch {} // a saved change in Settings is read here, so it applies to this very turn
       const decision = route({ ...snapshot, text, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode' });

@@ -16,7 +16,7 @@ import { cloudFlag } from '../chat/jobs.mjs';
 import { ENGINE_LABEL, ENGINE_OF, RUNNER_OF, LOCAL_MODEL, defaultConfig, effectiveModel, resolveRole, routeLine } from './engine-roles.mjs';
 export { HARD, GRUNT, cloudFlag, gruntLabel, classify } from '../chat/jobs.mjs';
 
-export const LOCAL = 'opencode', CLAUDE = 'claude-code', CODEX = 'codex';
+export const LOCAL = 'opencode', CLAUDE = 'claude-code', CODEX = 'codex', AGY = 'agy';
 export const DEFAULTS = { hot: 90, stickyMargin: 15, fitBonus: 8, maxLocalWaiting: 1, maxGruntChars: 2000 };
 const FIT_CLAUDE = /\b(refactor\w*|across|repo|codebase|multi-?file|investigate|plan|design|architect\w*|agent\w*)\b/i; // my judgement, not a benchmark: broad agentic work suits Claude
 const FIT_CODEX = /\b(review|diff|patch|fix (this|the) (function|bug|test)|small|focused|one file|single file)\b/i; // focused edits and review suit Codex
@@ -28,7 +28,7 @@ export function spent(u) {
   return v.length ? Math.max(...v) : null;
 }
 const show = (u) => (u ? [u.session ? `session ${u.session.pct}%` : null, u.weekly ? `week ${u.weekly.pct}%` : null].filter(Boolean).join(', ') || 'no reading' : 'no reading');
-const name = (id) => ({ [CLAUDE]: 'Claude', [CODEX]: 'Codex', [LOCAL]: 'the local model' })[id] ?? id;
+const name = (id) => ({ [CLAUDE]: 'Claude', [CODEX]: 'Codex', [AGY]: 'Antigravity', [LOCAL]: 'the local model' })[id] ?? id;
 
 // input: { text, want, current, last, heldStudent, available: {id: true|false}, usage: {[CLAUDE]:u, [CODEX]:u}, queue: {paused, lanes:[{id,running:[],waiting}]}|null,
 //          roles: the role table (default: the tracked defaults), reasons: { [id]: why it is unavailable } }
@@ -69,10 +69,11 @@ export function route(input, opts = {}) {
     }
   }
 
-  const cloud = [CLAUDE, CODEX].filter(ok);
+  const cloud = [CLAUDE, CODEX, ...(available[AGY] === true ? [AGY] : [])].filter(ok);
   const live = cloud.filter((id) => (spent(usage[id]) ?? 0) < o.hot);
+  const readings = () => cloud.map((id) => `${name(id)} ${show(usage[id])}`).join('; ');
   if (!live.length) {
-    if (ok(privateRunner) && brokerUp !== false) return pick(privateRunner, role, '', `${why}; both cloud plans are nearly spent (Claude ${show(usage[CLAUDE])}; Codex ${show(usage[CODEX])}), so the local model`, { kind: rr.source, klass: 'local' });
+    if (ok(privateRunner) && brokerUp !== false) return pick(privateRunner, role, '', `${why}; ${cloud.length === 2 ? 'both' : 'all'} cloud plans are nearly spent (${readings()}), so the local model`, { kind: rr.source, klass: 'local' });
     return cloud.length ? pick(cloud.sort((a, b) => (spent(usage[a]) ?? 50) - (spent(usage[b]) ?? 50))[0], role, '', `${why}; every engine is nearly spent; least spent cloud plan`, { kind: rr.source }) : { error: 'no assistant is available', auto: true };
   }
 
@@ -83,11 +84,11 @@ export function route(input, opts = {}) {
     if (id === CODEX && FIT_CODEX.test(text)) v += o.fitBonus;
     return v;
   };
-  const ranked = [...live].sort((a, b) => score(b) - score(a) || (a === CLAUDE ? -1 : 1)); // a tie goes to Claude, the long-standing default
+  const ranked = [...live].sort((a, b) => score(b) - score(a) || (a === CLAUDE ? -1 : b === CLAUDE ? 1 : a === CODEX ? -1 : 1)); // a tie goes to Claude, then Codex, then Antigravity
   let best = ranked[0], sticky = false;
   if (last && live.includes(last) && last !== best && score(best) - score(last) <= o.stickyMargin) { best = last; sticky = true; } // switching engines costs a catch-up
   const because = live.length === 1 ? `${name(best)} (the other plan is nearly spent)`
-    : sticky ? `${name(best)}, staying put (headroom close enough: Claude ${show(usage[CLAUDE])}; Codex ${show(usage[CODEX])})`
-      : `${name(best)} has more headroom (Claude ${show(usage[CLAUDE])}; Codex ${show(usage[CODEX])})`;
+    : sticky ? `${name(best)}, staying put (headroom close enough: ${readings()})`
+      : `${name(best)} has more headroom (${readings()})`;
   return pick(best, role, '', `${why}; ${forcedCloud ? 'you asked for the cloud, so ' : ''}${typeof busyNote === 'string' ? `${busyNote}, so ` : ''}${because}`, { kind: forcedCloud ? 'cloud-flag' : rr.source });
 }
