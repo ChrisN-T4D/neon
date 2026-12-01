@@ -166,11 +166,14 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .pj-chat > * {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 0 !important;
+  height: 0 !important;
+  max-height: 100%;
 }
 
 .pj-panes {
@@ -492,8 +495,8 @@
   .pj-seg { display: flex; gap: 4px; margin-left: auto; }
   .pj-seg button { min-height: 40px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
   .pj-seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-  .pj-body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 8px; gap: 8px; grid-template-rows: none; }
-  .pj-chat, .pj-panes { flex: 1; min-height: 0; }
+  .pj-body { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; overflow: hidden; padding: 8px; gap: 8px; grid-template-rows: none; }
+  .pj-chat, .pj-panes { flex: 1 1 0; min-height: 0; overflow: hidden; }
   .pj-body[data-seg="chat"] .pj-panes { display: none; }
   .pj-body:not([data-seg="chat"]) .pj-chat { display: none; }
   .pj-body[data-seg="work"] .pj-panebar, .pj-body[data-seg="repo"] .pj-panebar { display: none; }
