@@ -83,3 +83,20 @@ test('plan lint: a check whose double quotes the shell expands can never match, 
   assert.deepEqual(checkPlan(plan(`grep -nF 'KEY: \${KEY:-flash}' docker-compose.yml`), { pipeline: defaultPipeline() }).errors, []);
   assert.match(checkPlan(plan('npm test', [{ type: 'command', run: 'grep -q "$X" a' }]), { pipeline: defaultPipeline() }).errors[0], /^A final check: in `grep -q "\$X" a`/);
 });
+
+test('plan lint: node --test with a folder path fails on Node 22 (MODULE_NOT_FOUND), so the plan goes back (job b37d458dc6)', async () => {
+  const { checkPlan, nodeTestArgs, nodeTestDirArgs } = await import('../core/pipeline/contracts.mjs');
+  const { defaultPipeline } = await import('../core/pipeline/config.mjs');
+  assert.deepEqual(nodeTestArgs('node --test railway/strata/test/'), ['railway/strata/test/']);
+  assert.deepEqual(nodeTestDirArgs('node --test railway/strata/test/'), ['railway/strata/test/']);
+  assert.deepEqual(nodeTestDirArgs(`node --test 'railway/strata/test/*.test.mjs'`), []);
+  assert.deepEqual(nodeTestDirArgs('node --import tsx --test services/common/test/notifier.test.ts'), []);
+  assert.deepEqual(nodeTestDirArgs('node --test 2>&1'), []);
+  const step = (run) => ({ id: 's1', kind: 'code1', title: 't', spec: 's', files: ['a.mjs'], checks: [{ type: 'command', run }] });
+  const plan = (run, fin = []) => ({ goal: 'g', repo: '/home/owner/demo', ship: { profile: 'demo' }, steps: [step(run)], final_checks: fin });
+  const bad = checkPlan(plan('node --test railway/strata/test/', [{ type: 'command', run: 'node --test railway/strata/test/' }]), { pipeline: defaultPipeline() });
+  assert.equal(bad.errors.length, 2);
+  assert.match(bad.errors[0], /^Step s1: .*cannot take a folder \(railway\/strata\/test\/\) on Node 22.*node --test 'railway\/strata\/test\/\*\.test\.mjs'$/);
+  assert.match(bad.errors[1], /^A final check: .*cannot take a folder \(railway\/strata\/test\/\)/);
+  assert.deepEqual(checkPlan(plan(`node --test 'railway/strata/test/*.test.mjs'`), { pipeline: defaultPipeline() }).errors, []);
+});

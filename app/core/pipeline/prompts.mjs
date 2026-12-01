@@ -42,6 +42,7 @@ export function promptFor(purpose, { job, task, role }) {
 - Every step lists the files it may change (paths relative to the repo root). A code1 step lists exactly one file; use codeN for several. A step can change only its listed files.
 - Every step needs a check that proves it worked: a command Neon runs from the repo root (a test or build), or "nonempty". Code steps need at least one command check. Write the tests as steps too when they don't exist.
 - Check commands already run in a shell. To look for text that contains $ (like \${VAR:-default}), use single quotes and grep -F, with no sh -c wrapper: inside double quotes the shell would replace it first.
+- For \`node --test\`, pass test file paths or a quoted glob (for example \`node --test 'dir/*.test.mjs'\`), never a folder path: Node 22 fails with MODULE_NOT_FOUND on a folder.
 - Steps run in order; depends_on names earlier steps only.
 - final_checks run once every step has passed (for example the full test suite). They are the definition of done: once the user approves the plan, only they can change them.
 - scope (optional) says where the job may work: folders ending in "/" and single files. Inside it the plan can be adjusted as the job goes without asking the user again (a step added or split, a file added), so give it the room the job will need, and no more. Without it, the scope is the folders of the files your steps change.

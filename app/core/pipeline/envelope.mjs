@@ -11,7 +11,8 @@ import { classify } from '../policy/classify.mjs';
 export { scopeOf, inScope, scopeEntryOk } from './contracts.mjs';
 
 const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh']);
-const SKIP = new Set(['!', 'true', 'false', 'test', '[', '[[', 'command', 'exec', 'time', 'env', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', '{', '}', '(', ')']);
+const BUILTINS = new Set(['cd', 'true', 'false', 'test', '[', '[[']);
+const SKIP = new Set(['!', 'command', 'exec', 'time', 'env', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'for', '{', '}', '(', ')']);
 
 // Split a command into its simple commands (at && || ; | and newlines, outside quotes), each as words with the quotes taken
 // off. Enough to see which programs it runs; it never runs anything. null when the quotes don't close.
@@ -41,9 +42,9 @@ export function programsOf(cmd, depth = 0) {
   const out = new Set();
   for (const seg of segs) {
     const argv = seg.filter((a) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(a) && !/^\d*[<>]/.test(a));
-    if (argv[0] === 'cd') continue;
+    if (BUILTINS.has(argv[0])) continue;
     let i = 0; while (i < argv.length && SKIP.has(argv[i])) i += 1;
-    const prog = argv[i]; if (!prog || prog === 'cd') continue;
+    const prog = argv[i]; if (!prog || BUILTINS.has(prog)) continue;
     if (SHELLS.has(posix.basename(prog))) {
       const ci = argv.findIndex((a, k) => k > i && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       if (ci < 0 || depth >= 2 || argv[ci + 1] == null) return null;

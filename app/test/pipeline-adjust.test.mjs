@@ -22,6 +22,7 @@ test('envelope: the programs a check runs, read through sh -c; the scope a plan 
   assert.deepEqual([...programsOf(`sh -c "! grep -niE 'a|b' x.py"`)], ['grep']);
   assert.deepEqual([...programsOf(`sh -c "if python3 -c 'import pytest' 2>/dev/null; then python3 -m pytest -q; fi"`)], ['python3']);
   assert.deepEqual([...programsOf('cd sso && FOO=1 node x.js 2>&1 | tail -5')].sort(), ['node', 'tail']);
+  assert.deepEqual([...programsOf('test -f a.sh && test -x b.sh && [ -d c ]')], [], 'test/[ flags are not treated as program names');
   assert.equal(programsOf(`sh -c 'unterminated`), null);
   assert.deepEqual([...programsOfAll(['npm test', `sh -c 'grep -q x a'`])].sort(), ['grep', 'npm']);
   assert.equal(commandInEnvelope(`sh -c 'grep -c x a'`, new Set(['grep'])), null);
@@ -53,6 +54,8 @@ test('adjustments: inside the envelope they just apply; outside it, or a weaker 
   assert.deepEqual(r.checkChanges, [], 'a check added, none removed: stricter, so no review');
   r = ok([{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: `sh -c 'grep -n "K: \${K:-x}" a'` }] }]);
   assert.match(r.errors.join(' '), /the shell replaces \$\{K:-x\}/, 'the plan lint holds for adjustments too');
+  r = ok([{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: 'node --test test/' }] }]);
+  assert.match(r.errors.join(' '), /cannot take a folder \(test\/\)/, 'node --test folder lint holds for adjustments too');
   r = ok([{ type: 'change_done', final_checks: [{ type: 'command', run: 'node --test' }], why: 'w' }]);
   assert.deepEqual(r.card.finalChecks.map((c) => c.run), ['node --test']);
   assert.match(ok([{ type: 'give_up', why: 'w' }, { type: 'retry', step: 's1' }]).errors.join(' '), /go alone/);

@@ -195,4 +195,8 @@ test('the chat says when a job goes local because of student data; a card after 
   w.chat.card({ id: 'pcard-r2', job: { ...job, local: false }, kind: 'blocked', data: { reason: 'The re-plan of step s1 failed', repeat: 1, after: 'retry', lane: 'job' }, choices: ['replan', 'cancel'] });
   const c = w.of('ask.question').at(-1).data;
   assert.deepEqual(c.options, ['Adjust the plan', 'Cancel the job'], 'a job with a plan adjusts it'); assert.equal(c.details[0], 'Retry already ran this again and it ended the same way, so it\'s off.');
+  w.chat.card({ id: 'pcard-q', job: { ...job, local: false }, kind: 'blocked', data: { reason: 'Orchestrator is out of quota. Retry once it resets.', transient: true, lane: 'job' }, choices: ['retry', 'cancel'] });
+  const q = w.of('ask.question').at(-1).data;
+  assert.deepEqual(q.options, ['Retry', 'Cancel the job'], 'a quota card offers Retry or Cancel, never Adjust the plan');
+  assert.equal(q.details[0], 'Retry picks it up where it stopped once the quota resets.');
 });

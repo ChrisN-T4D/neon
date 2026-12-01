@@ -89,7 +89,8 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       case 'blocked': {
         const fix = (data.lane ?? job.lane) === 'fix', replan = fix ? 'Make it a job plans it properly, with this error in hand.' : data.whole ? 'Re-plan sends the error to the orchestrator for a new plan; you approve that plan before anything runs.' : 'Adjust the plan gives the orchestrator the error to work around, inside what you approved.';
         return { question: cut(`${fix ? 'Fix' : 'Job'} ${j} is stuck: ${data.reason ?? ''}`, 400),
-          details: data.repeat ? [data.after === 'retry' ? 'Retry already ran this again and it ended the same way, so it\'s off.' : `Retry gave the same error straight away${data.repeat > 1 ? ` (${data.repeat + 1} times)` : ''}, so it's off: retrying can't fix this.`, replan, 'Or type what should change.']
+          details: data.transient ? ['Retry picks it up where it stopped once the quota resets.', 'Nothing else was lost while waiting.']
+            : data.repeat ? [data.after === 'retry' ? 'Retry already ran this again and it ended the same way, so it\'s off.' : `Retry gave the same error straight away${data.repeat > 1 ? ` (${data.repeat + 1} times)` : ''}, so it's off: retrying can't fix this.`, replan, 'Or type what should change.']
             : ['Retry picks it up where it stopped (for something that may pass now: a quota, a lock, a service that was down).', replan, 'Or type what should change.'] };
       }
       case 'diff': return { question: cut(`Quick fix ready: ${data.change ?? job.request.text}`, 400),

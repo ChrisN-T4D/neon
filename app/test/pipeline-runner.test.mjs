@@ -989,3 +989,63 @@ test('a question card raised before that change (resume "adapt") also carries on
   await w2.p.answer(id, w2.card().id, 'retry'); await w2.p.settled(id);
   assert.deepEqual([w2.job(id).state, w2.last('work')?.step, w2.runs.filter((r) => r.purpose === 'adapt').length], ['executing', 's1', adapts]);
 });
+
+test('orchestrator out of quota: stand-in then fallback engine, cloudRuns refunded, and check-change review falls back to an adjust card (job-b37d458dc6)', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 11:50am (America/Chicago)" };
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  assert.equal(w.job(id).state, 'adapting');
+  const cloudBefore = w.job(id).counters.cloudRuns; // Opus adapt run is in flight (already counted once)
+  w.last('adapt').end(QUOTA); await w.p.settled(id); // Opus out -> Sonnet stand-in
+  assert.deepEqual([w.last('adapt').roleId, w.last('adapt').model, w.last('adapt').standin], ['orchestrator', 'claude-sonnet-5-5', true]);
+  assert.equal(w.job(id).counters.cloudRuns, cloudBefore, 'quota failure refunded its cloud run');
+  w.last('adapt').end(QUOTA); await w.p.settled(id); // Sonnet out too -> fallback role (reviewer on Codex)
+  assert.deepEqual([w.last('adapt').roleId, w.last('adapt').engine], ['reviewer', 'codex']);
+  assert.equal(w.job(id).counters.cloudRuns, cloudBefore, 'second quota failure also refunded');
+  // Fallback changes a step's check -> Claude is called to review it, hits quota -> user gets an adjust card instead of waiting for quota.
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Fix broken node --test folder check.', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: `node --test 'test/*.test.js'` }] }] });
+  assert.equal(w.last('review').roleId, 'orchestrator');
+  w.last('review').end(QUOTA); await w.p.settled(id); // Opus out -> Sonnet
+  w.last('review').end(QUOTA); await w.p.settled(id); // Sonnet out; reviewer (codex) can't review its own check change -> adjust card
+  assert.equal(w.job(id).state, 'awaiting_adjust_card');
+  assert.equal(w.card().data.noReviewer, true); assert.match(w.card().data.why[0], /out of quota, so you decide/);
+  await answer(w, id, 'approve');
+  assert.deepEqual([w.job(id).state, w.job(id).plan.version, w.last('work').step], ['executing', 2, 's1']);
+});
+
+test('quota block: drops Adjust the plan, refuses chat replan, preserves adaptTrigger, and upgrades saved cards on restart (job-b37d458dc6)', async (t) => {
+  const cfg = defaultPipeline(); cfg.roles.orchestrator.fallback = '';
+  const w = world({ config: cfg }); t.after(w.cleanup);
+  const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 11:50am" };
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  const triggerBefore = w.job(id).adaptTrigger;
+  w.last('adapt').end(QUOTA); await w.p.settled(id); // Opus -> Sonnet
+  w.last('adapt').end(QUOTA); await w.p.settled(id); // Sonnet -> blocked (transient)
+  assert.equal(w.job(id).state, 'blocked');
+  assert.deepEqual(w.card().choices, ['retry', 'cancel'], 'no Adjust the plan on a quota block');
+  assert.equal(w.card().data.transient, true);
+  await assert.rejects(w.p.answer(id, w.card().id, 'replan'), /isn't a choice on this blocked card/);
+  await assert.rejects(w.p.replan(id, { note: 'try again' }), /waiting for quota to reset/);
+  assert.deepEqual(w.job(id).adaptTrigger, triggerBefore, 'adaptTrigger stays intact');
+  // A legacy quota card saved before this fix (with replan still in choices) drops replan after a restart.
+  const file = join(w.dir, 'jobs', id, 'state.json'), st = JSON.parse(readFileSync(file, 'utf8'));
+  delete st.blocked.transient; delete st.card.data.transient; st.card.choices = ['retry', 'replan', 'cancel'];
+  writeFileSync(file, JSON.stringify(st));
+  const w2 = world({ dir: w.dir, clock: w.clock, config: cfg }); await w2.p.resumeAll(); await w2.p.settled(id);
+  assert.deepEqual([w2.card().choices, w2.card().data.transient], [['retry', 'cancel'], true]);
+});
+
+test('ask_user does not consume the job\'s adjustment budget', async (t) => {
+  const w = world({ config: Object.assign(defaultPipeline(), { adjust: 1 }) }); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Need clarification.', actions: [{ type: 'ask_user', question: 'Use v2?' }] });
+  assert.equal(w.job(id).counters.adjustments, 0, 'asking the user did not spend an adjustment');
+  await answer(w, id, 'retry');
+  // Next real failure still gets its automatic adjustment instead of immediately hitting the cap.
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  assert.equal(w.job(id).state, 'adapting');
+  assert.equal(w.job(id).counters.adjustments, 1);
+});

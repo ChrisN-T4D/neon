@@ -121,13 +121,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const finishRun = (job) => { if (job.run) { keyring.revokeRun(job.run.id); handles.delete(job.run.id); job.run = null; } };
   // A run cut off by the job itself (stopped, blocked, cancelled, turned into a job): its key goes and the engine is told to stop.
   const stopRun = (job) => { const h = job.run && handles.get(job.run.id); finishRun(job); try { h?.cancel?.(); } catch (e) { log(`pipeline ${job.id}: cancel failed: ${e.message}`); } };
-  async function dispatch(job, purpose, { role, step = null, task = {}, standin = false }) {
+  async function dispatch(job, purpose, { role, step = null, task = {}, standin = false, quotaFallback = false, primaryRole = null }) {
     const cfg = cfgOf(job), roleId = roleFor(job, role);
     if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
     const r = cfg.roles[roleId], eng = ENGINES[r.engine];
     // A planner is told which service credentials it may name in needs.credentials (names and allowed commands; never a value).
     if (purpose === 'plan' && !task.replan) { try { task = { ...task, credentials: ports.credentialsFor?.(eng.cls) ?? [] }; } catch { /* the plan just can't name any */ } }
-    const hold = { purpose, role, step: step?.id ?? null, task, ...(standin ? { standin: true } : {}) };
+    const hold = { purpose, role, step: step?.id ?? null, task, ...(standin ? { standin: true } : {}), ...(quotaFallback ? { quotaFallback: true } : {}), ...(primaryRole ? { primaryRole } : {}) };
     if (eng.cls === 'cloud' && job.counters.cloudRuns + 1 > job.budget.cloud) return askBudget(job, 'cloud', hold);
     if (overTime(job)) return askBudget(job, 'hours', hold);
     if (eng.cls === 'cloud') job.counters.cloudRuns += 1;
@@ -136,7 +136,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const fence = edits ? { device: job.worktree.device, root: job.worktree.root, symlinks: job.worktree.symlinks ?? [], files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
     const model = standin && r.standin ? r.standin : r.model;
     job.counters.runs = (job.counters.runs ?? 0) + 1; // a block that comes back with no run in between is the same error again (block)
-    const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}) };
+    const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}), ...(quotaFallback ? { quotaFallback: true } : {}), ...(primaryRole ? { primaryRole } : {}) };
     const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence, worktree: job.worktree ? { root: job.worktree.root, repo: job.worktree.repo ?? job.repo } : null, lift: liftOf(job), credentials: edits ? job.grant?.credentials ?? null : null });
     job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model, step: run.step, ...(standin ? { standin: true } : {}) }); save(job);
     let handle;
@@ -156,11 +156,30 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const why = `the run ended without ${({ plan: 'submit_plan', work: 'submit_result', fix: 'submit_result', review: 'submit_review', accept: 'submit_acceptance', scope: 'submit_scope', adapt: 'submit_adjust' })[run.purpose]}${res?.error ? ` (${tail(res.error, 300)})` : ''}${run.lastErrors?.length ? `; its last try was rejected: ${tail(run.lastErrors.join(' '), 600)}` : ''}`;
     event(job, 'no-submit', { run: runId, purpose: run.purpose, why });
     if (res?.error && QUOTA.test(res.error)) {
-      const r = cfgOf(job).roles[run.role], again = { purpose: run.purpose, role: run.role, step: run.step, task: run.task };
-      // Out of quota: the role's stand-in model first (once), then for a step its fallback role (another engine), else wait for the owner.
-      if (r?.standin && r.standin !== r.model && !run.standin) { event(job, 'standin', { role: run.role, model: r.standin }); return dispatch(job, run.purpose, { role: run.role, step: run.step ? stepOf(job, run.step) : null, task: run.task, standin: true }); }
+      const cfg = cfgOf(job), r = cfg.roles[run.role], primary = run.primaryRole ?? run.role, again = { purpose: run.purpose, role: primary, step: run.step, task: run.task };
+      // Out of quota isn't a model run the job got to use, so it doesn't eat the cloud-run budget.
+      if (ENGINES[r?.engine]?.cls === 'cloud') job.counters.cloudRuns = Math.max(0, (job.counters.cloudRuns ?? 0) - 1);
+      // Out of quota: the role's stand-in model first (once), then its fallback role (another engine), else wait for the owner.
+      if (r?.standin && r.standin !== r.model && !run.standin) { event(job, 'standin', { role: run.role, model: r.standin }); return dispatch(job, run.purpose, { role: run.role, step: run.step ? stepOf(job, run.step) : null, task: run.task, standin: true, quotaFallback: !!run.quotaFallback, primaryRole: run.primaryRole ?? null }); }
       // A worker out of quota isn't wrong, it's out: its fallback engine takes the step straight away (no plan change needed).
-      if (run.purpose === 'work') { const s = stepOf(job, run.step), cfg = cfgOf(job); if (!s.usedFallback && r?.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback) { event(job, 'fallback', { step: s.id, from: s.currentRole, to: r.fallback, why: 'quota' }); Object.assign(s, { currentRole: r.fallback, usedFallback: true, roleAttempts: 0, state: 'pending' }); save(job); return next(job); } }
+      if (run.purpose === 'work') { const s = stepOf(job, run.step); if (!s.usedFallback && r?.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback) { event(job, 'fallback', { step: s.id, from: s.currentRole, to: r.fallback, why: 'quota' }); Object.assign(s, { currentRole: r.fallback, usedFallback: true, roleAttempts: 0, state: 'pending' }); save(job); return next(job); } }
+      // Orchestrator / other roles out of quota (e.g. Claude's 5-hour limit affects both Opus and Sonnet): hand off to its fallback role on another engine.
+      if (run.purpose !== 'work' && !run.quotaFallback && r?.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback && cfg.roles[r.fallback].engine !== r.engine) {
+        const fbEng = cfg.roles[r.fallback].engine;
+        const authorRole = run.purpose === 'review' ? (run.task?.checkChange ? (job.adaptRole ?? roleFor(job, 'orchestrator')) : (job.lane === 'fix' ? job.fix?.role : stepOf(job, run.step)?.currentRole)) : null;
+        const authorEng = authorRole ? cfg.roles[authorRole]?.engine : null;
+        if (run.purpose !== 'review' || (authorEng && fbEng !== authorEng)) {
+          event(job, 'fallback', { purpose: run.purpose, from: run.role, to: r.fallback, why: 'quota' });
+          return dispatch(job, run.purpose, { role: r.fallback, step: run.step ? stepOf(job, run.step) : null, task: run.task, quotaFallback: true, primaryRole: primary });
+        }
+      }
+      // A check-change review whose reviewer is out of quota with no other engine: let the user decide on an adjust card instead of waiting for quota.
+      if (run.purpose === 'review' && run.task?.checkChange && job.pendingAdjust) {
+        const p = job.pendingAdjust;
+        p.card = { paths: [], commands: [], finalChecks: null, noReviewer: true, why: [`${r?.name ?? run.role} is out of quota, so you decide`] };
+        save(job); to(job, 'awaiting_adjust_card', 'reviewer out of quota for the check change');
+        return raise(job, 'adjust', { reason: p.entry.reason, ops: describeOps(p.ops), ...p.card, checkChanges: p.checkChanges });
+      }
       return block(job, `${r?.name ?? run.role} is out of quota (${tail(res.error, 200)}). Retry once it resets; nothing else was lost.`, { resume: 'continue', rerun: again, transient: true });
     }
     if (run.purpose === 'adapt') { // once more with what went wrong, then the user
@@ -237,7 +256,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       try {
         if (!replanning) { const bad = await ports.checkRepo?.(plan.repo); if (bad) errors.push(bad); }
         const cmds = [...(plan.steps ?? []).flatMap((st) => (st.checks ?? []).filter((c) => c.type === 'command').map((c) => c.run)), ...(plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => c.run)];
-        errors.push(...((await ports.checkCommands?.(cmds)) ?? []));
+        errors.push(...((await ports.checkCommands?.(cmds, replanning ? job.repo : plan.repo)) ?? []));
       } catch (e) { log(`pipeline ${job.id}: could not check the repo or commands (${e.message}); the working copy and checks will tell`); }
     }
     if (errors.length) return badSubmit(job, 'submit_plan', errors);
@@ -507,12 +526,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const r = checkAdjust(adj, { job, pipeline: cfg, isWalled: (p) => ports.isWalled?.(p, job) ?? null, approved: new Set(job.grant?.programs ?? []) });
     if (!r.errors.length) { // a new check must be able to run there, like a plan's
       const fresh = r.ops.flatMap((o) => (o.type === 'add_step' ? cmdsOf(o.step.checks) : o.type === 'edit_step' ? cmdsOf(o.checks) : []));
-      try { r.errors.push(...((await ports.checkCommands?.(fresh)) ?? [])); } catch (e) { log(`pipeline ${job.id}: could not check the commands (${e.message})`); }
+      try { r.errors.push(...((await ports.checkCommands?.(fresh, job.worktree?.root ?? job.repo)) ?? [])); } catch (e) { log(`pipeline ${job.id}: could not check the commands (${e.message})`); }
     }
     if (r.errors.length) return badSubmit(job, 'submit_adjust', r.errors);
     job.adaptRole = job.run.role; accepted(job);
     const entry = { at: iso(), reason: head(adj.reason, 600), trigger: job.adaptTrigger?.kind ?? null };
     if (r.stop) {
+      if (r.stop.kind === 'ask') job.counters.adjustments = Math.max(0, (job.counters.adjustments ?? 1) - 1); // asking the user a question didn't adjust the plan
       event(job, 'adjust-stop', { kind: r.stop.kind, text: head(r.stop.text, 600) }); save(job);
       // Retry on this card carries on with the plan as it stands (resume 'plan'); asking the orchestrator the same thing again can only
       // get the same answer (job-b37d458dc6, 2026-12-01: Retry re-asked it with the same stale text while the real block was already fixed).
@@ -658,6 +678,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // card offers only a re-plan or cancel.
   // The same reason after a Retry that ran the models again (not a quota wait, which can pass) also drops Retry: it has been tried.
   const askedBlock = (b) => !!b && (b.resume === 'plan' || (b.resume === 'adapt' && /^The orchestrator (asks|couldn't find a way on):/.test(b.reason ?? '')));
+  const quotaBlock = (b) => !!b && (!!b.transient || /is out of quota\b/i.test(b.reason ?? ''));
   async function block(job, reason, { resume = 'continue', step = null, rerun = null, transient = false, whole = false } = {}) {
     const run = rerun ?? (job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null);
     stopRun(job);
@@ -665,9 +686,10 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const instant = same && prev.runs === runs, retried = same && !instant && prev.retried && !transient;
     const repeat = instant || retried ? (prev.repeat ?? 0) + 1 : 0;
     job.lastBlock = { reason, runs, repeat, ...(retried ? { after: 'retry' } : {}) };
-    job.blocked = { reason, resume, step, from: job.state, run, op: job.op, ...(whole ? { whole: true } : {}) }; job.op = null; to(job, 'blocked', reason);
-    const choices = CARD_CHOICES.blocked.filter((c) => !(repeat && c === 'retry') && !(job.lane === 'brainstorm' && c === 'replan')); // a brainstorm has nothing to re-plan
-    return raise(job, 'blocked', { reason, ...(repeat ? { repeat, ...(retried ? { after: 'retry' } : {}) } : {}), lane: job.lane, ...(whole || !(job.plan && job.grant) ? { whole: true } : {}), ...(askedBlock(job.blocked) ? { asked: true } : {}) }, choices); // whole: its re-plan is a new plan, not an adjustment
+    job.blocked = { reason, resume, step, from: job.state, run, op: job.op, ...(whole ? { whole: true } : {}), ...(transient ? { transient: true } : {}) }; job.op = null; to(job, 'blocked', reason);
+    // Out of quota is transient: adjusting the plan cannot fix a quota limit (and for an orchestrator quota block would clobber adaptTrigger and loop).
+    const choices = CARD_CHOICES.blocked.filter((c) => !(repeat && c === 'retry') && !((job.lane === 'brainstorm' || transient) && c === 'replan'));
+    return raise(job, 'blocked', { reason, ...(repeat ? { repeat, ...(retried ? { after: 'retry' } : {}) } : {}), lane: job.lane, ...(whole || !(job.plan && job.grant) ? { whole: true } : {}), ...(askedBlock(job.blocked) ? { asked: true } : {}), ...(transient ? { transient: true } : {}) }, choices); // whole: its re-plan is a new plan, not an adjustment
   }
   // Out of budget: hold what was about to run (or the run in progress) and ask. Suggests enough for the steps left (3 cloud runs each:
   // work, review, one retry) or one more hour.
@@ -762,7 +784,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         if (choice === 'replan') { job.budget.cloud += 3; save(job); return adapt(job, { kind: 'budget', text: `The job used its cloud-run budget with ${left} of ${job.steps.length} steps left. Plan the rest to fit in fewer cloud runs: local (Strata) roles where the work allows, small steps merged.`, note }, { by: 'owner' }); }
         if (h.kind === 'cloud') job.budget.cloud += h.add; else job.budget.hours += h.add;
         job.op = h.op ?? null; to(job, h.from, h.kind === 'cloud' ? `budget raised to ${job.budget.cloud} cloud runs` : `budget raised to ${job.budget.hours} hours`);
-        if (h.run) return dispatch(job, h.run.purpose, { role: h.run.role, step: h.run.step ? stepOf(job, h.run.step) : null, task: h.run.task, standin: !!h.run.standin });
+        if (h.run) return dispatch(job, h.run.purpose, { role: h.run.role, step: h.run.step ? stepOf(job, h.run.step) : null, task: h.run.task, standin: !!h.run.standin, quotaFallback: !!h.run.quotaFallback, primaryRole: h.run.primaryRole ?? null });
         return h.from === 'executing' ? next(job) : resume(job);
       }
       if (kind === 'adjust') {
@@ -797,7 +819,13 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // restart killed it; that doesn't count against it); a card is shown again; a step's checks run again. Shipping is
   // never repeated blindly: the owner is asked first.
   async function resume(job) {
-    if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, { ...(c.data ?? {}), ...(c.kind === 'blocked' && askedBlock(job.blocked) ? { asked: true } : {}) }, c.choices ?? CARD_CHOICES[c.kind]); } // a question card saved before "Carry on as planned" gets that button too
+    if (job.card) {
+      const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id });
+      const qt = c.kind === 'blocked' && quotaBlock(job.blocked);
+      const data = { ...(c.data ?? {}), ...(c.kind === 'blocked' && askedBlock(job.blocked) ? { asked: true } : {}), ...(qt ? { transient: true } : {}) };
+      const choices = (c.choices ?? CARD_CHOICES[c.kind]).filter((x) => !(qt && x === 'replan'));
+      return raise(job, c.kind, data, choices); // a saved question card gets "Carry on as planned"; a saved quota card drops "Adjust the plan"
+    }
     if (job.op?.name === 'neon-swap') { // Neon restarted onto the job's image: is it the one running?
       const { swap, text } = job.op, v = await ports.verifyNeon(swap); job.op = null;
       return v.ok ? finish(job, 'done', `Shipped: ${text}; Neon restarted on the new image and is running.`) : finish(job, 'failed', `Shipping failed: ${text}; ${v.text}.`);
@@ -826,7 +854,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       case 'awaiting_ship_card': return raise(job, 'ship', { ship: job.plan.ship });
       case 'awaiting_diff_card': return diffCard(job);
       case 'awaiting_build_card': return raise(job, 'build', { brief: job.brief });
-      case 'blocked': return raise(job, 'blocked', { reason: job.blocked?.reason, lane: job.lane, ...(askedBlock(job.blocked) ? { asked: true } : {}) });
+      case 'blocked': {
+        const qt = quotaBlock(job.blocked);
+        const choices = CARD_CHOICES.blocked.filter((c) => !((job.lane === 'brainstorm' || qt) && c === 'replan'));
+        return raise(job, 'blocked', { reason: job.blocked?.reason, lane: job.lane, ...(askedBlock(job.blocked) ? { asked: true } : {}), ...(qt ? { transient: true } : {}) }, choices);
+      }
       default: return undefined; // thinking: the chat drives it
     }
   }
@@ -902,6 +934,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       if (!job) throw toModel(`There is no job ${short(jobId)}.`);
       const card = job.card, retire = (why) => { if (!card) return; job.card = null; event(job, 'answer', { kind: card.kind, choice: card.kind === 'plan' || card.kind === 'permissions' ? 'change' : 'replan', by, note: note ? tail(note, 500) : undefined }); tell(job, { type: 'card-retired', card: card.id, why }); };
       if (job.state === 'blocked' && job.lane !== 'brainstorm') {
+        if (quotaBlock(job.blocked)) throw toModel(`Job ${short(jobId)} is waiting for quota to reset; retry once it resets instead of adjusting the plan.`);
         if (job.grant) clockOn(job);
         const reason = job.blocked?.reason ?? 'it was blocked', adjusts = job.lane === 'job' && job.plan && job.grant && !job.blocked?.whole;
         retire(`${adjusts ? 'Adjusting the plan' : 'Re-planning'}, asked in the chat${note ? `: ${tail(note, 200)}` : ''}.`);

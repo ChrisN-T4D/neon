@@ -10,7 +10,7 @@
 import { classify, policyHits } from '../policy/classify.mjs';
 import { isSecretPath, isStudentPath, secretByWordOnly } from '../policy/policy.mjs';
 import { ENGINES } from './config.mjs';
-import { cleanPath } from './contracts.mjs';
+import { cleanPath, nodeTestArgs, nodeTestDirError } from './contracts.mjs';
 import { checkLiftOf, liftOf } from './permissions.mjs';
 
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -79,9 +79,9 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
     },
 
     // Before a plan is accepted: does each check command's program exist on the device? A check that can only exit 127
-    // fails every attempt whatever the work. Returns the problems, worded for the orchestrator (empty when fine). Programs
-    // given by a path (./x, node_modules/.bin/x) live in the working copy and are left to the checks.
-    async checkCommands(commands) {
+    // fails every attempt whatever the work. Also catches `node --test <folder>` (even without trailing "/") against the repo,
+    // which fails with MODULE_NOT_FOUND on Node 22. Returns the problems, worded for the orchestrator (empty when fine).
+    async checkCommands(commands, repo = null) {
       const SKIP = new Set(['cd', '!', '(', '{', 'if', 'test', '[', 'true', 'false', 'exit', 'export', 'set', 'env', 'time', 'command', 'exec', 'echo', 'printf']);
       const progOf = (cmd) => {
         for (const part of String(cmd).split(/&&|\|\||;/)) {
@@ -91,11 +91,22 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
         }
         return null;
       };
+      const errors = [];
       const first = new Map(); for (const c of commands) { const p = progOf(c); if (p && !first.has(p)) first.set(p, c); }
-      if (!first.size) return [];
-      const r = await sh(`for p in ${[...first.keys()].map(q).join(' ')}; do command -v "$p" >/dev/null 2>&1 || echo "missing $p"; done; command -v python3 >/dev/null 2>&1 && echo has-python3; true`);
-      const lines = stdout(r).split('\n').map((l) => l.trim()), missing = lines.filter((l) => l.startsWith('missing ')).map((l) => l.slice(8));
-      return missing.map((p) => `\`${p}\` isn't installed on ${device}, so the check \`${first.get(p)}\` could only fail (exit 127).${p === 'python' && lines.includes('has-python3') ? ' Use python3.' : ' Use a program that is there.'}`);
+      if (first.size) {
+        const r = await sh(`for p in ${[...first.keys()].map(q).join(' ')}; do command -v "$p" >/dev/null 2>&1 || echo "missing $p"; done; command -v python3 >/dev/null 2>&1 && echo has-python3; true`);
+        const lines = stdout(r).split('\n').map((l) => l.trim()), missing = lines.filter((l) => l.startsWith('missing ')).map((l) => l.slice(8));
+        errors.push(...missing.map((p) => `\`${p}\` isn't installed on ${device}, so the check \`${first.get(p)}\` could only fail (exit 127).${p === 'python' && lines.includes('has-python3') ? ' Use python3.' : ' Use a program that is there.'}`));
+      }
+      if (repo) {
+        const checkDirs = new Map();
+        for (const c of commands) for (const a of nodeTestArgs(c)) if (cleanPath(a) && !/[*?[\]]/.test(a) && !checkDirs.has(a)) checkDirs.set(a, c);
+        if (checkDirs.size) {
+          const r = await sh(`cd ${q(repo)} && for p in ${[...checkDirs.keys()].map(q).join(' ')}; do [ -d "$p" ] && echo "dir $p"; done; true`);
+          for (const l of stdout(r).split('\n').map((x) => x.trim())) if (l.startsWith('dir ')) { const d = l.slice(4); errors.push(nodeTestDirError('A check', checkDirs.get(d), [d])); }
+        }
+      }
+      return errors;
     },
 
     worktree: {

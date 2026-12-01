@@ -161,6 +161,32 @@ export function shellExpansions(cmd, depth = 0) {
 }
 const expansionError = (where, run, ex) => `${where}: in \`${run}\` the shell replaces ${[...new Set(ex)].join(', ')} inside double quotes before the command runs, so the check looks for something else and can never pass. To match text literally, put it in single quotes (and use grep -F), without an sh -c wrapper: the check already runs in a shell. For example: grep -nF 'KEY: \${KEY:-default}' file`;
 
+// On Node 22+, `node --test some/folder/` (or a folder path) tries to require() the folder as a CJS module and fails with
+// MODULE_NOT_FOUND before loading any test (job b37d458dc6, 2026-12-01). Extract positional args to `node --test` so plan lint
+// rejects trailing-slash folders statically and ports.checkCommands rejects existing folders in the repo too.
+const NODE_VAL_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '--test-name-pattern', '--test-reporter', '--test-reporter-destination', '--test-timeout', '--test-concurrency', '--test-shard', '-C', '--conditions', '--env-file', '--env-file-if-exists', '-e', '--eval', '-p', '--print']);
+export function nodeTestArgs(cmd) {
+  const out = [];
+  for (const part of String(cmd ?? '').split(/&&|\|\||[;\n|]/)) {
+    const toks = (part.match(/'[^']*'|"[^"]*"|\S+/g) ?? []).map((t) => t.replace(/^(['"])(.*)\1$/, '$2')).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) && !/^\d*[<>]/.test(t));
+    const ni = toks.findIndex((t) => posix.basename(t) === 'node');
+    if (ni < 0) continue;
+    let hasTest = false; const args = [];
+    for (let i = ni + 1; i < toks.length; i += 1) {
+      const t = toks[i];
+      if (t === '--') { args.push(...toks.slice(i + 1)); break; }
+      if (t === '--test') { hasTest = true; continue; }
+      if (NODE_VAL_FLAGS.has(t)) { i += 1; continue; }
+      if (t.startsWith('-')) continue;
+      if (hasTest) args.push(t);
+    }
+    if (hasTest) out.push(...args);
+  }
+  return out;
+}
+export const nodeTestDirArgs = (cmd) => nodeTestArgs(cmd).filter((a) => a.endsWith('/') && !/[*?[\]]/.test(a));
+export const nodeTestDirError = (where, run, dirs) => `${where}: in \`${run}\`, \`node --test\` cannot take a folder (${[...new Set(dirs)].join(', ')}) on Node 22 — it fails with MODULE_NOT_FOUND before running any test. Pass test file paths or a quoted glob instead, for example: node --test '${dirs[0].replace(/\/+$/, '')}/*.test.mjs'`;
+
 // ---- the job's scope (where it may work), core/pipeline/envelope.mjs uses these too. A folder ends with "/"; "." is the repo.
 export function scopeOf(plan) {
   const given = plan?.scope?.paths;
@@ -189,7 +215,10 @@ export function checkStep(s, { pipeline, local = false, isWalled = () => null, k
   if (CODE_KINDS.includes(s.kind) && !files.length) err(`${where}: a ${s.kind} step must list the files it changes.`);
   if (s.kind === 'code1' && files.length > 1) err(`${where}: a one-file code step lists exactly one file (use codeN for several).`);
   for (const c of s.checks) if (c.type === 'command' && !c.run) err(`${where}: a command check needs "run".`);
-  for (const c of s.checks) if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) err(expansionError(where, c.run, ex)); }
+  for (const c of s.checks) if (c.type === 'command' && c.run) {
+    const ex = shellExpansions(c.run); if (ex.length) err(expansionError(where, c.run, ex));
+    const nd = nodeTestDirArgs(c.run); if (nd.length) err(nodeTestDirError(where, c.run, nd));
+  }
   if (!s.checks.some((c) => c.type !== 'diff_scope')) err(`${where}: add a check that proves the step worked (a command, or nonempty).`);
   if (CODE_KINDS.includes(s.kind) && !s.checks.some((c) => c.type === 'command')) err(`${where}: a code step needs at least one command check (a test or build).`);
   const checks = s.checks.filter((c) => c.type !== 'diff_scope').map((c) => ({ ...c, ...(c.type === 'command' ? { expect_exit: c.expect_exit ?? 0 } : {}) }));
@@ -200,7 +229,10 @@ export function checkFinalChecks(list, where = 'A final check') {
   const errors = [];
   for (const c of list ?? []) {
     if (c.type === 'command' && !c.run) errors.push(`${where}: a command check needs "run".`);
-    if (c.type === 'command' && c.run) { const ex = shellExpansions(c.run); if (ex.length) errors.push(expansionError(where, c.run, ex)); }
+    if (c.type === 'command' && c.run) {
+      const ex = shellExpansions(c.run); if (ex.length) errors.push(expansionError(where, c.run, ex));
+      const nd = nodeTestDirArgs(c.run); if (nd.length) errors.push(nodeTestDirError(where, c.run, nd));
+    }
   }
   return errors;
 }
