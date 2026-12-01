@@ -23,6 +23,7 @@ import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mj
 import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
 import { createRegistry } from '../core/projects/registry.mjs';
+import { createProjectState } from '../core/projects/state.mjs';
 import { createShipper } from '../core/pipeline/ship.mjs';
 import { createIntakeLabels } from '../core/pipeline/intake-labels.mjs';
 import { createSystemOneDecider, deciderFrom } from '../core/pipeline/decider-s1.mjs';
@@ -626,6 +627,15 @@ const documentChat = WB ? ({ publish, history, session, user, path, dir, mintTok
   const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
   return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), workbench, binding: { path, user }, session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
 } : null;
+// One project's own conversation (core/projects/sessions.mjs): its own state, working folder, event log, model threads and tool tokens, and a
+// project-state block built from git and Neon's records before every turn (core/projects/state.mjs).
+const projectState = createProjectState({ registry: projects, devices, jobs: () => pipelineRunner?.list() ?? [], goals });
+const projectChat = ({ publish, history, session, project, dir, mintToken }) => {
+  mkdirSync(`${dir}/cwd`, { recursive: true });
+  let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
+  const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
+  return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), project, projectState: () => projectState(project.id), session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
+};
 // the Dev previews module: your dev servers under /dev/<id>/, behind Neon's sign-in (proxy/dev-proxy.mjs)
 const dev = addon('devPreviews') ? devApps(config.modules?.devPreviews, { tokenOf: (n) => tokenStore.get(n), users: [OWNER_ID] }) : { apps: [], problems: [] };
 for (const p of dev.problems) console.log(`dev previews: ${p}`);
@@ -669,7 +679,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

@@ -13,6 +13,7 @@ import { HISTORY_TOOL, readConversation } from '../chat/history-tool.mjs';
 import { LIMITS as attachmentLimits } from '../chat/attachments.mjs';
 import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineStatus } from '../engines/engine-roles.mjs';
 import { createDocumentSessions, isDocumentSession } from '../chat/document-sessions.mjs';
+import { createProjectSessions, isProjectSession, projectOfSession } from '../projects/sessions.mjs';
 import { documentPath } from '../chat/document-bridge.mjs';
 import { createLayoutStore } from '../home/layout-store.mjs';
 import { createChatPickStore } from '../chat/chat-pick.mjs';
@@ -53,7 +54,7 @@ const validate = ajv.compile(JSON.parse(readFileSync(join(here, '../../../contra
 
 // tokens: { '<bearer>': { user: 'owner', kind: 'ui' | 'agent', class: 'cloud' | 'local' } }
 // ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write student data.
-export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null, projects = null }) {
+export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null, projects = null, projectChat = null }) {
   // gatewayRules: { store (gateway/rules-store.mjs), logic: () => the read-only notes, tools: () => rows } behind GET/PUT /settings/gateway and POST /settings/gateway/reset.
   // persona: { store (chat/persona-store.mjs) } behind GET/PUT /settings/persona and POST /settings/persona/reset. Both: signed-in person only.
   // engineRoles: { store (chat/engine-roles.mjs createRolesStore), brokerUp?: async () => true | false } behind GET/PUT /settings/roles and POST /settings/roles/reset.
@@ -69,6 +70,9 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const canSee = (who) => (e) => !((e.dataClass === 'student' || e.dataClass === 'private') && who.kind === 'agent' && who.class !== 'local');
   const send = (res, ev) => res.write(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
   const asPrivate = (ev) => ({ ...ev, dataClass: ev.dataClass && ev.dataClass !== 'normal' ? ev.dataClass : 'private' }); // every event of a document session is private (student stays student)
+  // How an event is tagged in the session it lands in: main as it is; a document session always private; a project session private only when the
+  // project holds student data (core/projects/registry.mjs `local`), since its own turns are tagged student by its manager.
+  const forSession = (session, ev) => (session === 'main' ? ev : isProjectSession(session) ? (projects?.get(projectOfSession(session))?.local ? asPrivate(ev) : ev) : asPrivate(ev));
   const taps = new Set(); // in-process listeners (the phone endpoint follows a turn through these)
   const fan = (session, ev) => { for (const s of subs.get(session) ?? []) if (canSee(s.who)(ev)) send(s.res, ev); for (const t of taps) t(session, ev); };
   // Internal publish (used by the chat manager and runners): validated like an external post, then stored and fanned out.
@@ -81,9 +85,11 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   // A card was answered (by the user on any screen, or denied for want of an answer): publish it, refresh Home, and give a waiting assistant its follow-up.
   // A card belongs to the session it was raised in (main, or one document session): its answer is published there and its follow-up goes to that session's assistant only.
   const settleAnswer = async (r, user = 'owner') => {
-    const session = r.session ?? 'main', docMgr = session === 'main' ? null : documents?.byId(session);
-    publish(session, session === 'main' ? r.event : asPrivate(r.event)); cache.home = null; let delivered = null;
-    const target = session === 'main' ? chatMgr : docMgr;
+    const session = r.session ?? 'main';
+    publish(session, forSession(session, r.event)); cache.home = null; let delivered = null;
+    // A project session is rebuilt from its saved state if it was let go; a document session that isn't loaded keeps the answer for later.
+    let target = session === 'main' ? chatMgr : documents?.byId(session) ?? null;
+    if (!target && isProjectSession(session)) { try { target = projectSessions?.get(projectOfSession(session)) ?? null; } catch { target = null; } }
     if (r.followUp && !target) delivered = false; // its document session is not loaded (the server restarted): the answer is saved; the user continues from the document chat
     else if (r.followUp) { try { await target.send(r.followUp, { user, runner: r.runner ?? undefined, internal: true }); delivered = true; } catch { delivered = false; } } // the assistant needs a question's answer; if it is busy the answer is still saved
     return delivered;
@@ -94,13 +100,17 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const scoped = new Map(); // bearer -> { ...the engine's token, docSession }
   const mintToken = (docSession, engine) => {
     const base = Object.values(tokens).find((t) => t.scope === 'mcp-shell' && t.user === engine); if (!base) throw new Error(`no tool token for ${engine}`);
-    const bearer = randomBytes(24).toString('base64url'); scoped.set(bearer, { ...base, docSession }); return bearer;
+    const bearer = randomBytes(24).toString('base64url'); scoped.set(bearer, { ...base, ...(isProjectSession(docSession) ? { projectSession: docSession } : { docSession }) }); return bearer;
   };
-  const revokeTokens = (docSession) => { for (const [b, t] of scoped) if (t.docSession === docSession) scoped.delete(b); };
+  const revokeTokens = (session) => { for (const [b, t] of scoped) if (t.docSession === session || t.projectSession === session) scoped.delete(b); };
   const documents = documentChat ? createDocumentSessions({ dir,
     make: ({ session, user, path, dir: d }) => documentChat({ publish: (s, ev) => publish(s, s === session ? asPrivate(ev) : ev), history: (s) => store.since(s, 0), session, user, path, dir: d, mintToken: (engine) => mintToken(session, engine) }),
     hasOpenCards: (id) => !!asks?.open().some((c) => c.session === id), onRelease: revokeTokens }) : null;
-  const ticker = chatMgr ? setInterval(() => { chatMgr.tick().catch(() => {}); documents?.tick().catch(() => {}); }, 60000) : null;
+  // One conversation per project (core/projects/sessions.mjs): its own log, threads, briefs, cards and tool tokens (who.projectSession).
+  const projectSessions = projectChat && projects ? createProjectSessions({ dir, registry: projects,
+    make: ({ session, project, dir: d }) => projectChat({ publish: (s, ev) => publish(s, s === session ? forSession(s, ev) : ev), history: (s) => store.since(s, 0), session, project, dir: d, mintToken: (engine) => mintToken(session, engine) }),
+    hasOpenCards: (id) => !!asks?.open().some((c) => c.session === id), onRelease: revokeTokens }) : null;
+  const ticker = chatMgr ? setInterval(() => { chatMgr.tick().catch(() => {}); documents?.tick().catch(() => {}); projectSessions?.tick().catch(() => {}); }, 60000) : null;
   ticker?.unref();
   // A finished or failed job card reports into the main chat. The Board tells us once, so the queue holds each notice until Neon is idle (chat/board-notices.mjs).
   // It goes to the engine that started the card from chat (the audit log says who), else the one the chat used last; the default (the router) only when neither is usable.
@@ -123,7 +133,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   };
   const registerDecision = res => async r => {
     const session=r.session??'main';
-    if(!publish(session,session==='main'?r.event:asPrivate(r.event)))throw new Error('Approval acknowledgment not saved; action not executed');
+    if(!publish(session,forSession(session,r.event)))throw new Error('Approval acknowledgment not saved; action not executed');
     cache.home=null;
     const command=r.type==='gateway_call'&&r.args?.tool==='run_command'?r.args.args?.command??'':'';
     if(/\bneon(?:\.service)?\b/.test(command)&&/\b(restart|stop)\b/.test(command)){
@@ -174,7 +184,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   // Live intake (core/pipeline/intake-router.mjs): shadow until the owner switches it on in Settings > Intake, past the bar.
   const intakeRouter = pipelineChat && pipeline?.intake && pipeline?.intakeModeFile ? createIntakeRouter({ file: pipeline.intakeModeFile, intake: pipeline.intake, decider: pipeline.decider ?? null, labels: pipeline.intakeLabels ?? null, control: pipeline.control, brainstorm, cards: pipelineChat, recent: () => store.recent('main', 400), log: (m) => console.log(m) }) : null;
   if (intakeRouter) { pipelineChat.setLaneStarter((lane, text, user, local) => intakeRouter.start(lane, text, user, local)); pipelineChat.setOutcome((kind, o) => intakeRouter.outcome(kind, o)); }
-  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm, intakeRouter, projects };
+  const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm, intakeRouter, projects, projectSessions, forSession };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
     if (oidc && (await oidc.handle(req, res, url))) return;

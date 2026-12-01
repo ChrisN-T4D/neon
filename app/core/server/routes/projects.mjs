@@ -8,13 +8,16 @@
 //   POST  /projects                     add one
 //   PATCH /projects/ID                  edit one (only the fields below)
 //   POST  /projects/ID/worktrees        re-read its worktrees from git
+//   GET   /projects/ID/chat             its own conversation: the session id (stream it at /sessions/<id>/stream) and status
+//   POST  /projects/ID/chat             send a message to it: { text, runner? } (owner only)
+//   POST  /projects/ID/chat/cancel      stop its running turn (owner only)
 import { NEXT } from './next.mjs';
 
 const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'otherRepos', 'board', 'goals', 'mockups', 'note'];
 const pick = (b) => Object.fromEntries(EDITABLE.filter((k) => b && Object.hasOwn(b, k)).map((k) => [k, b[k]]));
 const brief = (p) => ({ id: p.id, name: p.name, status: p.status, local: p.local, home: p.home, aliases: p.aliases });
 
-export async function projectsRoutes({ projects, json, body }, { req, res, parts, who }) {
+export async function projectsRoutes({ projects, projectSessions, json, body }, { req, res, parts, who }) {
   if (parts[0] !== 'projects') return NEXT;
   if (!projects) return json(res, 404, { error: 'the project registry is not running' });
   const read = req.method === 'GET', owner = who.kind === 'ui';
@@ -36,6 +39,19 @@ export async function projectsRoutes({ projects, json, body }, { req, res, parts
       return json(res, 405, { error: 'method not allowed' });
     }
     if (parts[2] === 'worktrees' && req.method === 'POST') return json(res, 200, await projects.refreshWorktrees(p.id));
+    if (parts[2] === 'chat') {
+      if (!projectSessions) return json(res, 404, { error: 'project conversations are not running' });
+      if (!owner) return json(res, 403, { error: 'a project conversation is for the signed-in user only' });
+      const mgr = projectSessions.get(p.id); // throws 409 for an archived project
+      if (!parts[3] && read) return json(res, 200, { session: mgr.session, status: mgr.status });
+      if (!parts[3] && req.method === 'POST') {
+        const b = await body(req, 200000), text = String(b?.text ?? '').trim();
+        if (!text) return json(res, 400, { error: 'text is required' });
+        return json(res, 200, { session: mgr.session, ...(await mgr.send(text, { user: who.user, ...(b.runner ? { runner: String(b.runner) } : {}) })) });
+      }
+      if (parts[3] === 'cancel' && req.method === 'POST') { mgr.cancel(); return json(res, 200, { session: mgr.session, cancelled: true }); }
+      return json(res, 405, { error: 'method not allowed' });
+    }
     return json(res, 404, { error: 'not found' });
-  } catch (e) { return json(res, 400, { error: String(e.message).slice(0, 500) }); }
+  } catch (e) { return json(res, e.status ?? 400, { error: String(e.message).slice(0, 500), ...(e.code ? { code: e.code } : {}) }); }
 }

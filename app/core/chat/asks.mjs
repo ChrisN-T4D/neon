@@ -56,8 +56,8 @@ export class Asks {
   // answer belong to that session only: a card raised while working on a document never pauses or lands in the main chat, and the other way round.
   #held = new Map(); #watchers = [];
   watch(w) { this.#watchers.push(w); return () => { const i = this.#watchers.indexOf(w); if (i >= 0) this.#watchers.splice(i, 1); }; } // returns the way to stop watching
-  static session(who) { return (typeof who === 'object' && who?.docSession) || 'main'; }
-  static #asker(who) { return typeof who === 'string' ? who : who.docSession ? `${who.user}@${who.docSession}` : who.user; }
+  static session(who) { return (typeof who === 'object' && (who?.docSession || who?.projectSession)) || 'main'; } // a project's own conversation (who.projectSession) is its own session too
+  static #asker(who) { if (typeof who === 'string') return who; const own = who.docSession ?? who.projectSession; return own ? `${who.user}@${own}` : who.user; }
   #hold(id, who, kind) { const h = { askId: id, asker: Asks.#asker(who), runner: RUNNER_OF[who.user] ?? null, session: Asks.session(who), kind }; this.#held.set(id, h); for (const w of [...this.#watchers]) w.raised?.(h); }
   // -> null (go ahead) | { askId, kind, asker, runner }. A refused attempt is reported to the watchers (a run that keeps calling tools is ended).
   checkPaused(who) { // who: the caller ({ user, docSession? }) or just the engine's user name

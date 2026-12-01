@@ -22,7 +22,7 @@ const HANDOFF_TOOL = {
     request: { type: 'string', description: 'What to do, standing on its own: the goal, where (repo or app), and what was decided in this conversation. 20 to 4000 characters.' } }, required: ['lane', 'request'] },
 };
 
-export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, publish, json, body, pipeline, pipelineChat }, { req, res, parts, who }) {
+export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, forSession, publish, json, body, pipeline, pipelineChat }, { req, res, parts, who }) {
       if (parts[0] === 'mcp' && parts[1] === 'shell') { // the screen-switching tool for the chat assistants (JSON-RPC over HTTP)
         if (who.kind !== 'agent') return json(res, 403, { error: 'this endpoint is for the assistants' });
         if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
@@ -40,8 +40,9 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           if (!scope.tools.includes(name) || !gateway?.has(name)) return text(`refused: this step's key can't use ${name}. It can use: ${scope.tools.filter((t) => scope.submit.includes(t) || gateway?.has(t)).join(', ')}.`, true);
         }
         if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL, JOBS_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
-        // Where this engine's tool output goes: the session its token belongs to (main, or one document session; document events are always private).
-        const toolSession = who.docSession ?? 'main', toSession = (ev) => (toolSession === 'main' ? ev : asPrivate(ev));
+        // Where this engine's tool output goes: the session its token belongs to (main, one document session, or one project's own conversation).
+        // Document events are always private; a project's are private only when it holds student data (server.mjs forSession).
+        const toolSession = who.docSession ?? who.projectSession ?? 'main', toSession = (ev) => forSession(toolSession, ev);
         const publishTool = (ev) => publish(toolSession, toSession(ev));
         if (rq.method === 'tools/call' && asks) { // a card is waiting for the user: this engine may not do anything else, whatever the tool (also catches the rest of a parallel batch)
           const p = asks.checkPaused(who);
@@ -50,7 +51,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         if (rq.method === 'tools/call' && rq.params?.name === 'hand_off') {
           const out = (t, isError) => rpc({ content: [{ type: 'text', text: t }], isError });
           if (!pipelineChat) return out('The build pipeline is not running on this Neon.', true);
-          if (toolSession !== 'main') return out('hand_off works in the main Neon chat only, not in a document chat.', true);
+          if (toolSession !== 'main') return out(who.projectSession ? 'hand_off from a project conversation comes with the Projects tab; for now, tell the user to start the job from the main chat.' : 'hand_off works in the main Neon chat only, not in a document chat.', true);
           const a = rq.params.arguments ?? {}, request = String(a.request ?? '').trim();
           if (!['job', 'fix', 'brainstorm'].includes(a.lane)) return out('lane is job, fix or brainstorm.', true);
           if (request.length < 20 || request.length > 4000) return out('request must stand on its own: 20 to 4000 characters saying what to do, where, and what was decided.', true);
@@ -64,7 +65,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         if (rq.method === 'tools/call' && rq.params?.name === 'pipeline_jobs') {
           const out = (t, isError) => rpc({ content: [{ type: 'text', text: String(t).slice(0, 20000) }], isError });
           if (!pipeline?.control) return out('The build pipeline is not running on this Neon.', true);
-          if (toolSession !== 'main') return out('pipeline_jobs works in the main Neon chat only, not in a document chat.', true);
+          if (who.docSession) return out('pipeline_jobs works in the main Neon chat and project conversations, not in a document chat.', true);
           try { return out(await runJobsTool(pipeline.control, rq.params.arguments ?? {}, { local: who.class === 'local' }), false); } catch (e) { return out(e.message, true); }
         }
         if (rq.method === 'tools/call' && rq.params?.name === 'conversation_history') {
@@ -101,7 +102,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         }
         if (rq.method === 'tools/call' && gateway && gateway.has(rq.params?.name)) { // the unified toolbox: same tools, same policy, for every assistant
           try {
-            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}), ...(scope ? { pipeline: scope } : {}) });
+            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}), ...(who.projectSession ? { projectSession: who.projectSession } : {}), ...(scope ? { pipeline: scope } : {}) });
             if (r.ev && !publishTool(r.ev)) throw Object.assign(new Error('could not publish the approval card'), { tool: true });
             return rpc({ content: [{ type: 'text', text: String(r.text).slice(0, 62000) }], isError: false });
           } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message).slice(0, 2000) }], isError: true }); }

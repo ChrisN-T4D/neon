@@ -8,6 +8,7 @@ export const PROMPT_BUDGETS = Object.freeze({
   keepLast: 3, // the newest messages are always shown
   brief: 1000, openQuestions: 600, // the carried-forward brief and its open questions
   presence: 300, sessionsNote: 400, // the variable parts of the time line (the clock and the gap are never cut)
+  projectState: 1500, // a project conversation's state block (core/projects/state.mjs)
 });
 
 export const estimateTokens = (chars) => Math.ceil((Number.isFinite(chars) ? chars : 0) / 4); // rough: about 4 characters per token
