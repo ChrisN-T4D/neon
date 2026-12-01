@@ -135,6 +135,14 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     log: (m) => console.log(m), onDrop: (n, why) => console.log(`board notices: dropped "${n.title}" (${n.event}): ${why}`) }) : null;
   // Which manager a request is for: the main chat, or the document session of this user and this exact document path.
   // Or, with a project id, that project's own conversation (core/projects/sessions.mjs): ?project=<id> / `project` in the send body.
+  // A finished research job (core/research) reports into the conversation that asked for it (main, a document, or a project), through the same
+  // engine that asked, as an internal message: a private engine's answer stays in that private conversation.
+  const deliverResult = async (session, text, runner = null) => {
+    let target = session === 'main' ? chatMgr : documents?.byId(session) ?? null;
+    if (!target && isProjectSession(session)) { try { target = projectSessions?.get(projectOfSession(session)) ?? null; } catch { target = null; } }
+    if (!target) { console.log(`research: no conversation ${session} to deliver to`); return false; }
+    try { await target.send(text, { user: 'research', internal: true, ...(runner ? { runner } : {}) }); return true; } catch (e) { console.log(`research: delivering to ${session} failed: ${e.message}`); return false; }
+  };
   const managerFor = (who, path, project = null) => {
     if (project != null && project !== '') {
       if (!projectSessions) throw Object.assign(new Error('Project conversations are not enabled.'), { status: 503 });
@@ -283,6 +291,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (!ok) return refuse(403, 'cross-origin request refused');
     px.upgrade(req, socket, head, url);
   });
+  server.deliverResult = deliverResult;
   server.pipelineChat = pipelineChat; server.brainstorm = brainstorm; server.intakeRouter = intakeRouter;
   server.store = store; server.chat = chatMgr; server.nodes = nodes; server.documents = documents; server.sweepAsks = sweepAsks; server.on('close', () => { boardNotices?.stop(); if (ticker) clearInterval(ticker); if (expirer) clearInterval(expirer); documents?.closeAll(); });
   return server;

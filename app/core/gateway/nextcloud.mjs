@@ -7,6 +7,8 @@ export function createNextcloud({ creds, make = () => new WebDav(creds()) } = {}
   let dav; const d = () => (dav ??= make());
   const clean = (p) => { const s = String(p ?? '/').replace(/\/+/g, '/'); if (s.split('/').includes('..')) throw new Error('no .. in paths'); return s; };
   return {
+    entries: (p) => d().list(clean(p)), // [{ name, dir, size, modified }] (the research lane walks a folder with this)
+    bytes: async (p) => (await d().get(clean(p))).bytes,
     async ls(p) { const rows = await d().list(clean(p)); return rows.length ? rows.map((r) => `${r.dir ? 'd' : '-'} ${String(r.size).padStart(9)}  ${r.modified}  ${r.name}${r.dir ? '/' : ''}`).join('\n') : '(empty)'; },
     // A PDF is read as text, a page range at a time (from, count up to 30): a textbook's contents page, then the chapters it points to.
     async cat(p, { max = 200000, from = 1, count = 20 } = {}) {

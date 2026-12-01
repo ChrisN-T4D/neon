@@ -27,6 +27,8 @@ import { createProjectState } from '../core/projects/state.mjs';
 import { createProjectRouting } from '../core/projects/routing.mjs';
 import { createProjectFence } from '../core/projects/fence.mjs';
 import { createProjectGrants } from '../core/projects/grants.mjs';
+import { createResearch } from '../core/research/research.mjs';
+import { pdfText } from '../core/lib/pdftext.mjs';
 import { classify as classifyCommand } from '../core/policy/classify.mjs';
 import { createShipper } from '../core/pipeline/ship.mjs';
 import { createIntakeLabels } from '../core/pipeline/intake-labels.mjs';
@@ -435,7 +437,11 @@ const googleSignin = createGoogleSignin({ cfgDir: CFG, accounts: emailAccounts, 
   client: () => { const id = tokenStore.get('google-client-id'), secret = tokenStore.get('google-client-secret'); return id && secret ? { id, secret } : null; } });
 const emailClient = addon('gmail') ? createGmail({ cfgDir: CFG, accounts: emailAccounts }) : null;
 let projectFence = null, projectGrants = null; // core/projects/fence.mjs and grants.mjs, set once the project registry exists (below)
-gateway = createGateway({ projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+// The research lane (core/research): one card for a whole lookup in one folder; Strata answers from passages Neon's code picks. Its answer goes back to
+// the conversation that asked (server.mjs deliverResult), through the engine that asked.
+const RESEARCH_RUNNER = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', directlocal: 'direct-local' };
+const research = lm ? createResearch({ nextcloud, devices, readPdf: pdfText, llm: () => lm, log: (m) => console.log(m) }) : null;
+gateway = createGateway({ research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);
