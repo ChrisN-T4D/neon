@@ -33,11 +33,21 @@ test('phone settings keeps app settings, gateway settings, and reload behind one
   assert.match(shell, /menu\.append\(menuButton\('Phone app & pairing'.*reload\)/s);
 });
 
-test('phone chat puts the composer controls beside the dome and shares the send/stop slot', () => {
-  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-panel\.docked \.neon-form/); // one rule for Chat and Coding since the refactor
-  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-panel\.docked \.neon-btns\{[^}]*position:fixed/s);
-  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-btns \.neon-pick\{[^}]*width:calc\(50vw - 112px\)/s); // the picker scales with the screen (was a fixed 102px)
-  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route\) \.neon-btns \.neon-mic\{display:none\}/);
+test('phone chat (main, Coding and a project) puts the composer controls beside the dome and shares the send/stop slot', () => {
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route,\.phone-projects-route\) \.neon-panel\.docked \.neon-form/); // one rule for Chat, Coding and a project's chat
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route,\.phone-projects-route\) \.neon-panel\.docked \.neon-btns\{[^}]*position:fixed/s);
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route,\.phone-projects-route\) \.neon-btns \.neon-pick\{[^}]*width:calc\(50vw - 112px\)/s); // the picker scales with the screen (was a fixed 102px)
+  assert.match(css, /:is\(\.phone-chat-route,\.phone-coding-route,\.phone-projects-route\) \.neon-btns \.neon-mic\{display:none\}/);
   assert.match(overlay, /class: 'btn pri neon-send'/);
   assert.match(overlay, /class: 'btn neon-stop'/);
+});
+
+// 2026-12-01: height:100dvh on the pinned page came out ~50px taller than the area the fixed button row and the dome sit in (Android app
+// WebView), so the composer slid under the dome and the 📎 button sat on the textarea. The page takes its height from inset:0 alone.
+test('phone fill page is pinned to the screen edges and has no viewport-unit height of its own', () => {
+  const rule = css.match(/\n  body\.fill \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(rule, /position: fixed;/);
+  assert.match(rule, /inset: 0;/);
+  assert.match(rule, /height: auto;/);
+  assert.doesNotMatch(rule, /\d+d?vh/);
 });

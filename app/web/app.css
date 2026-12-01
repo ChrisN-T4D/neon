@@ -222,11 +222,12 @@ body.bare .tabs { display: none; }
     overflow: clip;
     overscroll-behavior: none;
   }
+  /* Pinned to the screen edges (inset:0) with NO height of its own: the box is then exactly the area the fixed bottom row and the radial dome
+     sit in. height:100dvh came out ~50px taller than that in the Android app's WebView, which slid the composer under the dome (2026-12-01). */
   body.fill {
     position: fixed;
     inset: 0;
-    height: 100vh;
-    height: 100dvh;
+    height: auto;
     display: flex;
     flex-direction: column;
     overflow: clip;
