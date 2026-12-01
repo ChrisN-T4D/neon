@@ -116,6 +116,16 @@
       ...(live.length ? live.map(card) : [el('p', { class: 'pj-muted', text: 'Nothing running in this project.' })]),
       ...(recent.length ? [el('h3', { text: 'Recently ended' }), ...recent.map(card)] : [])];
   }
+  // The repo grant (core/projects/grants.mjs): the owner lets this project's conversation run commands inside its repo without a card for a
+  // few hours. Pushes, deploys, deletes and anything outside the repo still ask; the walls never move.
+  async function grantBox(p, box) {
+    const paint = (g) => {
+      const until = g.on ? new Date(g.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+      box.replaceChildren(el('span', { class: 'grow' }, el('b', { text: g.on ? 'Repo grant on ' : 'Repo grant off ' }), el('span', { class: 'pj-muted', text: g.on ? `until ${until}: commands inside ${p.home.path.replace(/^\/home\/[^/]+/, '~')} run without a card (pushes, deploys, deletes and anything outside still ask).` : ': each command that changes something asks first.' })),
+        el('button', { class: 'pj-btn', type: 'button', text: g.on ? 'Turn off' : 'Let it work here for 4 hours', onclick: async (e) => { e.currentTarget.disabled = true; try { const r = await fetch(`/projects/${encodeURIComponent(p.id)}/grant`, { method: g.on ? 'DELETE' : 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, ...(g.on ? {} : { body: JSON.stringify({ hours: 4 }) }) }); paint(await r.json()); } catch { e.currentTarget.disabled = false; } } }));
+    };
+    try { paint(await get(`/projects/${encodeURIComponent(p.id)}/grant`)); } catch { box.remove(); }
+  }
   async function repoPane(p, box) {
     const pre = el('pre', { class: 'pj-state', text: 'Reading git…' });
     const rows = (label, items) => (items.length ? [el('h3', { text: label }), el('div', { class: 'pj-list' }, items.map((t) => el('div', { class: 'pj-row' }, el('span', { class: 'grow pj-mono', text: t }))))] : []);
@@ -130,7 +140,7 @@
     paneEl.classList.remove('frame');
     const p = byId(st.active); if (!p) { paneEl.replaceChildren(); return; }
     const k = st.pane[p.id] ?? 'work';
-    if (k === 'work') paneEl.replaceChildren(...workPane(p));
+    if (k === 'work') { const g = el('div', { class: 'pj-row pj-grant' }, el('span', { class: 'grow pj-muted', text: 'Repo grant…' })); paneEl.replaceChildren(g, ...workPane(p)); grantBox(p, g); }
     else if (k === 'repo') repoPane(p, paneEl);
     else if (k === 'preview') paneEl.replaceChildren(...(p.mockups.length ? [el('div', { class: 'pj-list' }, p.mockups.map((m) => el('div', { class: 'pj-row' }, el('span', { class: 'grow pj-mono', text: m }), el('a', { class: 'pj-btn', href: `/mockups/${encodeURIComponent(m)}`, target: '_blank', rel: 'noopener', text: 'Open' })))), el('iframe', { src: `/mockups/${encodeURIComponent(p.mockups[0])}`, title: p.mockups[0], loading: 'lazy', style: 'flex:1;min-height:360px;border:1px solid var(--line);border-radius:10px' })]
       : [el('p', { class: 'pj-muted', text: 'No mockups for this project yet. A mockup Neon makes for it shows here.' })]));

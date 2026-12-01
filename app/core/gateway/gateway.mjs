@@ -32,7 +32,7 @@ import { register as goalsTools } from './tools/goals.mjs';
 import { register as emailTools } from './tools/email.mjs';
 import { checkFence } from '../pipeline/fence.mjs';
 
-export function createGateway({ email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null }) {
+export function createGateway({ email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null, projectGrants = null }) {
   const tools = new Map();
   // Tools that take a device default to the one the user is using right now (presence), when there is one.
   const add = (name, description, properties, required, handler) => {
@@ -98,7 +98,7 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
   const upToken = async (c, tool) => { if (typeof c.token !== 'function') return c.token; const v = await c.token(); if (!v) bad(`${tool}: Neon is not signed in to this service yet (${c.loginHint ?? 'The user has to sign in once'}).`); return v; };
 
   // Every tool group registers its tools on the one registry, in this order (the order is the tool list engines see).
-  const ctx = { email, goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
+  const ctx = { projectGrants, email, goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
   for (const register of [documentsTools, elevationTools, devicesTools, sandboxTools, credentialsTools, desktopTools, cadTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools, goalsTools, emailTools]) register(ctx);
 
   return {

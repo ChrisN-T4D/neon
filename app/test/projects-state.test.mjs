@@ -129,3 +129,10 @@ test('Goal title longer than 90 characters is cut to 90 with ellipsis', async ()
   const result = await state('rental');
   assert.ok(result.includes('- ' + 'A'.repeat(89) + '…'));
 });
+
+test('the repo grant shows in the project state while it is on', async () => {
+  const on = createProjectState({ registry, devices: fakeDevices(GIT_OK), jobs: () => [], goals: null, grants: { status: () => ({ on: true, until: '2026-12-01T22:00:00.000Z' }) }, now: () => NOW });
+  assert.match(await on('rental'), /^Repo grant: on until 2026-12-01T22:00:00\.000Z\. Commands inside this repo run without an approval card; pushes, deploys, deletes and anything outside the repo still ask\.$/m);
+  const off = createProjectState({ registry, devices: fakeDevices(GIT_OK), jobs: () => [], goals: null, grants: { status: () => ({ on: false }) }, now: () => NOW });
+  assert.doesNotMatch(await off('rental'), /Repo grant/);
+});

@@ -2,7 +2,7 @@ import { policyHits, tokenize } from '../../policy/classify.mjs';
 import { isCredentialRegistry, redact } from '../../policy/policy.mjs';
 import { bad } from '../util.mjs';
 
-export function register({ devices, asks, home, credentials, elevation, autoReview, workbench, add, approve, askFirst, cls, credRun, dev, infoOf, log, pathRules, policyDiagnostic, withStudentCard }) {
+export function register({ projectGrants = null, devices, asks, home, credentials, elevation, autoReview, workbench, add, approve, askFirst, cls, credRun, dev, infoOf, log, pathRules, policyDiagnostic, withStudentCard }) {
   // ---- devices
   add('run_command', 'Run a shell command on a device (see list_nodes; usually neon, the container). Looking at things, pipelines, ; && || chains, ~/, 2>&1 and >/dev/null, small reversible changes (git add/commit, git pull --ff-only, restarting a user service or container) and a project\'s tests or build run directly; anything else, or anything using redirects into files, $( ), variables or globs, becomes an approval card showing the exact command. Never reads secrets; student data is off limits unless you are the private (local) model. Output is capped and secrets in it are redacted. To USE a service credential (Railway, a database, GitHub) without seeing it, pass `credential` (see list_credentials): the shell injects the secret and runs that one allow-listed command, and changes ask the user first.',
     { device: dev, command: { type: 'string', description: 'One command, a pipeline, or a short chain with ; && ||. No redirects into files, substitutions, variables or globs unless you want an approval card. With `credential`: exactly one plain command.' }, reason: { type: 'string' }, credential: { type: 'string', description: 'Name of a credential from list_credentials. Optional.' }, cwd: { type: 'string', description: 'Folder to run in (only with a credential that does not fix its own folder).' } }, ['device', 'command'],
@@ -16,6 +16,17 @@ export function register({ devices, asks, home, credentials, elevation, autoRevi
       // A pipeline run's command: the fence (core/pipeline/fence.mjs) already let through only a command the user approved on the job's plan card, rewritten
       // to run in the job's worktree. The walls above still applied; it runs as approved, with no card.
       if (caller.pipeline) { const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class, approved: true, timeout: 600000 }); log(caller, 'run_command', 'job-grant', `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`); return { text: redact(`${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) }; }
+      // A project grant (core/projects/grants.mjs): in a project's own conversation, with the owner's grant on, a command that would need a card runs
+      // without one when every path it names is inside that project's repo and it isn't a hard rule (push, deploy, delete, database, service...).
+      // The walls above already passed; anything else falls through to the card below.
+      if (c.tier === 'risky' && caller.projectSession && projectGrants) {
+        const cov = projectGrants.covers(caller, d, a.command, a.cwd ?? null, c);
+        if (cov?.ok) {
+          const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class, approved: true, timeout: 600000 });
+          log(caller, 'run_command', 'project-grant', `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`, { project: cov.project.id });
+          return { text: redact(`[Ran under the ${cov.project.name} repo grant: no card.]\n${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) };
+        }
+      }
       // Unattended work (the Admin elevation scope with a deadline): a command that would need a card runs without one, but ONLY in Neon's workspace container
       // (devices.canRunUnattended; every other device keeps its card), never a push or deploy, and never for a tool the user marked always-ask (forceAsk).
       // The walls above (secrets, student data) already passed, and the device runner checks the deadline again right before the command goes out.
