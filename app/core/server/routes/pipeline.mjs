@@ -15,11 +15,29 @@ const summary = (j) => ({
 });
 
 export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, json, body }, { req, res, parts, who }) {
-  if (parts[0] !== 'pipeline' || !['jobs', 'intake', 'config'].includes(parts[1])) return NEXT;
+  if (parts[0] !== 'pipeline' || !['jobs', 'intake', 'config', 'quota'].includes(parts[1])) return NEXT;
+  if (parts[1] === 'quota') { // Live 5h/weekly quota & cooldown status + manual cooldown control. Signed-in owner or operator key.
+    if (!(who.kind === 'ui' || who.scope === 'pipeline')) return json(res, 403, { error: 'the pipeline is for the signed-in user only' });
+    const q = pipeline?.quota; if (!q) return json(res, 404, { error: 'quota tracking is not running' });
+    try {
+      if (!parts[2] && req.method === 'GET') return json(res, 200, await q.summary(pipeline?.store?.get?.()?.config));
+      if (parts[2] === 'cooldown' && !parts[3] && req.method === 'POST') {
+        const b = await body(req, 4000);
+        if (!b?.engine || !ENGINES[b.engine]) return json(res, 400, { error: 'unknown engine' });
+        const cd = q.setCooldown(b.engine, { until: b.until, scope: b.scope || 'manual', reason: b.reason || `Marked on cooldown by ${who.user}` });
+        return json(res, 200, { ok: true, engine: b.engine, cooldown: cd });
+      }
+      if (parts[2] === 'cooldown' && parts[3] && req.method === 'DELETE') {
+        const eng = decodeURIComponent(parts[3]);
+        return json(res, 200, { ok: true, cleared: q.clearCooldown(eng) });
+      }
+      return json(res, 405, { error: 'method not allowed' });
+    } catch (e) { return json(res, 400, { error: String(e?.message ?? e).slice(0, 300) }); }
+  }
   if (parts[1] === 'config') { // Settings > Pipeline: read, check (the runner's own validator) and save versions of the pipeline. The signed-in owner only.
     if (who.kind !== 'ui') return json(res, 403, { error: 'the pipeline settings are for the signed-in user only' });
     const store = pipeline?.store; if (!store) return json(res, 404, { error: 'the pipeline is not running' });
-    const down = pipeline.engineDown?.() ?? {};
+    const down = (await pipeline.engineDown?.()) ?? {};
     try {
       if (!parts[2] && req.method === 'GET') { const { version, config } = store.get(); return json(res, 200, { version, config, issues: validatePipeline(config, { down }), engines: Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, { ...e, models: ENGINE_MODELS[k], down: down[k] ?? null }])), kinds: STEP_KINDS.map((id) => ({ id, label: KIND_LABELS[id] })), defaults: defaultPipeline() }); }
       if (parts[2] === 'check' && req.method === 'POST') { const b = await body(req, 200000); return json(res, 200, { issues: validatePipeline(b.config, { down }) }); }

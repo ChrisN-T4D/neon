@@ -6,9 +6,9 @@ import { stateText } from './chat.mjs';
 
 export const JOBS_TOOL = {
   name: 'pipeline_jobs',
-  description: 'See and steer Neon\'s build-pipeline jobs and quick fixes (what /job, /fix and hand_off start). action "list": recent jobs with their state and what stopped them. "get" (job): one job\'s request, plan, steps, where it is stuck, its open card and its last events. "resend_card" (job): re-post a job\'s currently open waiting card (plan, permissions, blocked, ship, etc.) to the chat without running any model. "retry" (job): retry a blocked job whose open card offers Retry (for example after quota resets or an external issue is fixed; never triggers shipping). "replan" (job, note): a job that is stuck (blocked) has its plan adjusted by the orchestrator around what went wrong and your note (inside what the user approved; anything more comes to them as a card), and a plan still waiting on its card goes back with your note. "restart" (job, note): a job or quick fix that ended unfinished (failed, stopped, cancelled) starts again as a new job, planned with what ended it. Either way the user approves any new plan on a card before anything runs. Use these actions when the user wants a job checked, retried, fixed, adjusted or redone; don\'t do the job\'s work yourself instead.',
+  description: 'See and steer Neon\'s build-pipeline jobs and quick fixes (what /job, /fix and hand_off start). action "list": recent jobs with their state and what stopped them. "get" (job): one job\'s request, plan, steps, where it is stuck, its open card and its last events. "quotas": live 5-hour and weekly quota usage, reset countdowns, weekly pace ratio, safe daily remaining allowance, reserve ceilings and active cooldowns across cloud engines (use this when the user asks about quota status or how to pace jobs). "resend_card" (job): re-post a job\'s currently open waiting card (plan, permissions, blocked, ship, etc.) to the chat without running any model. "retry" (job): retry a blocked job whose open card offers Retry (for example after quota resets or an external issue is fixed; never triggers shipping). "replan" (job, note): a job that is stuck (blocked) has its plan adjusted by the orchestrator around what went wrong and your note (inside what the user approved; anything more comes to them as a card), and a plan still waiting on its card goes back with your note. "restart" (job, note): a job or quick fix that ended unfinished (failed, stopped, cancelled) starts again as a new job, planned with what ended it. Either way the user approves any new plan on a card before anything runs. Use these actions when the user wants a job checked, retried, fixed, adjusted or redone; don\'t do the job\'s work yourself instead.',
   inputSchema: { type: 'object', properties: {
-    action: { type: 'string', enum: ['list', 'get', 'replan', 'restart', 'resend_card', 'retry'] },
+    action: { type: 'string', enum: ['list', 'get', 'quotas', 'replan', 'restart', 'resend_card', 'retry'] },
     job: { type: 'string', description: 'The job id, with or without "job-" (for example c8707b1688). Needed for get, replan, restart, resend_card and retry.' },
     note: { type: 'string', description: 'For replan and restart: what should change, from the user and from what you found. Up to 2000 characters.' } }, required: ['action'] },
 };
@@ -32,6 +32,11 @@ export function jobsNote(control, { now = Date.now(), within = 3 * 3600000, max 
 export async function runJobsTool(control, args = {}, { local = false } = {}) {
   const hidden = (j) => j.local && !local;
   const pick = () => { const id = idOf(args.job); if (!id) throw new Error('Say which job (job).'); const j = control.get(id); if (!j) throw new Error(`There is no job ${short(id)}. pipeline_jobs list shows the recent ones.`); return j; };
+  if (args.action === 'quotas') {
+    const q = await control.quotas?.();
+    if (!q) return 'Live pipeline quota tracking is not configured.';
+    return JSON.stringify(q, null, 1);
+  }
   if (args.action === 'list') {
     const all = control.list().sort((a, b) => Date.parse(b.updatedAt ?? b.createdAt ?? 0) - Date.parse(a.updatedAt ?? a.createdAt ?? 0)).slice(0, 15);
     if (!all.length) return 'No pipeline jobs yet.';
@@ -86,5 +91,5 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
     const id = await control.restart(j.id, { note, by: 'chat' });
     return `Started job ${short(id)} to pick up job ${short(j.id)}. The orchestrator plans it with what ended the old one${note ? ' and your note' : ''}; the user gets the plan as a card to approve, and nothing runs before that. Tell them in a line, and don't do the work yourself.`;
   }
-  throw new Error('action is list, get, replan, restart, resend_card or retry.');
+  throw new Error('action is list, get, quotas, replan, restart, resend_card or retry.');
 }

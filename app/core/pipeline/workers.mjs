@@ -13,37 +13,50 @@ import { SUBMIT_TOOLS } from './contracts.mjs';
 
 const TEXT_SYSTEM = 'You are a careful programmer doing exactly one task. Output only what the format asks for: no preamble, no commentary, no markdown fences around the format.';
 const FILE_RE = /^=== FILE: (.+?) ===\n([\s\S]*?)\n?=== END FILE ===$/gm;
+const stripThink = (s) => String(s ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
+// Strata effort profiles: 'strata' keeps thinking off for fast boilerplate/docs; ':low', ':medium', ':high' enable Qwen3 thinking with matching reasoning effort and token headroom.
+export const STRATA_EFFORT = Object.freeze({
+  strata: { thinking: false, effort: null, maxTokens: 16000 },
+  'strata:low': { thinking: true, effort: 'low', maxTokens: 24000 },
+  'strata:medium': { thinking: true, effort: 'medium', maxTokens: 32000 },
+  'strata:high': { thinking: true, effort: 'high', maxTokens: 48000 },
+});
 
 // The text worker's answer -> { files, summary } or null. A file's body may come wrapped in ``` fences; those are removed.
 export function parseFiles(text) {
+  const clean = stripThink(text);
   const files = [];
-  for (const m of String(text).matchAll(FILE_RE)) {
+  for (const m of clean.matchAll(FILE_RE)) {
     let body = m[2]; const fenced = body.match(/^```[\w-]*\n([\s\S]*?)\n?```\s*$/);
     if (fenced) body = fenced[1];
     files.push({ path: m[1].trim(), content: body.endsWith('\n') ? body : `${body}\n` });
   }
-  const summary = String(text).match(/^SUMMARY:\s*(.+)$/m)?.[1]?.trim() ?? '';
+  const summary = clean.match(/^SUMMARY:\s*(.+)$/m)?.[1]?.trim() ?? '';
   return files.length ? { files, summary: summary || `Changed ${files.map((f) => f.path).join(', ')}` } : null;
 }
 // A text reviewer's verdict: the first JSON object in the answer.
 export function parseVerdict(text) {
-  const m = String(text).match(/\{[\s\S]*\}/); if (!m) return null;
+  const m = stripThink(text).match(/\{[\s\S]*\}/); if (!m) return null;
   try { const v = JSON.parse(m[0]); return v && (v.verdict === 'pass' || v.verdict === 'fail') ? { verdict: v.verdict, defects: Array.isArray(v.defects) ? v.defects : [] } : null; } catch { return null; }
 }
 
-export function createTextWorker({ llm, readFile, submit, fetchImpl = fetch, timeoutMs = 900000, maxTokens = 16000, log = () => {} }) {
+export function createTextWorker({ llm, readFile, submit, fetchImpl = fetch, timeoutMs = 900000, maxTokens = null, log = () => {} }) {
   let tail = Promise.resolve();
-  const ask = async (messages, signal) => {
+  const ask = async (messages, signal, roleModel = 'strata') => {
+    const mode = STRATA_EFFORT[roleModel] ?? STRATA_EFFORT.strata;
+    const limit = maxTokens ?? mode.maxTokens;
     const r = await fetchImpl(`${llm().baseUrl.replace(/\/$/, '')}/chat/completions`, { method: 'POST', redirect: 'error', signal,
       headers: { 'content-type': 'application/json', ...(llm().apiKey ? { authorization: `Bearer ${llm().apiKey}` } : {}) },
-      body: JSON.stringify({ model: llm().model, messages, max_tokens: maxTokens, temperature: 0.2, stream: false, chat_template_kwargs: { enable_thinking: false } }) });
+      body: JSON.stringify({ model: llm().model, messages, max_tokens: limit, temperature: 0.2, stream: false,
+        chat_template_kwargs: { enable_thinking: mode.thinking }, ...(mode.effort ? { reasoning_effort: mode.effort } : {}) }) });
     if (!r.ok) throw new Error(`the local model answered HTTP ${r.status}`);
     const c = (await r.json())?.choices?.[0], text = typeof c?.message?.content === 'string' ? c.message.content : '';
     if (!text.trim()) throw new Error('the local model returned an empty answer');
-    if (c.finish_reason === 'length') throw new Error(`the local model's answer was cut off at ${maxTokens} tokens`);
+    if (c.finish_reason === 'length') throw new Error(`the local model's answer was cut off at ${limit} tokens`);
     return text;
   };
-  async function work({ job, run, task, scope, signal }) {
+  async function work({ job, run, role, task, scope, signal }) {
     const s = task.step, files = [];
     for (const f of s.files) { let content = null; try { content = await readFile(task.device, `${task.root}/${f}`); } catch { /* a new file */ } files.push({ path: f, content }); }
     const cmds = s.checks.filter((c) => c.type === 'command').map((c) => c.run);
@@ -60,7 +73,7 @@ SUMMARY: <one line saying what you changed>
 You may only change: ${s.files.join(', ')}.`;
     let messages = [{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: prompt }];
     for (let tryNo = 1; ; tryNo += 1) {
-      const text = await ask(messages, signal);
+      const text = await ask(messages, signal, role?.model);
       const parsed = parseFiles(text);
       let problem = !parsed ? 'I could not find any "=== FILE: <path> ===" blocks.' : null;
       if (!problem) { try { await submit(scope, 'submit_result', { summary: parsed.summary.slice(0, 3900), files: parsed.files }); return; } catch (e) { problem = e.message; } }
@@ -69,26 +82,26 @@ You may only change: ${s.files.join(', ')}.`;
       messages = [...messages, { role: 'assistant', content: text }, { role: 'user', content: `That answer was not accepted: ${problem}\nAnswer again in exactly the format asked for.` }];
     }
   }
-  async function review({ job, task, scope, signal }) {
+  async function review({ job, role, task, scope, signal }) {
     if (task.checkChange) { // a changed check (adjust.mjs): does it still prove the step?
-      const text = await ask([{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: `${checkChangeText(task)}\n\nAnswer with one JSON object only: {"verdict":"pass"|"fail","defects":[{"severity":"blocker"|"major"|"minor","what":"..."}]}` }], signal);
+      const text = await ask([{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: `${checkChangeText(task)}\n\nAnswer with one JSON object only: {"verdict":"pass"|"fail","defects":[{"severity":"blocker"|"major"|"minor","what":"..."}]}` }], signal, role?.model);
       const v = parseVerdict(text); if (!v) throw new Error('the local model\'s review was not a JSON verdict');
       return void await submit(scope, 'submit_review', { verdict: v.verdict, defects: v.defects.filter((d) => d && typeof d.what === 'string').map((d) => ({ severity: ['blocker', 'major', 'minor'].includes(d.severity) ? d.severity : 'major', what: String(d.what).slice(0, 1000) })) });
     }
     const what = task.step ? `Step: ${task.step.title}\nSpec:\n${task.step.spec}` : `Quick fix: ${task.request?.text}`;
-    const text = await ask([{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: `${what}\n\nThe author says: ${task.summary ?? ''}\n\nThe change:\n${task.patch || JSON.stringify(task.diff)}\n\nReview it against the spec. Answer with one JSON object only: {"verdict": "pass" | "fail", "defects": [{"severity": "blocker" | "major" | "minor", "what": "...", "file": "...", "line": 1}]}. Fail only for blocker or major defects.` }], signal);
+    const text = await ask([{ role: 'system', content: TEXT_SYSTEM }, { role: 'user', content: `${what}\n\nThe author says: ${task.summary ?? ''}\n\nThe change:\n${task.patch || JSON.stringify(task.diff)}\n\nReview it against the spec. Answer with one JSON object only: {"verdict": "pass" | "fail", "defects": [{"severity": "blocker" | "major" | "minor", "what": "...", "file": "...", "line": 1}]}. Fail only for blocker or major defects.` }], signal, role?.model);
     const v = parseVerdict(text); if (!v) throw new Error('the local model\'s review was not a JSON verdict');
     await submit(scope, 'submit_review', { verdict: v.verdict, defects: v.defects.filter((d) => d && typeof d.what === 'string').map((d) => ({ severity: ['blocker', 'major', 'minor'].includes(d.severity) ? d.severity : 'major', what: String(d.what).slice(0, 1000), ...(typeof d.file === 'string' && d.file ? { file: d.file.slice(0, 300) } : {}), ...(Number.isInteger(d.line) && d.line > 0 ? { line: d.line } : {}) })) });
   }
   return {
-    run({ job, run, task, scope }) {
+    run({ job, run, role, task, scope }) {
       const ac = new AbortController(), go = run.purpose === 'work' ? work : run.purpose === 'review' ? review : null;
       if (!go) return { done: Promise.resolve({ ok: false, error: `a text worker can't do a ${run.purpose} run; give that role an agent engine` }), cancel: () => {} };
       let timer = null;
       const done = (tail = tail.then(async () => {
         // The clock starts when this run's turn on the local model comes, not while it waits behind other runs.
         timer = setTimeout(() => ac.abort(new Error('timeout')), timeoutMs);
-        try { await go({ job, run, task, scope, signal: ac.signal }); return { ok: true }; }
+        try { await go({ job, run, role, task, scope, signal: ac.signal }); return { ok: true }; }
         catch (e) { return { ok: false, error: ac.signal.aborted ? `the local model did not finish within ${Math.round(timeoutMs / 60000)} minutes` : redact(e.message) }; }
         finally { clearTimeout(timer); }
       }));

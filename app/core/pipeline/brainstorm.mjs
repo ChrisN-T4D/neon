@@ -14,7 +14,7 @@ import { SUBMIT_TOOLS } from './contracts.mjs';
 import { ENGINE_USERS, RUNNER_ID } from './workers.mjs';
 import { makeEmitter } from '../engines/runners/types.mjs';
 
-const MODEL_NAME = { strata: 'Strata', 'local/strata': 'Strata', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-fable-5-2': 'Fable 5.2', 'claude-haiku-5-5': 'Haiku 5.5' };
+const MODEL_NAME = { strata: 'Strata (fast)', 'strata:low': 'Strata (low)', 'strata:medium': 'Strata (medium)', 'strata:high': 'Strata (high)', 'local/strata': 'Strata', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-fable-5-2': 'Fable 5.2', 'claude-haiku-5-5': 'Haiku 5.5' };
 const ENGINE_NAME = { local: 'Strata', opencode: 'OpenCode', claude: 'Claude', codex: 'Codex', qwen: 'Qwen', agy: 'Gemini' };
 export const modelLabel = (engine, model) => (engine === 'local' || model === 'local/strata' ? 'Strata' : `${ENGINE_NAME[engine] ?? engine}${model && model !== 'default' ? ` ${MODEL_NAME[model] ?? model}` : ''}`);
 // Words that might mean "build it" or name a model. Only then is the decider asked (it costs the local model a turn).

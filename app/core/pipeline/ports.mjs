@@ -23,7 +23,7 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 const msgArg = (message) => `"$(printf '${[...Buffer.from(String(message), 'utf8')].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}')"`;
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${msgArg(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${msgArg(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, credentials = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, credentials = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   // lift: the job's permissions (permissions.mjs), for a command that names its files in its working copy.
@@ -43,6 +43,7 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
   let pipeline = null;
   const ports = {
     bind(p) { pipeline = p; return ports; },
+    ...(quota ? { quota } : {}),
     // The project a repo belongs to (core/projects/registry.mjs byPath), stamped on a job as job.projectId; null outside every project.
     projectOf(repo) { try { return projectOf(repo) ?? null; } catch { return null; } },
     // A file that is a "secret" only by a word in its name (ChangePasswordForm.js) isn't walled for planning: the job's permissions card

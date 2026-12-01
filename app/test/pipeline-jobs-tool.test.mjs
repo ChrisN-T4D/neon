@@ -32,9 +32,9 @@ function world(t) {
   return { control, runs, cards, last, plan, tap };
 }
 
-test('the tool is offered with list, get, replan, restart, resend_card and retry', () => {
+test('the tool is offered with list, get, quotas, replan, restart, resend_card and retry', () => {
   assert.equal(JOBS_TOOL.name, 'pipeline_jobs');
-  assert.deepEqual(JOBS_TOOL.inputSchema.properties.action.enum, ['list', 'get', 'replan', 'restart', 'resend_card', 'retry']);
+  assert.deepEqual(JOBS_TOOL.inputSchema.properties.action.enum, ['list', 'get', 'quotas', 'replan', 'restart', 'resend_card', 'retry']);
 });
 
 test('list and get: state, why it stopped, and its events with a Retry loop folded into one block', async (t) => {

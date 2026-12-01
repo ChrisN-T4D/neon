@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { config, addon, localModel, CFG_DIR, DATA_DIR, WORKSPACE, ADDONS, MODULES, OWNER, OWNER_ID } from '../core/config/index.mjs';
+import { config, addon, localModel, CFG_DIR, DATA_DIR, WORKSPACE, ADDONS, MODULES, OWNER, OWNER_ID, TZ } from '../core/config/index.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { installCrashGuards, ensurePrivateDir } from '../core/server/safety.mjs';
 import { startLoopWatchdog } from '../core/server/loop-guard.mjs';
@@ -19,6 +19,7 @@ import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
+import { createQuotaGuard } from '../core/pipeline/quota.mjs';
 import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mjs';
 import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
@@ -544,7 +545,8 @@ const pipelineRecords = createRecords({ goals, board: upstreams.board?.tools.len
 // Quiet = the chat isn't answering and no other pipeline job has a model run going (a restart would cut both off).
 const pipelineShipper = createShipper({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
   waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
-const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, credentials, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
+const pipelineQuota = createQuotaGuard({ file: `${DATA}/pipeline/quota-cooldowns.json`, readUsage: { claude: claudeUsage, codex: codexUsage }, tz: TZ, log: (m) => console.log(m) });
+const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, quota: pipelineQuota, credentials, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),
@@ -700,7 +702,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

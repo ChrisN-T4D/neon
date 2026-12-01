@@ -74,6 +74,8 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
           ...(data.scope?.length ? [cut(`Works in: ${data.scope.join(', ')}`, 400)] : []),
           `Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`,
           ...(data.budget ? [`Budget: up to ${data.budget.cloud} cloud runs and ${data.budget.hours} hours of work; if it runs out, it asks you here instead of stopping.`] : []),
+          ...(data.pacing?.lines?.length ? data.pacing.lines.map((l) => cut(`Quota: ${l}`, 400)) : []),
+          ...(data.pacing?.warnings?.length ? data.pacing.warnings.map((w) => cut(`Pacing warning: ${w}`, 400)) : []),
           'Approving lets Neon adjust the steps as the job goes, inside where it works and with the programs this plan already runs; each change shows here. Going further, or changing what "done" means, asks you again. To change the plan now, type what should change.'] };
       case 'permissions': return permissionsCard(j, data);
       case 'adjust': return { question: cut(`Job ${j} wants to change its plan: ${data.reason ?? ''}`, 400),

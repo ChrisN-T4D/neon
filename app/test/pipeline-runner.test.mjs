@@ -186,7 +186,8 @@ test('job: a changed check counts only once a reviewer on another engine agrees;
 });
 
 test('job: a review fail climbs the same ladder, and a reviewer never reviews its own engine', async (t) => {
-  const w = world(); t.after(w.cleanup);
+  const cfg = defaultPipeline(); cfg.routes.codeN = 'codexcoder';
+  const w = world({ config: cfg }); t.after(w.cleanup);
   const id = await approved(w, { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['a.js', 'b.js'] }, { id: 'r1', kind: 'research', title: 'Research', spec: 'read', files: ['notes.md'], review: true, checks: [{ type: 'nonempty' }] }] });
   assert.equal(w.last('work').roleId, 'codexcoder');
   await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
@@ -369,7 +370,7 @@ test('job: a student-data job stays local: Strata plans, cloud roles are refused
   const id = await w.p.start({ lane: 'job', request: { text: 'grade summary table' }, local: true }); await w.p.settled(id);
   const plan = w.last('plan');
   assert.deepEqual([plan.roleId, plan.scope.purpose], ['fixer', 'plan'], 'the local stand-in plans');
-  await assert.rejects(w.p.submit(plan.scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, kind: 'ui', files: ['a.css'] }] }), /must stay local/);
+  await assert.rejects(w.p.submit(plan.scope, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, kind: 'research', files: ['notes.md'], checks: [{ type: 'nonempty' }] }] }), /must stay local/);
   await hand(w, id, plan, 'submit_plan', { ...PLAN, steps: [{ ...STEP1, kind: 'tables', files: ['out.csv'], checks: [{ type: 'command', run: 'node check.js' }] }], final_checks: [] });
   await answer(w, id, 'approve');
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
@@ -535,7 +536,7 @@ test('an error inside the runner blocks the job with a card instead of losing it
 });
 
 test('out of quota: the role\'s stand-in model first, a step\'s fallback engine next, otherwise a card that waits; nothing counts as a failed attempt', async (t) => {
-  const cfg = defaultPipeline(); cfg.roles.orchestrator.model = 'claude-opus-5-5'; cfg.roles.orchestrator.standin = 'claude-sonnet-5-5';
+  const cfg = defaultPipeline(); cfg.roles.orchestrator.model = 'claude-opus-5-5'; cfg.roles.orchestrator.standin = 'claude-sonnet-5-5'; cfg.routes.codeN = 'codexcoder';
   const w = world({ config: cfg }); t.after(w.cleanup);
   const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 12:40pm" };
   const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
@@ -997,7 +998,7 @@ test('a question card raised before that change (resume "adapt") also carries on
 });
 
 test('orchestrator out of quota: stand-in then fallback engine, cloudRuns refunded, and check-change review falls back to an adjust card (job-b37d458dc6)', async (t) => {
-  const cfg = defaultPipeline(); cfg.roles.orchestrator.model = 'claude-opus-5-5'; cfg.roles.orchestrator.standin = 'claude-sonnet-5-5';
+  const cfg = defaultPipeline(); cfg.roles.orchestrator.model = 'claude-opus-5-5'; cfg.roles.orchestrator.standin = 'claude-sonnet-5-5'; cfg.roles.reviewer.fallback = 'orchestrator';
   const w = world({ config: cfg }); t.after(w.cleanup);
   const QUOTA = { ok: false, error: "You've hit your 5-hour limit · resets 11:50am (America/Chicago)" };
   const id = await approved(w);

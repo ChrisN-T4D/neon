@@ -24,7 +24,7 @@ test('checkPlan: Neon assigns roles from the routes table, sets review from the 
   const pipeline = defaultPipeline();
   const { errors, steps } = checkPlan(plan([step(), step({ id: 's2', kind: 'docs', files: ['README.md'], depends_on: ['s1'], checks: [{ type: 'nonempty' }] }), step({ id: 's3', kind: 'codeN', files: ['a.js', 'b.js'], depends_on: ['s2'] })]), { pipeline });
   assert.deepEqual(errors, []);
-  assert.deepEqual(steps.map((s) => [s.id, s.role, s.review]), [['s1', 'coder', true], ['s2', 'coder', false], ['s3', 'codexcoder', true]]);
+  assert.deepEqual(steps.map((s) => [s.id, s.role, s.review]), [['s1', 'coder', true], ['s2', 'coder', false], ['s3', 'stratahigh', true]]);
   assert.deepEqual(steps[0].checks, [{ type: 'command', run: 'node --test test/greet.test.js', expect_exit: 0 }, { type: 'diff_scope' }]);
 });
 
@@ -40,7 +40,7 @@ test('checkPlan: the rules a schema cannot express', () => {
   assert.match(errs(plan([step({ depends_on: ['s2'] }), step({ id: 's2' })])), /depends on s2, which isn't an earlier step/);
   assert.match(errs(plan([step(), step()])), /the id is used twice/);
   assert.match(errs(plan(Array.from({ length: 13 }, (_, i) => step({ id: `s${i}` })))), /13 steps; the limit for one job is 12/);
-  assert.match(errs(plan([step({ kind: 'ui', files: ['a.css'] })]), { local: true }), /must stay local, but ui steps go to Designer and writer, a cloud role/);
+  assert.match(errs(plan([step({ kind: 'research', files: ['notes.md'], checks: [{ type: 'nonempty' }] })]), { local: true }), /must stay local, but research steps go to Researcher, a cloud role/);
   assert.match(errs(plan([step({ checks: [{ type: 'command' }] })])), /a command check needs "run"/);
   assert.match(errs(plan([step()], { replaces: 's1' })), /"replaces" is only for re-planning/);
 });

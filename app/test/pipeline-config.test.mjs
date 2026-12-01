@@ -12,7 +12,7 @@ test('the default pipeline is valid, every step kind has a worker, and the notes
   const issues = validatePipeline(defaultPipeline(), { down: { agy: 'not signed in yet' } });
   assert.deepEqual(levels(issues, 'error'), []);
   assert.deepEqual(levels(issues, 'warn'), []);
-  assert.match(levels(issues, 'info').join('\n'), /Antigravity \(Gemini\) is not signed in yet, so Researcher steps go to its fallback \(Orchestrator\)/);
+  assert.match(levels(issues, 'info').join('\n'), /Antigravity \(Gemini\) is not signed in yet, so Researcher steps go to its fallback \(Codex coder\)/);
   for (const k of STEP_KINDS) assert.ok(DEFAULT_PIPELINE.roles[DEFAULT_PIPELINE.routes[k]].worker, `${k} goes to a worker`);
   assert.equal(Object.isFrozen(DEFAULT_PIPELINE), true);
 });
@@ -42,7 +42,7 @@ test('warnings: a text fixer, loose fix limits, a panel that repeats the thinker
   c.roles.fixer.engine = 'local'; c.roles.fixer.model = 'strata';
   c.fix.files = 8;
   c.panel.push('codex:gpt-6-sol');
-  c.roles.designer.fallback = 'codexcoder';
+  c.roles.designer.engine = 'codex'; c.roles.designer.model = 'gpt-6-sol'; c.roles.designer.fallback = 'codexcoder';
   c.routes.codeN = 'coder';
   const warns = levels(validatePipeline(c), 'warn').join('\n');
   assert.match(warns, /fixer has to search the repo/);

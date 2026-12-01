@@ -17,7 +17,7 @@ export const ENGINES = Object.freeze({
 // The kinds of step a plan can contain. The orchestrator gives each step a kind; Neon, not the orchestrator, picks the role.
 // The models offered for each engine in Settings > Pipeline (a role's model must be one of these; 'default' = the engine's own default).
 export const ENGINE_MODELS = Object.freeze({
-  local: ['strata'], opencode: ['local/strata'], claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+  local: ['strata', 'strata:low', 'strata:medium', 'strata:high'], opencode: ['local/strata'], claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
   codex: ['gpt-6-sol'], qwen: ['default'], agy: ['default'],
 });
 export const STEP_KINDS = Object.freeze(['code1', 'codeN', 'boiler', 'tests', 'tables', 'docs', 'ui', 'writing', 'research']);
@@ -32,19 +32,21 @@ export const DEFAULT_PIPELINE = Object.freeze({
     decider: { name: 'Decider', engine: 'local', model: 'strata' },
     front: { name: 'Front', engine: 'local', model: 'strata' },
     orchestrator: { name: 'Orchestrator', engine: 'claude', model: 'claude-sonnet-5-5', fallback: 'codexcoder' },
-    reviewer: { name: 'Reviewer', engine: 'agy', model: 'default', fallback: 'orchestrator' },
+    reviewer: { name: 'Reviewer', engine: 'agy', model: 'default', fallback: 'codexcoder' },
     thinker: { name: 'Thinker', engine: 'codex', model: 'gpt-6-sol' },
     fixer: { name: 'Fixer', engine: 'opencode', model: 'local/strata', fallback: 'codexcoder', retries: 1 },
-    coder: { name: 'Coder', engine: 'local', model: 'strata', fallback: 'codexcoder', retries: 1, worker: true },
+    coder: { name: 'Coder', engine: 'local', model: 'strata:low', fallback: 'codexcoder', retries: 1, worker: true },
+    designer: { name: 'Designer and writer', engine: 'local', model: 'strata:medium', fallback: 'codexcoder', retries: 1, worker: true },
+    stratahigh: { name: 'Deep coder', engine: 'local', model: 'strata:high', fallback: 'codexcoder', retries: 1, worker: true },
     codexcoder: { name: 'Codex coder', engine: 'codex', model: 'gpt-6-sol', fallback: '', retries: 1, worker: true },
-    designer: { name: 'Designer and writer', engine: 'codex', model: 'gpt-6-sol', fallback: '', retries: 1, worker: true },
-    researcher: { name: 'Researcher', engine: 'agy', model: 'default', fallback: 'orchestrator', retries: 0, worker: true },
+    researcher: { name: 'Researcher', engine: 'agy', model: 'default', fallback: 'codexcoder', retries: 0, worker: true },
   },
-  routes: { code1: 'coder', codeN: 'codexcoder', boiler: 'coder', tests: 'coder', tables: 'coder', docs: 'coder', ui: 'designer', writing: 'designer', research: 'researcher' },
+  routes: { code1: 'coder', codeN: 'stratahigh', boiler: 'coder', tests: 'coder', tables: 'coder', docs: 'coder', ui: 'designer', writing: 'designer', research: 'researcher' },
   review: ['code1', 'codeN', 'tests', 'ui'],
   replans: 1,
   adjust: 6, // how many times the orchestrator may adjust one job's plan (the user asking always gets one more)
   budget: { steps: 12, cloud: 20, hours: 2 },
+  quota: { fiveHour: 85, weekly: 90 }, // reserve last 15% of 5h and 10% of weekly for interactive chat; pipeline spills over to fallback above these
   shipDefault: 'auto',
   fix: { files: 3, lines: 60, minutes: 15, review: 'auto' },
   panel: ['claude:claude-opus-5-5', 'local:strata'],
@@ -80,6 +82,7 @@ export function validatePipeline(cfg, { down = {} } = {}) {
   if (ENGINES[R.reviewer.engine].cls === 'local') add('warn', 'reviewer', 'A local reviewer is weaker than most of the work it would check.');
   if (ENGINES[R.fixer.engine].kind === 'text') add('warn', 'fixer', 'The fixer has to search the repo and size the change before it edits, which a text worker can’t do. Use OpenCode (Strata) or another agent engine.');
   const loops = new Set();
+  const usedAsFallback = new Set(Object.values(R).map((x) => x.fallback).filter(Boolean));
   for (const [id, r] of Object.entries(R)) {
     const e = ENGINES[r.engine];
     if (down[r.engine]) add(r.fallback && R[r.fallback] ? 'info' : 'warn', id, r.fallback && R[r.fallback] ? `${e.label} is ${down[r.engine]}, so ${r.name} steps go to its fallback (${R[r.fallback].name}) until it is.` : `${e.label} is ${down[r.engine]}. ${r.name} steps would wait for it unless the role has a fallback.`);
@@ -96,8 +99,8 @@ export function validatePipeline(cfg, { down = {} } = {}) {
     }
     if (r.worker) {
       const ks = kindsOf(cfg, id);
-      if (!ks.length) add('warn', id, `${r.name} has no step kinds, so nothing is ever handed to it.`);
-      if (e.kind === 'text' && ks.includes('codeN')) add('warn', id, `${r.name} is a text worker that returns one patch. Code across several files works better on an agent engine such as Codex or Claude.`);
+      if (!ks.length && !usedAsFallback.has(id)) add('warn', id, `${r.name} has no step kinds, so nothing is ever handed to it.`);
+      if (e.kind === 'text' && ks.includes('codeN') && !/:high$/.test(r.model)) add('warn', id, `${r.name} is a text worker that returns one patch. Code across several files works better on Strata high effort or an agent engine such as Codex or Claude.`);
     }
   }
   const revEng = R.reviewer.engine, review = Array.isArray(cfg.review) ? cfg.review : [];
@@ -109,6 +112,7 @@ export function validatePipeline(cfg, { down = {} } = {}) {
   if (!n(cfg.replans, 0, 2)) add('error', 'checks', 'Re-plans must be 0, 1 or 2.');
   if (cfg.adjust != null && !n(cfg.adjust, 1, 20)) add('error', 'checks', 'Plan adjustments per job must be 1 to 20.');
   if (!n(cfg.budget?.steps, 1, 40) || !n(cfg.budget?.cloud, 1, 100) || !n(cfg.budget?.hours, 1, 12)) add('error', 'exec', 'Job limits: 1-40 steps, 1-100 cloud runs, 1-12 hours.');
+  if (cfg.quota != null && (!n(cfg.quota.fiveHour, 50, 100) || !n(cfg.quota.weekly, 50, 100))) add('error', 'exec', 'Quota reserve ceilings must be 50-100%.');
   if (!['auto', 'ask'].includes(cfg.shipDefault)) add('error', 'card', 'The plan card default must be auto or ask.');
   const F = cfg.fix ?? {};
   if (!n(F.files, 1, 20) || !n(F.lines, 5, 500) || !n(F.minutes, 5, 120)) add('error', 'scope', 'Quick-fix limits: 1-20 files, 5-500 lines, 5-120 minutes.');

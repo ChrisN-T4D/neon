@@ -65,7 +65,7 @@ test('adjustments: inside the envelope they just apply; outside it, or a weaker 
   assert.match(ok([{ type: 'add_step', new_step: { id: 's1', kind: 'docs', title: 'x', spec: 'x', files: ['README.md'], checks: [{ type: 'nonempty' }] } }]).errors.join(' '), /s1 is already used/);
   assert.match(ok([{ type: 'add_step', new_step: { id: 's9', kind: 'docs', title: 'x', spec: 'x', files: ['secrets/k'], checks: [{ type: 'nonempty' }] } }]).errors.join(' '), /behind a wall \(secrets\)/);
   assert.match(ok([{ type: 'retry', step: 's1' }, { type: 'skip_step', step: 's1', why: 'w' }]).errors.join(' '), /one action only/);
-  const local = checkAdjust({ reason: 'r', actions: [{ type: 'add_step', new_step: { id: 's3', kind: 'ui', title: 'x', spec: 'x', files: ['src/a.css'], checks: [{ type: 'command', run: 'npm test' }] } }] }, ctx(job({ local: true })));
+  const local = checkAdjust({ reason: 'r', actions: [{ type: 'add_step', new_step: { id: 's3', kind: 'research', title: 'x', spec: 'x', files: ['src/notes.md'], checks: [{ type: 'nonempty' }] } }] }, ctx(job({ local: true })));
   assert.match(local.errors.join(' '), /must stay local/);
 });
 

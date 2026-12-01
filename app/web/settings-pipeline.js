@@ -31,7 +31,7 @@
     worker: svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9l-3.8 3.8z"/>'),
   };
   const SHORT = { local: 'Local', opencode: 'OpenCode', claude: 'Claude', codex: 'Codex', qwen: 'Qwen', agy: 'Gemini' };
-  const MODEL = { strata: 'Strata', 'local/strata': 'Strata', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-fable-5-2': 'Fable 5.2', 'claude-haiku-5-5': 'Haiku 5.5', default: 'account default' };
+  const MODEL = { strata: 'Strata (fast)', 'strata:low': 'Strata (low effort)', 'strata:medium': 'Strata (medium effort)', 'strata:high': 'Strata (high effort)', 'local/strata': 'Strata', 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-fable-5-2': 'Fable 5.2', 'claude-haiku-5-5': 'Haiku 5.5', default: 'account default' };
   const KIND_SHORT = { code1: 'one-file code', codeN: 'multi-file code', boiler: 'boilerplate', tests: 'tests', tables: 'tables', docs: 'docs', ui: 'UI and CSS', writing: 'writing', research: 'research' };
   const ABOUT = {
     decider: 'Reads each message and answers one question: chat, brainstorm, quick fix or job? (In shadow for now: it decides, nothing acts on it yet.)',
@@ -62,7 +62,7 @@
     { id: 'accept', type: 'stage', icon: 'accept', title: 'Accept', sub: 'Full checks, then sign-off', role: 'orchestrator', x: 1800, y: 690 },
     { id: 'ship', type: 'gate', icon: 'ship', title: 'Ship', sub: 'Backup, push, deploy, verify', x: 2060, y: 570 },
   ];
-  const WORKER_POS = { coder: [760, 970], codexcoder: [1020, 970], designer: [1280, 970], researcher: [1540, 970] };
+  const WORKER_POS = { coder: [760, 970], designer: [1020, 970], stratahigh: [1280, 970], codexcoder: [1540, 970], researcher: [1800, 970] };
   const LAYOUT_KEY = 'neon.pipeline.layout.v1', VIEW_KEY = 'neon.pipeline.view.v1';
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
   const marker = (id) => `<marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker>`;
@@ -115,13 +115,13 @@
       const pos = layout(), at = (id, x, y) => ({ x: pos[id]?.x ?? x, y: pos[id]?.y ?? y });
       const workers = Object.keys(cfg.roles).filter((id) => cfg.roles[id].worker);
       let extra = 0;
-      return { roles: clone(cfg.roles), routes: { ...cfg.routes }, review: [...cfg.review], replans: cfg.replans, budget: { ...cfg.budget }, shipDefault: cfg.shipDefault, fix: { ...cfg.fix }, panel: [...(cfg.panel ?? [])], sel: null,
+      return { roles: clone(cfg.roles), routes: { ...cfg.routes }, review: [...cfg.review], replans: cfg.replans, budget: { ...cfg.budget }, quota: { fiveHour: cfg.quota?.fiveHour ?? 85, weekly: cfg.quota?.weekly ?? 90 }, shipDefault: cfg.shipDefault, fix: { ...cfg.fix }, panel: [...(cfg.panel ?? [])], sel: null,
         nodes: [...STAGES.map((n) => ({ ...n, ...at(n.id, n.x, n.y) })),
           ...workers.map((rid) => { const d = WORKER_POS[rid] ?? [1800 + 260 * extra++, 970]; return { id: `w-${rid}`, type: 'worker', icon: 'worker', role: rid, ...at(`w-${rid}`, d[0], d[1]) }; })] };
     }
     const toConfig = () => ({
       roles: Object.fromEntries(Object.entries(S.roles).map(([id, r]) => [id, { name: r.name, engine: r.engine, model: r.model, ...(r.standin ? { standin: r.standin } : {}), ...('fallback' in r ? { fallback: r.fallback ?? '' } : {}), ...(r.retries !== undefined ? { retries: r.retries } : {}), ...(r.worker ? { worker: true } : {}) }])),
-      routes: S.routes, review: [...S.review].sort(), replans: S.replans, budget: S.budget, shipDefault: S.shipDefault, fix: S.fix, panel: S.panel,
+      routes: S.routes, review: [...S.review].sort(), replans: S.replans, budget: S.budget, quota: S.quota, shipDefault: S.shipDefault, fix: S.fix, panel: S.panel,
     });
     const cfgKey = () => JSON.stringify(toConfig());
     const saveLayout = () => store.set(LAYOUT_KEY, Object.fromEntries(S.nodes.map((n) => [n.id, { x: n.x, y: n.y }])));
@@ -292,6 +292,7 @@
           const rows = KINDS.map((k) => `<tr><td><label for="r-${k.id}">${esc(k.label)}</label></td><td>${dropdown(`r-${k.id}`, opts, S.routes[k.id] || '', ` data-kind="${k.id}"`)}</td></tr>`).join('');
           return head('Execute', true) + '<p class="about">The plan gives each step a kind. This table decides which role does each kind.</p>' + `<table>${rows}</table>`
             + `<div class="grid3">${field('f-steps', 'Most steps', `<input type="number" id="f-steps" min="1" max="40" value="${S.budget.steps}">`)}${field('f-cloud', 'Cloud runs', `<input type="number" id="f-cloud" min="1" max="100" value="${S.budget.cloud}">`)}${field('f-hours', 'Hours', `<input type="number" id="f-hours" min="1" max="12" value="${S.budget.hours}">`)}</div>`
+            + `<div class="grid3">${field('f-q5h', '5h reserve %', `<input type="number" id="f-q5h" min="50" max="100" value="${S.quota.fiveHour}">`, 'Spill over to fallback above this.')}${field('f-qwk', 'Weekly reserve %', `<input type="number" id="f-qwk" min="50" max="100" value="${S.quota.weekly}">`, 'Protects weekly chat headroom.')}</div>`
             + '<p class="hint">Limits for one job (hours count working time, not time waiting for you). A job that reaches one stops and tells you where it got to.</p>' + lockline('Each worker gets its own key, which only reaches the files its step lists.');
         }
         case 'checks': {
@@ -374,6 +375,8 @@
         case 'f-steps': S.budget.steps = int(t.value, 1, 40, 12); break;
         case 'f-cloud': S.budget.cloud = int(t.value, 1, 100, 20); break;
         case 'f-hours': S.budget.hours = int(t.value, 1, 12, 2); break;
+        case 'f-q5h': S.quota.fiveHour = int(t.value, 50, 100, 85); break;
+        case 'f-qwk': S.quota.weekly = int(t.value, 50, 100, 90); break;
         case 'f-shipdefault': S.shipDefault = t.value; break;
         case 'f-fixfiles': S.fix.files = int(t.value, 1, 20, 3); break;
         case 'f-fixlines': S.fix.lines = int(t.value, 5, 500, 60); break;

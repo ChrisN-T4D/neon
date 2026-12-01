@@ -125,6 +125,33 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const cfg = cfgOf(job), roleId = roleFor(job, role);
     if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
     const r = cfg.roles[roleId], eng = ENGINES[r.engine];
+    const model = standin && r.standin ? r.standin : r.model;
+    // Quota guard: skip straight to fallback when a cloud engine is exhausted, on cooldown, or past its reserve ceiling.
+    if (eng.cls === 'cloud' && ports.quota?.check) {
+      const q = await ports.quota.check(r.engine, { model, reserve: cfg.quota });
+      if (q && !q.ok) {
+        const fbId = !quotaFallback && r.fallback && cfg.roles[r.fallback] && roleFor(job, r.fallback) === r.fallback && cfg.roles[r.fallback].engine !== r.engine ? r.fallback : null;
+        const authorRole = purpose === 'review' ? (task?.checkChange ? (job.adaptRole ?? roleFor(job, 'orchestrator')) : (job.lane === 'fix' ? job.fix?.role : step?.currentRole)) : null;
+        const authorEng = authorRole ? cfg.roles[authorRole]?.engine : null;
+        const canFb = !!fbId && (purpose !== 'review' || (authorEng && cfg.roles[fbId].engine !== authorEng));
+        const fbQ = canFb ? await ports.quota.check(cfg.roles[fbId].engine, { model: cfg.roles[fbId].model, reserve: cfg.quota }) : null;
+        if (canFb && (fbQ?.ok || (q.kind !== 'reserve' && fbQ?.kind === 'reserve'))) {
+          event(job, 'quota-skip', { purpose, from: roleId, to: fbId, engine: r.engine, kind: q.kind, why: q.reason, resetsAt: q.resetsAt });
+          if (purpose === 'work' && step) { Object.assign(step, { currentRole: fbId, usedFallback: true, roleAttempts: 0 }); save(job); }
+          return dispatch(job, purpose, { role: fbId, step, task, quotaFallback: true, primaryRole: primaryRole ?? role });
+        }
+        if (q.kind !== 'reserve') {
+          if (purpose === 'review' && task?.checkChange && job.pendingAdjust) {
+            const p = job.pendingAdjust;
+            p.card = { paths: [], commands: [], finalChecks: null, noReviewer: true, why: [`${q.reason}, so you decide`] };
+            save(job); to(job, 'awaiting_adjust_card', 'reviewer on quota cooldown for the check change');
+            return raise(job, 'adjust', { reason: p.entry.reason, ops: describeOps(p.ops), ...p.card, checkChanges: p.checkChanges });
+          }
+          const again = { purpose, role: primaryRole ?? role, step: step?.id ?? null, task };
+          return block(job, `${q.reason}. Retry once it resets; nothing else was lost.`, { resume: 'continue', rerun: again, transient: true });
+        }
+      }
+    }
     // A planner is told which service credentials it may name in needs.credentials (names and allowed commands; never a value).
     if (purpose === 'plan' && !task.replan) { try { task = { ...task, credentials: ports.credentialsFor?.(eng.cls) ?? [] }; } catch { /* the plan just can't name any */ } }
     const hold = { purpose, role, step: step?.id ?? null, task, ...(standin ? { standin: true } : {}), ...(quotaFallback ? { quotaFallback: true } : {}), ...(primaryRole ? { primaryRole } : {}) };
@@ -134,7 +161,6 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const edits = purpose === 'work' || purpose === 'fix';
     if (edits && !job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
     const fence = edits ? { device: job.worktree.device, root: job.worktree.root, symlinks: job.worktree.symlinks ?? [], files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
-    const model = standin && r.standin ? r.standin : r.model;
     job.counters.runs = (job.counters.runs ?? 0) + 1; // a block that comes back with no run in between is the same error again (block)
     const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}), ...(quotaFallback ? { quotaFallback: true } : {}), ...(primaryRole ? { primaryRole } : {}) };
     const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence, worktree: job.worktree ? { root: job.worktree.root, repo: job.worktree.repo ?? job.repo } : null, lift: liftOf(job), credentials: edits ? job.grant?.credentials ?? null : null });
@@ -158,7 +184,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (res?.error && QUOTA.test(res.error)) {
       const cfg = cfgOf(job), r = cfg.roles[run.role], primary = run.primaryRole ?? run.role, again = { purpose: run.purpose, role: primary, step: run.step, task: run.task };
       // Out of quota isn't a model run the job got to use, so it doesn't eat the cloud-run budget.
-      if (ENGINES[r?.engine]?.cls === 'cloud') job.counters.cloudRuns = Math.max(0, (job.counters.cloudRuns ?? 0) - 1);
+      if (ENGINES[r?.engine]?.cls === 'cloud') {
+        job.counters.cloudRuns = Math.max(0, (job.counters.cloudRuns ?? 0) - 1);
+        // Record cooldown immediately so subsequent runs skip straight to fallback (unless this role still has a stand-in model to try on the same engine).
+        if (!(r?.standin && r.standin !== r.model && !run.standin)) { try { await ports.quota?.recordError?.(r.engine, res.error); } catch { /* best effort */ } }
+      }
       // Out of quota: the role's stand-in model first (once), then its fallback role (another engine), else wait for the owner.
       if (r?.standin && r.standin !== r.model && !run.standin) { event(job, 'standin', { role: run.role, model: r.standin }); return dispatch(job, run.purpose, { role: run.role, step: run.step ? stepOf(job, run.step) : null, task: run.task, standin: true, quotaFallback: !!run.quotaFallback, primaryRole: run.primaryRole ?? null }); }
       // A worker out of quota isn't wrong, it's out: its fallback engine takes the step straight away (no plan change needed).
@@ -271,7 +301,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
       job.budget = sizedBudget(job, job.steps);
       to(job, 'awaiting_plan_card', 'plan accepted');
-      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, budget: { cloud: job.budget.cloud, hours: job.budget.hours }, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, scope: job.plan.scope, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.plan.needs ? { needs: job.plan.needs } : {}), ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) }));
+      later(job, async () => {
+        let pacing = null;
+        try { pacing = (await ports.quota?.planPacing?.({ steps: job.steps, cfg: cfgOf(job), local: job.local })) ?? null; } catch { /* best effort */ }
+        return raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, budget: { cloud: job.budget.cloud, hours: job.budget.hours }, ...(pacing ? { pacing } : {}), steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, scope: job.plan.scope, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.plan.needs ? { needs: job.plan.needs } : {}), ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) });
+      });
       return 'Plan accepted. Neon shows it to the user for approval. End your turn now.';
     }
     // A re-plan swaps the failing step for its replacement steps; anything that depended on it now depends on the last of them.
@@ -1026,6 +1060,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       if (j.lane === 'fix' && ['scoping', 'fixing', 'fix_checking'].includes(j.state) && fixOverTime(j)) return promote(j, `the quick fix ran past its ${j.fixLimits.minutes} minutes`);
     }))),
     get: (id) => (jobs.has(id) ? snapshot(jobs.get(id)) : null),
+    quotas: () => (ports.quota?.summary ? ports.quota.summary(store.get().config) : Promise.resolve(null)),
     activity,
     status: ({ endedWithinMs = 15 * 60000 } = {}) => [...jobs.values()].filter((j) => j.lane !== 'brainstorm' && j.state !== 'new' && (!FINAL.includes(j.state) || now() - Date.parse(j.outcome?.at ?? j.updatedAt ?? 0) < endedWithinMs))
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).map(statusOf),
