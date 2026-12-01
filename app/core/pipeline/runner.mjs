@@ -514,7 +514,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const entry = { at: iso(), reason: head(adj.reason, 600), trigger: job.adaptTrigger?.kind ?? null };
     if (r.stop) {
       event(job, 'adjust-stop', { kind: r.stop.kind, text: head(r.stop.text, 600) }); save(job);
-      later(job, () => block(job, r.stop.kind === 'ask' ? `The orchestrator asks: ${r.stop.text}` : `The orchestrator couldn't find a way on: ${r.stop.text}`, { resume: 'adapt' }));
+      // Retry on this card carries on with the plan as it stands (resume 'plan'); asking the orchestrator the same thing again can only
+      // get the same answer (job-b37d458dc6, 2026-12-01: Retry re-asked it with the same stale text while the real block was already fixed).
+      later(job, () => block(job, r.stop.kind === 'ask' ? `The orchestrator asks: ${r.stop.text}` : `The orchestrator couldn't find a way on: ${r.stop.text}`, { resume: 'plan' }));
       return 'Neon has asked the user. End your turn now.';
     }
     job.pendingAdjust = { ops: r.ops, card: r.card, checkChanges: r.checkChanges, entry, reviewed: false };
@@ -655,6 +657,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // The same reason again with no model run in between means Retry can't help (it would fail the same way at once): that
   // card offers only a re-plan or cancel.
   // The same reason after a Retry that ran the models again (not a quota wait, which can pass) also drops Retry: it has been tried.
+  const askedBlock = (b) => !!b && (b.resume === 'plan' || (b.resume === 'adapt' && /^The orchestrator (asks|couldn't find a way on):/.test(b.reason ?? '')));
   async function block(job, reason, { resume = 'continue', step = null, rerun = null, transient = false, whole = false } = {}) {
     const run = rerun ?? (job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null);
     stopRun(job);
@@ -664,7 +667,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     job.lastBlock = { reason, runs, repeat, ...(retried ? { after: 'retry' } : {}) };
     job.blocked = { reason, resume, step, from: job.state, run, op: job.op, ...(whole ? { whole: true } : {}) }; job.op = null; to(job, 'blocked', reason);
     const choices = CARD_CHOICES.blocked.filter((c) => !(repeat && c === 'retry') && !(job.lane === 'brainstorm' && c === 'replan')); // a brainstorm has nothing to re-plan
-    return raise(job, 'blocked', { reason, ...(repeat ? { repeat, ...(retried ? { after: 'retry' } : {}) } : {}), lane: job.lane, ...(whole || !(job.plan && job.grant) ? { whole: true } : {}) }, choices); // whole: its re-plan is a new plan, not an adjustment
+    return raise(job, 'blocked', { reason, ...(repeat ? { repeat, ...(retried ? { after: 'retry' } : {}) } : {}), lane: job.lane, ...(whole || !(job.plan && job.grant) ? { whole: true } : {}), ...(askedBlock(job.blocked) ? { asked: true } : {}) }, choices); // whole: its re-plan is a new plan, not an adjustment
   }
   // Out of budget: hold what was about to run (or the run in progress) and ask. Suggests enough for the steps left (3 cloud runs each:
   // work, review, one retry) or one more hour.
@@ -736,6 +739,10 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         const b = job.blocked; job.blocked = null;
         if (choice === 'replan') return job.lane === 'job' && job.plan && job.grant && !b.whole ? adapt(job, { kind: 'user', text: b.reason, note }, { by: 'owner' }) : replanJob(job, b.reason, { note, by: 'owner' });
         if (job.lastBlock) job.lastBlock.retried = true; // if it ends the same way again, Retry is off on that card
+        // The orchestrator stopped to ask (or gave up) and the user says go on: the plan runs again as it stands, from its first unfinished
+        // step, with no adjustment spent. If it fails the same way, the usual ladder brings the orchestrator back. (A block like this
+        // raised before 2026-12-01 has resume 'adapt'; its reason says what it was.)
+        if (askedBlock(b)) { for (const st of job.steps) if (st.state === 'pending') st.roleAttempts = 0; to(job, 'executing', 'the owner asked to carry on with the plan as it stands'); return next(job); }
         if (b.resume === 'adapt') return adapt(job, job.adaptTrigger ?? { kind: 'user', text: b.reason }, { by: 'owner' });
         if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', 'the owner asked to try again'); return next(job); }
         if (b.resume === 'accept') { job.state = 'executing'; return accept(job); }
@@ -790,7 +797,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // restart killed it; that doesn't count against it); a card is shown again; a step's checks run again. Shipping is
   // never repeated blindly: the owner is asked first.
   async function resume(job) {
-    if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, c.data ?? {}, c.choices ?? CARD_CHOICES[c.kind]); }
+    if (job.card) { const c = job.card; job.card = null; tell(job, { type: 'card-retired', card: c.id }); return raise(job, c.kind, { ...(c.data ?? {}), ...(c.kind === 'blocked' && askedBlock(job.blocked) ? { asked: true } : {}) }, c.choices ?? CARD_CHOICES[c.kind]); } // a question card saved before "Carry on as planned" gets that button too
     if (job.op?.name === 'neon-swap') { // Neon restarted onto the job's image: is it the one running?
       const { swap, text } = job.op, v = await ports.verifyNeon(swap); job.op = null;
       return v.ok ? finish(job, 'done', `Shipped: ${text}; Neon restarted on the new image and is running.`) : finish(job, 'failed', `Shipping failed: ${text}; ${v.text}.`);
@@ -819,7 +826,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       case 'awaiting_ship_card': return raise(job, 'ship', { ship: job.plan.ship });
       case 'awaiting_diff_card': return diffCard(job);
       case 'awaiting_build_card': return raise(job, 'build', { brief: job.brief });
-      case 'blocked': return raise(job, 'blocked', { reason: job.blocked?.reason, lane: job.lane });
+      case 'blocked': return raise(job, 'blocked', { reason: job.blocked?.reason, lane: job.lane, ...(askedBlock(job.blocked) ? { asked: true } : {}) });
       default: return undefined; // thinking: the chat drives it
     }
   }

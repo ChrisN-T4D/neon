@@ -2,7 +2,7 @@
 // A "run" here is what a model would do: it gets a key, hands in one submit_* call through that key's scope, and ends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPipeline } from '../core/pipeline/runner.mjs';
@@ -759,7 +759,12 @@ test('Retry that ran the models again and ended the same way is off on the next 
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
   await giveUp();
   assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['retry', 'replan', 'cancel']); assert.match(w.card().data.reason, /couldn't find a way on: the API it needs is gone/);
-  await answer(w, id, 'retry'); await giveUp();
+  assert.equal(w.card().data.asked, true, 'its Retry is "Carry on as planned"');
+  const works = w.runs.filter((r) => r.purpose === 'work').length;
+  await answer(w, id, 'retry'); // carries on with the plan: s1 runs again (a plain retry, then the orchestrator)
+  assert.deepEqual([w.job(id).state, w.runs.filter((r) => r.purpose === 'work').length], ['executing', works + 1]);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await giveUp();
   assert.equal(w.job(id).state, 'blocked'); assert.deepEqual(w.card().choices, ['replan', 'cancel']); assert.equal(w.card().data.after, 'retry');
 });
 
@@ -954,4 +959,33 @@ test('permissions: the chat can send a job back from its permissions card with a
   assert.deepEqual([job.state, job.card, job.pendingPermissions], ['planning', null, null]);
   assert.match(w.last('plan').task.problem, /permissions card\. It asked for: src\/ChangePasswordForm\.js/); assert.equal(w.last('plan').task.note, 'Leave the password form out.');
   assert.ok(w.p.events(id).some((e) => e.type === 'answer' && e.kind === 'permissions' && e.choice === 'change' && e.by === 'claude'));
+});
+
+test('the orchestrator asks and the user taps Retry ("Carry on as planned"): the plan runs on as it stands, no adjustment spent, not the same question again (job-b37d458dc6)', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Blocked outside the code.', actions: [{ type: 'ask_user', question: 'Allow that path in the gateway, then tell me.' }] });
+  const adapts = w.runs.filter((r) => r.purpose === 'adapt').length, used = w.job(id).counters.adjustments;
+  assert.deepEqual([w.job(id).state, w.card().data.asked], ['blocked', true]);
+  await answer(w, id, 'retry'); // the user fixed it outside the job
+  assert.equal(w.runs.filter((r) => r.purpose === 'adapt').length, adapts, 'the orchestrator is not asked the same thing again');
+  assert.equal(w.job(id).counters.adjustments, used, 'no adjustment spent');
+  assert.deepEqual([w.job(id).state, w.last('work').step], ['executing', 's1']);
+  w.checkQueue.push(0); await hand(w, id, w.last('work'), 'submit_result', { summary: 'works now' });
+  assert.equal(w.job(id).steps[0].state === 'reviewing' || w.job(id).steps[0].state === 'passed', true, 'and the step goes on through its checks');
+});
+
+test('a question card raised before that change (resume "adapt") also carries on after a restart, and says so on its button', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'x', actions: [{ type: 'ask_user', question: 'Allow the path?' }] });
+  const file = join(w.dir, 'jobs', id, 'state.json'), st = JSON.parse(readFileSync(file, 'utf8'));
+  st.blocked.resume = 'adapt'; delete st.card.data.asked; writeFileSync(file, JSON.stringify(st)); // how job-b37d458dc6's card was stored
+  const w2 = world({ dir: w.dir, clock: w.clock }); await w2.p.resumeAll(); await w2.p.settled(id);
+  assert.deepEqual([w2.job(id).state, w2.card().kind, w2.card().data.asked], ['blocked', 'blocked', true]);
+  const adapts = w2.runs.filter((r) => r.purpose === 'adapt').length;
+  await w2.p.answer(id, w2.card().id, 'retry'); await w2.p.settled(id);
+  assert.deepEqual([w2.job(id).state, w2.last('work')?.step, w2.runs.filter((r) => r.purpose === 'adapt').length], ['executing', 's1', adapts]);
 });
