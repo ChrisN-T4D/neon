@@ -188,6 +188,7 @@
     if (innerWidth !== lastW) { lastW = innerWidth; tallest = h; } // rotated or resized: start over
     tallest = Math.max(tallest, h);
     document.documentElement.classList.toggle('kb', tallest - h > 150 && typing());
+    if (document.body.classList.contains('fill') && (scrollX || scrollY)) scrollTo(0, 0);
   };
   addEventListener('resize', kbCheck); addEventListener('focusin', kbCheck); addEventListener('focusout', (e) => { if (e.relatedTarget?.closest?.('.neon-form')) return; setTimeout(kbCheck, 0); }); // focus moving to the chat's own buttons is not the keyboard closing
   window.visualViewport?.addEventListener('resize', kbCheck);

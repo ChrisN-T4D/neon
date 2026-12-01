@@ -217,12 +217,20 @@ body.bare .tabs { display: none; }
   .tab { flex-direction: column; }
   /* Chat, Writing, Job Board, Coding and Rental fill exactly what is left between the top bar and the bottom bar: the page is one screen-high flex
      column (body.fill, set by shell.js), so there is no height arithmetic and no blank strip. */
+  html:has(body.fill) {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   body.fill {
+    position: fixed;
+    inset: 0;
     height: 100vh;
     height: 100dvh;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    overscroll-behavior: none;
     padding-bottom: calc(var(--bar-h) + var(--sab));
   }
   body.fill .top { flex: none; }
