@@ -17,7 +17,10 @@
 //               Too big at the scope check, past its limits on the real diff, out of time, or failing past its fallback:
 //               it becomes a job (planning), with what the fixer found.
 //   brainstorm: thinking -> awaiting_build_card -> a fix (scoping) or a job (planning), or back to thinking.
-//   Ends: done, failed, cancelled, stopped (a budget ran out).
+//   Ends: done, failed, cancelled, stopped (the user stopped it, or chose Stop on its budget card).
+//   Out of budget (cloud runs or hours): awaiting_budget_card. The run it was about to start is held; more budget starts it, Re-plan
+//   adapts the rest of the plan to fit, Stop ends it. A job is never stopped by its budget without asking (the Railway job of 2026-11-30
+//   stopped at step 7 of 9 and its leftover went to a Board card that could not pick it up).
 //
 // Everything outside this file comes in through `ports` (fakes in tests; real ones in phases 2-3):
 //   run({ job, run, role, roleId, key, task }) -> { done: Promise<{ ok, error? }>, cancel?() }   start one model run with its key
@@ -51,6 +54,8 @@ export const CARD_CHOICES = {
   adjust: ['approve', 'decline', 'cancel'], // an adjustment that leaves the scope or changes the final checks; decline: find another way
   diff: ['apply_ship', 'apply', 'discard', 'make_job'],
   build: ['build', 'job', 'keep'],
+  budget: ['more', 'replan', 'stop'],
+  unmerged: ['retry_merge', 'keep_branch'], // the work is done but the checkout couldn't take it (the user's own edits, another branch, a conflict) // a job out of cloud runs or time asks (Projects plan, phase 3) instead of stopping; replan only once it has a plan
 };
 const MAX_PLAN_TRIES = 3, MAX_BAD_SUBMITS = 3, MAX_AUTO_REPLANS = 1;
 // An engine that is out of quota (Claude's 5-hour limit, a rate limit, a 429): not the model's fault, so it doesn't count as a failed attempt.
@@ -113,8 +118,10 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const cfg = cfgOf(job), roleId = roleFor(job, role);
     if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
     const r = cfg.roles[roleId], eng = ENGINES[r.engine];
-    if (eng.cls === 'cloud') { job.counters.cloudRuns += 1; if (job.counters.cloudRuns > job.budget.cloud) return finish(job, 'stopped', `Stopped: the job used its ${job.budget.cloud} cloud runs.`); }
-    if (overTime(job)) return finish(job, 'stopped', `Stopped: the job ran past its ${job.budget.hours} hours.`);
+    const hold = { purpose, role, step: step?.id ?? null, task, ...(standin ? { standin: true } : {}) };
+    if (eng.cls === 'cloud' && job.counters.cloudRuns + 1 > job.budget.cloud) return askBudget(job, 'cloud', hold);
+    if (overTime(job)) return askBudget(job, 'hours', hold);
+    if (eng.cls === 'cloud') job.counters.cloudRuns += 1;
     const edits = purpose === 'work' || purpose === 'fix';
     if (edits && !job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
     const fence = edits ? { device: job.worktree.device, root: job.worktree.root, symlinks: job.worktree.symlinks ?? [], files: purpose === 'fix' ? job.scope.files : step.files, commands: purpose === 'fix' ? job.fixCommands : step.checks.filter((c) => c.type === 'command').map((c) => c.run) } : null;
@@ -225,8 +232,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })), scope: scopeOf(plan), version: 1 };
       job.planLog = [];
       job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
+      job.budget = sizedBudget(job, job.steps);
       to(job, 'awaiting_plan_card', 'plan accepted');
-      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, scope: job.plan.scope, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) }));
+      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, budget: { cloud: job.budget.cloud, hours: job.budget.hours }, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, scope: job.plan.scope, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) }));
       return 'Plan accepted. Neon shows it to the user for approval. End your turn now.';
     }
     // A re-plan swaps the failing step for its replacement steps; anything that depended on it now depends on the last of them.
@@ -244,7 +252,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
 
   async function next(job) {
     if (job.state !== 'executing') return;
-    if (overTime(job)) return finish(job, 'stopped', `Stopped: the job ran past its ${job.budget.hours} hours.`);
+    if (overTime(job)) return askBudget(job, 'hours');
     if (job.steps.every((s) => DONE.includes(s.state))) return accept(job);
     // (A step left 'running' with no run going is one an error interrupted before its run started: it is picked up again.)
     const s = job.steps.find((x) => (x.state === 'pending' || (x.state === 'running' && !job.run)) && x.depends_on.every((d) => DONE.includes(stepOf(job, d)?.state)));
@@ -358,6 +366,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       try { await ports.restartNeon(r.swap); } catch (e) { job.op = null; return finish(job, 'failed', `Shipping stopped: ${r.text}; restarting Neon failed (${e.message}). The new image ${r.swap.image} is built; nothing was restarted.`); }
       return; }
     job.op = null; save(job);
+    // Done means landed (Projects plan, phase 3): work the checkout couldn't take waits on a card, not a quiet "done".
+    if (r.ok && r.unmerged) { job.unmerged = r.unmerged; to(job, 'awaiting_merge_card', 'not merged yet'); return raise(job, 'unmerged', r.unmerged); }
     return r.ok ? finish(job, 'done', r.text ?? 'Shipped.') : finish(job, 'failed', `Shipping failed: ${r.text ?? 'no details'}`);
   }
 
@@ -440,6 +450,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     not_signed_off: () => `the orchestrator didn't sign off: ${t.text}`,
     user: () => `the user asked to adjust the plan${t.note ? `: ${t.note}` : ''}${t.text ? ` (it was stuck: ${t.text})` : ''}`,
     declined: () => `${t.text}${t.note ? ` (their note: ${t.note})` : ''}`,
+    budget: () => `${t.text}${t.note ? ` The user adds: ${t.note}` : ''}`,
   })[t.kind]?.() ?? t.text ?? t.kind;
   async function adapt(job, trigger, { by = 'neon' } = {}) {
     if (job.lane !== 'job' || !job.plan || !job.grant) return block(job, triggerText(trigger), { resume: 'continue' });
@@ -593,6 +604,21 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const choices = CARD_CHOICES.blocked.filter((c) => !(repeat && c === 'retry') && !(job.lane === 'brainstorm' && c === 'replan')); // a brainstorm has nothing to re-plan
     return raise(job, 'blocked', { reason, ...(repeat ? { repeat, ...(retried ? { after: 'retry' } : {}) } : {}), lane: job.lane, ...(whole || !(job.plan && job.grant) ? { whole: true } : {}) }, choices); // whole: its re-plan is a new plan, not an adjustment
   }
+  // Out of budget: hold what was about to run (or the run in progress) and ask. Suggests enough for the steps left (3 cloud runs each:
+  // work, review, one retry) or one more hour.
+  async function askBudget(job, kind, hold = null) {
+    const run = hold ?? (job.run ? { purpose: job.run.purpose, role: job.run.role, step: job.run.step, task: job.run.task } : null);
+    stopRun(job);
+    const total = job.steps.length, left = job.steps.filter((x) => !DONE.includes(x.state)).length;
+    const add = kind === 'cloud' ? Math.max(5, 3 * left + 2) : 1;
+    job.budgetHold = { kind, from: job.state, run, add, op: job.op }; job.op = null;
+    to(job, 'awaiting_budget_card', kind === 'cloud' ? `used its ${job.budget.cloud} cloud runs` : `ran past its ${job.budget.hours} hours`);
+    const choices = CARD_CHOICES.budget.filter((c) => c !== 'replan' || (job.lane === 'job' && job.plan && job.grant));
+    return raise(job, 'budget', { kind, budget: kind === 'cloud' ? job.budget.cloud : job.budget.hours, used: job.counters.cloudRuns, add, left, total, branch: job.worktree?.branch ?? null }, choices);
+  }
+  // The plan's own size sets its cloud-run budget: 3 per step (work, review, one retry) and 4 for planning, adjusting and sign-off,
+  // never below the pipeline's setting and at most 100. (A fixed 20 stopped a 9-step plan at step 7.)
+  const sizedBudget = (job, steps) => ({ ...job.budget, cloud: Math.min(100, Math.max(cfgOf(job).budget.cloud, 3 * steps.length + 4)) });
   async function finish(job, state, text) {
     stopRun(job); keyring.revokeJob(job.id); job.op = null; job.card = null;
     job.outcome = { status: state, text, at: iso() }; to(job, state, text);
@@ -640,6 +666,21 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         if (b.resume === 'ship') return ship(job);
         job.run = b.run ? { ...b.run, id: 'interrupted' } : null; job.op = b.op ?? null;
         to(job, b.from, 'the owner asked to try again'); return resume(job);
+      }
+      if (kind === 'unmerged') {
+        const u = job.unmerged ?? {}; job.unmerged = null;
+        if (choice === 'keep_branch') return finish(job, 'done', `Done, not merged: ${u.why ?? 'the checkout could not take it'}. The work stays on branch ${u.branch ?? job.worktree?.branch} in ${u.repo ?? job.repo}.`);
+        return ship(job); // the user cleared the way: land (and push, deploy) again; still blocked, the card comes back
+      }
+      if (kind === 'budget') {
+        const h = job.budgetHold ?? { kind: 'cloud', from: 'executing', run: null, add: 5 }; job.budgetHold = null;
+        const left = job.steps.filter((x) => !DONE.includes(x.state)).length;
+        if (choice === 'stop') return finish(job, 'stopped', `Stopped on its budget card with ${left} of ${job.steps.length} steps left. The finished steps stay committed${job.worktree?.branch ? ` on ${job.worktree.branch}` : ''}.`);
+        if (choice === 'replan') { job.budget.cloud += 3; save(job); return adapt(job, { kind: 'budget', text: `The job used its cloud-run budget with ${left} of ${job.steps.length} steps left. Plan the rest to fit in fewer cloud runs: local (Strata) roles where the work allows, small steps merged.`, note }, { by: 'owner' }); }
+        if (h.kind === 'cloud') job.budget.cloud += h.add; else job.budget.hours += h.add;
+        job.op = h.op ?? null; to(job, h.from, h.kind === 'cloud' ? `budget raised to ${job.budget.cloud} cloud runs` : `budget raised to ${job.budget.hours} hours`);
+        if (h.run) return dispatch(job, h.run.purpose, { role: h.run.role, step: h.run.step ? stepOf(job, h.run.step) : null, task: h.run.task, standin: !!h.run.standin });
+        return h.from === 'executing' ? next(job) : resume(job);
       }
       if (kind === 'adjust') {
         if (choice === 'cancel') { job.pendingAdjust = null; if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Cancelled on the change card.'); }
@@ -697,6 +738,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       case 'fix_checking': case 'fix_reviewing': job.state = 'fix_checking'; save(job); return checkFix(job, null);
       case 'awaiting_plan_card': return raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps, ship: job.plan.ship });
       case 'awaiting_delta_card': return raise(job, 'delta', job.pendingDelta);
+      case 'awaiting_budget_card': return askBudget(job, job.budgetHold?.kind ?? 'cloud', job.budgetHold?.run ?? null);
       case 'awaiting_ship_card': return raise(job, 'ship', { ship: job.plan.ship });
       case 'awaiting_diff_card': return diffCard(job);
       case 'awaiting_build_card': return raise(job, 'build', { brief: job.brief });
@@ -822,7 +864,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     resumeAll: () => Promise.all([...jobs.values()].filter((j) => !FINAL.includes(j.state)).map((j) => enqueue(j.id, () => { event(j, 'resumed', {}); return resume(j); }))),
     // Budgets that run out while nothing else happens (a hung run, a long wait): call every minute or so.
     tick: () => Promise.all([...jobs.values()].filter((j) => !FINAL.includes(j.state)).map((j) => enqueue(j.id, () => {
-      if (j.grant && overTime(j) && !j.card) return finish(j, 'stopped', `Stopped: the job ran past its ${j.budget.hours} hours.`);
+      if (j.grant && overTime(j) && !j.card) return askBudget(j, 'hours'); // a run that went on too long is stopped and held for the answer
       if (j.lane === 'fix' && ['scoping', 'fixing', 'fix_checking'].includes(j.state) && fixOverTime(j)) return promote(j, `the quick fix ran past its ${j.fixLimits.minutes} minutes`);
     }))),
     get: (id) => (jobs.has(id) ? snapshot(jobs.get(id)) : null),

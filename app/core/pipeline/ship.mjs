@@ -29,10 +29,13 @@ export const DEFAULT_PROFILES = Object.freeze({
   '/home/owner/neon': { kind: 'neon', push: true, label: 'Neon' },
   '/home/owner/statassignments': { kind: 'land', push: true, production: true, label: 'Methods Market', note: 'A push to its tracked branch deploys Methods Market to production.' },
   '/home/owner/horde-store': { kind: 'land', production: true, label: 'Horde store', note: 'Horde store deploys through Railway; that step stays manual for now.' },
-  '/home/owner/class-tools': { kind: 'compose', service: 'class-tools', health: 'http://192.168.1.20:8130/', label: 'Class tools' },
+  // Class Tools holds live class sessions in memory: a restart ends them, so it always gets its own ship card (Projects plan, phase 3).
+  '/home/owner/class-tools': { kind: 'compose', service: 'class-tools', health: ['http://192.168.1.20:8130/', 'http://192.168.1.20:8131/'], production: true, label: 'Class tools', note: 'Restarting it ends any live class session, so ship between classes.' },
   '/home/owner/batch-grader': { kind: 'compose', service: 'grader-engine', label: 'Batch grader' },
   '/home/owner/novel-engine': { kind: 'compose', service: 'novel-engine', health: 'http://127.0.0.1:3080/', push: true, label: 'Novel engine' },
 });
+
+const files0 = (l) => l.why === 'the job changed nothing'; // nothing to merge: done is done
 
 export function profileFor(repo, profiles = DEFAULT_PROFILES) {
   const r = String(repo ?? '').replace(/\/+$/, '');
@@ -101,7 +104,10 @@ export function createShipper({ devices, device = 'mainhost', profiles = DEFAULT
       const [state, health] = out(await sh(`docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' ${q(ctr)}`)).split(' ');
       if (state !== 'running') { if (i > 4) return `the container is ${state}`; continue; }
       if (health) { if (health === 'healthy') return true; if (health === 'unhealthy') return 'its healthcheck says unhealthy'; continue; }
-      if (p.health) { const code = out(await sh(`curl -s -o /dev/null -m 5 -w '%{http_code}' ${q(p.health)}`)); if (/^[1-4]\d\d$/.test(code)) return true; continue; }
+      if (p.health) { // one URL, or several that must all answer (Class Tools: the host page and the phone page)
+        let all = true; for (const u of [].concat(p.health)) { const code = out(await sh(`curl -s -o /dev/null -m 5 -w '%{http_code}' ${q(u)}`)); if (!/^[1-4]\d\d$/.test(code)) { all = false; break; } }
+        if (all) return true; continue;
+      }
       if (i >= 3) return true; // no healthcheck and no URL: still running after ~18 s
     }
     return 'no answer within 90 seconds';
@@ -140,7 +146,8 @@ export function createShipper({ devices, device = 'mainhost', profiles = DEFAULT
     async ship(job) {
       const p = profileFor(job.repo, profiles);
       const l = await land(job);
-      if (!l.landed) return { ok: true, text: `Not merged: ${l.why}. The work is on branch ${job.worktree.branch} in ${job.repo}.` };
+      // Not merged for a reason the user can clear (their own edits, another branch, a conflict): the runner asks on a card instead of calling it done.
+      if (!l.landed) return { ok: true, text: `Not merged: ${l.why}. The work is on branch ${job.worktree.branch} in ${job.repo}.`, ...(files0(l) ? {} : { unmerged: { why: l.why, branch: job.worktree.branch, repo: job.repo } }) };
       const steps = [`merged into ${l.branch}`];
       try {
         if (job.landOnly) return { ok: true, text: `Applied: ${steps[0]}; not pushed or deployed (you chose ${job.lane === 'fix' ? 'Apply only' : 'Merge only'}).` };

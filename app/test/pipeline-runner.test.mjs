@@ -274,19 +274,84 @@ test('job: ask_user goes alone; a restart while adjusting picks it up again', as
   assert.equal(w2.job(id).state, 'adapting'); assert.equal(w2.last('adapt').task.trigger.kind, 'step_failed', 'the same adjustment, started again');
 });
 
-test('job: budgets: cloud runs and wall time stop the job cleanly', async (t) => {
+test('job: the plan sizes its cloud budget (3 per step + 4) and shows it on the plan card', async (t) => {
   const cfg = defaultPipeline(); cfg.budget.cloud = 1;
   const w = world({ config: cfg }); t.after(w.cleanup);
-  const id = await approved(w); // the plan run on Claude used the one cloud run
-  await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' }); // the review would be the second
-  assert.equal(w.job(id).state, 'stopped'); assert.match(w.job(id).outcome.text, /used its 1 cloud runs/);
-  const w2 = world(); t.after(w2.cleanup);
-  const id2 = await approved(w2);
-  const going = w2.last('work');
-  w2.clock += 2 * 3600000 + 1; await w2.p.tick(); await w2.p.settled(id2);
-  assert.equal(w2.job(id2).state, 'stopped'); assert.match(w2.job(id2).outcome.text, /ran past its 2 hours/);
-  assert.equal(going.cancelled, true, 'the run that was going is told to stop');
-  assert.equal(w2.runs.filter((r) => r.cancelled).length, 1, 'only that one');
+  const id = await approved(w);
+  assert.equal(w.job(id).budget.cloud, 10);
+  const planCard = w.cards.find((c) => c.kind === 'plan');
+  assert.ok(planCard);
+  assert.equal(planCard.data.budget.cloud, 10);
+});
+
+test('job: out of cloud runs it asks instead of stopping; Add continues with the held run', async (t) => {
+  const cfg = defaultPipeline(); cfg.budget.cloud = 1;
+  const w = world({ config: cfg }); t.after(w.cleanup);
+  const id = await approved(w);
+
+  for (let i = 0; i < 40 && w.job(id).state !== 'awaiting_budget_card'; i++) {
+    const r = w.runs.filter((x) => !x.ended).at(-1);
+    if (!r) break;
+    if (r.purpose === 'work') await hand(w, id, r, 'submit_result', { summary: 'done' });
+    else if (r.purpose === 'review') await hand(w, id, r, 'submit_review', { verdict: 'fail', defects: [{ severity: 'major', what: 'again' }] });
+    else if (r.purpose === 'adapt') await hand(w, id, r, 'submit_adjust', { reason: 'Try it again.', actions: [{ type: 'retry', step: 's1', guidance: 'Again.' }] });
+    else break;
+  }
+
+  assert.equal(w.job(id).state, 'awaiting_budget_card');
+  const card = w.card();
+  assert.equal(card.kind, 'budget');
+  assert.equal(card.data.kind, 'cloud');
+  assert.ok(card.data.add >= 5);
+  assert.ok(card.data.left > 0);
+
+  const before = w.runs.length, budget = w.job(id).budget.cloud, used = w.job(id).counters.cloudRuns;
+  assert.ok(used <= budget, 'the run that would go past the budget was not started or counted');
+  await answer(w, id, 'more');
+  assert.notEqual(w.job(id).state, 'awaiting_budget_card');
+  assert.equal(w.job(id).budget.cloud, budget + card.data.add, 'the budget grew by what the card offered');
+  assert.equal(w.runs.length, before + 1, 'the held run started, and only it');
+});
+
+test('job: Stop on the budget card ends it stopped', async (t) => {
+  const cfg = defaultPipeline(); cfg.budget.cloud = 1;
+  const w = world({ config: cfg }); t.after(w.cleanup);
+  const id = await approved(w);
+
+  for (let i = 0; i < 40 && w.job(id).state !== 'awaiting_budget_card'; i++) {
+    const r = w.runs.filter((x) => !x.ended).at(-1);
+    if (!r) break;
+    if (r.purpose === 'work') await hand(w, id, r, 'submit_result', { summary: 'done' });
+    else if (r.purpose === 'review') await hand(w, id, r, 'submit_review', { verdict: 'fail', defects: [{ severity: 'major', what: 'again' }] });
+    else if (r.purpose === 'adapt') await hand(w, id, r, 'submit_adjust', { reason: 'Try it again.', actions: [{ type: 'retry', step: 's1', guidance: 'Again.' }] });
+    else break;
+  }
+
+  assert.equal(w.job(id).state, 'awaiting_budget_card');
+  await answer(w, id, 'stop');
+  assert.equal(w.job(id).state, 'stopped');
+  assert.match(w.job(id).outcome.text, /Stopped on its budget card with \d of \d steps left/);
+});
+
+test('job: past its hours it asks; Add an hour starts the run again', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  const id = await approved(w);
+  const going = w.last('work');
+  w.clock += 2 * 3600000 + 1;
+  await w.p.tick();
+  await w.p.settled(id);
+
+  assert.equal(w.job(id).state, 'awaiting_budget_card');
+  const card = w.card();
+  assert.equal(card.kind, 'budget');
+  assert.equal(card.data.kind, 'hours');
+  assert.equal(going.cancelled, true);
+  assert.equal(w.runs.filter((r) => r.cancelled).length, 1);
+
+  await answer(w, id, 'more');
+  assert.equal(w.job(id).budget.hours, 3);
+  const restarted = w.last('work');
+  assert.ok(restarted && restarted !== going && !restarted.ended);
 });
 
 test('job: a student-data job stays local: Strata plans, cloud roles are refused in the plan and skipped as fallbacks', async (t) => {
@@ -510,7 +575,8 @@ test('the job\'s clock pauses while a card waits for the owner', async (t) => {
   await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'Trim.', actions: [{ type: 'retry', step: 's1', guidance: 'Trim the name.' }] });
   assert.equal(w.job(id).state, 'executing', 'it carries on after the wait');
   w.clock += 2 * 3600000; await w.p.tick(); await w.p.settled(id);
-  assert.equal(w.job(id).state, 'stopped', 'working time still counts');
+  assert.equal(w.job(id).state, 'awaiting_budget_card', 'working time still counts: out of hours, it asks');
+  assert.equal(w.card().kind, 'budget'); assert.equal(w.card().data.kind, 'hours');
 });
 
 // ---- adjusting to errors (2026-11-30: a plan named a subfolder of a repo; every Retry failed the same way at once, the
@@ -714,4 +780,42 @@ test('live progress for the header chip: a run\'s tool calls are counted; status
   assert.equal(w.p.status().find((x) => x.id === id).state, 'cancelled', 'an ended job stays a while');
   w.clock += 16 * 60000;
   assert.equal(w.p.status().find((x) => x.id === id), undefined, 'and then goes');
+});
+
+test('job: done means landed: work the checkout cannot take waits on a card (retry the merge, or keep it on its branch)', async (t) => {
+  const w = world(); t.after(w.cleanup);
+  w.shipQueue.push({ ok: true, text: 'Not merged: the checkout has uncommitted edits in docker-compose.yml. The work is on branch job/x in /home/owner/demo.', unmerged: { why: 'the checkout has uncommitted edits in docker-compose.yml', branch: 'job/x', repo: '/home/owner/demo' } });
+  const id = await approved(w);
+  await hand(w, id, w.last('work'), 'submit_result', { step: 's1', summary: 'Added greet()' });
+  await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'Wrote the README section' });
+  await hand(w, id, w.last('accept'), 'submit_acceptance', { accept: true, reasons: 'Both steps do what the goal says.' });
+
+  const job = w.job(id);
+  assert.equal(job.state, 'awaiting_merge_card');
+  const card = w.card();
+  assert.equal(card.kind, 'unmerged');
+  assert.deepEqual(card.data, { why: 'the checkout has uncommitted edits in docker-compose.yml', branch: 'job/x', repo: '/home/owner/demo' });
+  assert.deepEqual(card.choices, ['retry_merge', 'keep_branch']);
+  assert.equal(w.calls.ship, 1);
+
+  await answer(w, id, 'retry_merge');
+  const done = w.job(id);
+  assert.equal(done.state, 'done');
+  assert.equal(done.outcome.text, 'Pushed, deployed and verified.');
+  assert.equal(w.calls.ship, 2);
+
+  const w2 = world(); t.after(w2.cleanup);
+  w2.shipQueue.push({ ok: true, text: 'Not merged: the checkout has uncommitted edits in docker-compose.yml. The work is on branch job/x in /home/owner/demo.', unmerged: { why: 'the checkout has uncommitted edits in docker-compose.yml', branch: 'job/x', repo: '/home/owner/demo' } });
+  const id2 = await approved(w2);
+  await hand(w2, id2, w2.last('work'), 'submit_result', { step: 's1', summary: 'Added greet()' });
+  await hand(w2, id2, w2.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  await hand(w2, id2, w2.last('work'), 'submit_result', { summary: 'Wrote the README section' });
+  await hand(w2, id2, w2.last('accept'), 'submit_acceptance', { accept: true, reasons: 'Both steps do what the goal says.' });
+
+  await answer(w2, id2, 'keep_branch');
+  const done2 = w2.job(id2);
+  assert.equal(done2.state, 'done');
+  assert.match(done2.outcome.text, /^Done, not merged: the checkout has uncommitted edits in docker-compose\.yml\. The work stays on branch job\/x in \/home\/owner\/demo\.$/);
+  assert.equal(w2.calls.ship, 1);
 });

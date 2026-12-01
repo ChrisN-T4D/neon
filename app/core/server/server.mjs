@@ -55,7 +55,7 @@ const validate = ajv.compile(JSON.parse(readFileSync(join(here, '../../../contra
 
 // tokens: { '<bearer>': { user: 'owner', kind: 'ui' | 'agent', class: 'cloud' | 'local' } }
 // ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write student data.
-export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null, projects = null, projectChat = null, projectsModeFile = null, projectRouting: givenRouting = null, projectState = null }) {
+export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, restartDelayMs = 20000, pipeline = null, projects = null, projectChat = null, projectsModeFile = null, projectRouting: givenRouting = null, projectState = null, boardCard = null }) {
   // gatewayRules: { store (gateway/rules-store.mjs), logic: () => the read-only notes, tools: () => rows } behind GET/PUT /settings/gateway and POST /settings/gateway/reset.
   // persona: { store (chat/persona-store.mjs) } behind GET/PUT /settings/persona and POST /settings/persona/reset. Both: signed-in person only.
   // engineRoles: { store (chat/engine-roles.mjs createRolesStore), brokerUp?: async () => true | false } behind GET/PUT /settings/roles and POST /settings/roles/reset.
@@ -124,7 +124,14 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     catch (e) { if (!fixed && runner && e?.code === 'student-data') return chatMgr.send(text, opts); throw e; }
   };
   const boardNotices = chatMgr ? new BoardNotices({ file: `${dir}/board-notices.json`, send: sendNotice, busy: () => chatMgr.status.running,
-    stale: (n) => n.kind === 'restart' && chatMgr.lastHumanAt != null && chatMgr.lastHumanAt >= n.at, // the user spoke first after the restart: their message leads now
+    stale: (n) => {
+      if (n.kind === 'restart') return chatMgr.lastHumanAt != null && chatMgr.lastHumanAt >= n.at; // the user spoke first after the restart: their message leads now
+      // A restarted Board card re-reports its old result each time it moves (four times in a minute on 2026-11-30, each a paid turn). A card
+      // that is running again has a new result coming, which reports itself; the old one is dropped. Text can't tell them apart.
+      if (n.kind !== 'board' || !n.card || !boardCard) return false;
+      return Promise.race([boardCard(n.project ?? null, n.card), new Promise((r) => setTimeout(() => r(null), 6000).unref?.())])
+        .then((c) => !!c && (['executing', 'planning', 'queued', 'running'].includes(String(c.agentStatus ?? '')) || c.columnId === 'in-progress'));
+    },
     log: (m) => console.log(m), onDrop: (n, why) => console.log(`board notices: dropped "${n.title}" (${n.event}): ${why}`) }) : null;
   // Which manager a request is for: the main chat, or the document session of this user and this exact document path.
   // Or, with a project id, that project's own conversation (core/projects/sessions.mjs): ?project=<id> / `project` in the send body.

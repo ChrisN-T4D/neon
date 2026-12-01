@@ -14,6 +14,8 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
   adjust: [['Approve the change', 'approve'], ['No, find another way', 'decline'], ['Cancel the job', 'cancel']], // the plan leaves its scope or changes the final checks
   diff: [['Apply and ship', 'apply_ship'], ['Apply only', 'apply'], ['Discard', 'discard'], ['Make it a job', 'make_job']],
   build: [['Build it', 'build'], ['Build it as a job', 'job'], ['Keep brainstorming', 'keep']],
+  unmerged: [['Try the merge again', 'retry_merge'], ['Keep it on its branch', 'keep_branch']],
+  budget: [['Add more and continue', 'more'], ['Re-plan the rest to fit', 'replan'], ['Stop here', 'stop']], // "Add …" says how much (labelsFor)
   lane: [['Make it a job', 'job'], ['Quick fix', 'fix'], ['Brainstorm it', 'brainstorm'], ['Just chat', 'chat']], // live intake, when the decider isn't sure
   handoff: [['Start it', 'start'], ['Not now', 'not_now']], // hand_off: the chat engine proposes, only this tap starts it
 };
@@ -22,8 +24,8 @@ const short = (id) => String(id).replace(/^job-/, '');
 const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
 // The buttons a card shows: its kind's, less any the runner left out (a blocked card whose error came straight back has no
 // Retry), with a quick fix's re-plan named for what it does.
-const labelsFor = (kind, choices, lane, data = {}) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : label, v]);
-const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change',
+const labelsFor = (kind, choices, lane, data = {}) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
+const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
   accepting: 'in final checks and sign-off', awaiting_ship_card: 'waiting for your OK to ship', shipping: 'shipping', blocked: 'stuck, waiting on a card', scoping: 'being sized', fixing: 'being made', fix_checking: 'in checks', fix_reviewing: 'in review',
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
 export const stateText = (s) => STATE_TEXT[s] ?? String(s).replace(/_/g, ' ');
@@ -56,6 +58,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
           ...(data.final_checks?.length ? [cut(`Done means: ${data.final_checks.map((c) => c.run).join(', ')}`, 600)] : []),
           ...(data.scope?.length ? [cut(`Works in: ${data.scope.join(', ')}`, 400)] : []),
           `Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`,
+          ...(data.budget ? [`Budget: up to ${data.budget.cloud} cloud runs and ${data.budget.hours} hours of work; if it runs out, it asks you here instead of stopping.`] : []),
           'Approving lets Neon adjust the steps as the job goes, inside where it works and with the programs this plan already runs; each change shows here. Going further, or changing what "done" means, asks you again. To change the plan now, type what should change.'] };
       case 'adjust': return { question: cut(`Job ${j} wants to change its plan: ${data.reason ?? ''}`, 400),
         details: [...(data.why ?? []).map((w) => cut(w, 300)), ...(data.ops ? [cut(`Then: ${data.ops}`, 300)] : []),
@@ -75,6 +78,13 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       }
       case 'diff': return { question: cut(`Quick fix ready: ${data.change ?? job.request.text}`, 400),
         details: [`Repo: ${data.repo}`, ...(data.diff ?? []).map((d) => `${d.path}: +${d.added} −${d.removed}`), data.checks?.length ? `Checks passed: ${data.checks.join(', ')}` : 'No tests to run in this repo; a reviewer checked it.', ...(data.shipText ? [`Apply and ship: ${data.shipText}`] : [])] };
+      case 'unmerged': return { question: cut(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} is finished, but not merged: ${data.why ?? 'the checkout could not take it'}.`, 400),
+        details: [`The work is on branch ${data.branch ?? '?'} in ${data.repo ?? '?'}.`, 'Commit or put away those edits (or switch the checkout back), then Try the merge again: it lands, then pushes and deploys as planned.', 'Keep it on its branch ends the job there; merge it yourself later.'] };
+      case 'budget': return {
+        question: cut(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} ${data.kind === 'hours' ? `ran past its ${data.budget} hours` : `used its ${data.budget} cloud runs`} with ${data.left} of ${data.total} steps left.`, 400),
+        details: ['Same job, same branch: nothing is lost, and nothing goes to the Board.', `Add continues exactly where it stopped${data.kind === 'hours' ? ' (one more hour)' : ` (${data.add} more cloud runs: about 3 per step left)`}.`,
+          ...(data.left ? ['Re-plan asks the orchestrator to finish the rest in fewer cloud runs (local models where the work allows); a change outside the plan still asks you.'] : []),
+          `Stop ends it here; the finished steps stay committed${data.branch ? ` on ${data.branch}` : ''}.`] };
       case 'build': return { question: cut(`Build this? ${data.brief?.goal ?? ''}`, 400),
         details: [...(data.brief?.decided ?? []).map((d) => `Decided: ${d}`), ...(data.brief?.open ?? []).map((d) => `Open: ${d}`), `Looks like: ${data.brief?.suggest === 'job' ? 'a job' : 'a quick fix'}`] };
       default: return { question: `Job ${j}: ${kind}`, details: [] };

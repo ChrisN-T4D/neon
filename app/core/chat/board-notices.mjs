@@ -74,7 +74,8 @@ export function restartNotices({ interrupted = null, actions = [], now = Date.no
 export class BoardNotices {
   #q = []; #file; #deps; #timer; #draining = false;
   // send(text, notice): hand the text to the main chat (throws when refused; a throw with status 409 means "not now"). busy(): is Neon answering right now?
-  // stale(notice): true when a notice no longer applies and is dropped unsent (a restart note once the user has spoken since).
+  // stale(notice): true (or a promise of true) when a notice no longer applies and is dropped unsent: a restart note once the user has spoken since,
+  // or a Board card's "finished"/"failed" when that card is running again (it was restarted; its new result will send its own notice).
   constructor({ file, send, busy = () => false, now = () => Date.now(), onDrop = () => {}, log = () => {}, stale = () => false }) {
     this.#file = file; this.#deps = { send, busy, now, onDrop, log, stale };
     if (file && existsSync(file)) { try { const l = JSON.parse(readFileSync(file, 'utf8')); if (Array.isArray(l)) this.#q = l.filter((n) => typeof n?.text === 'string'); } catch {} }
@@ -90,7 +91,8 @@ export class BoardNotices {
     if (this.#q.some((n) => n.key === key)) return { queued: false, duplicate: true };
     if (this.#q.length >= MAX_QUEUE) { const [old] = this.#q.splice(0, 1); this.#deps.onDrop(old, 'queue full'); }
     const card = cardIdFrom(b);
-    this.#q.push({ key, kind: 'board', text: noticeText(b), title: clean(b?.title, 200), event: clean(b?.event, 20), ...(card ? { card } : {}), at: this.#deps.now(), fails: 0, nextAt: 0 });
+    const project = clean(typeof b?.project === 'string' ? b.project : b?.project?.id, 80);
+    this.#q.push({ key, kind: 'board', text: noticeText(b), title: clean(b?.title, 200), event: clean(b?.event, 20), ...(card ? { card } : {}), ...(project ? { project } : {}), at: this.#deps.now(), fails: 0, nextAt: 0 });
     this.#save(); this.drain().catch(() => {}); return { queued: true };
   }
   // Queue a notice Neon wrote itself (restartNotices), ahead of the Board's: it is the engine's own unfinished work.
@@ -107,7 +109,9 @@ export class BoardNotices {
       while (this.#q.length) {
         const { now, busy, send, onDrop, log, stale } = this.#deps, t = now(), n = this.#q[0];
         if (t - n.at > (n.maxAgeMs ?? MAX_AGE_MS)) { this.#q.shift(); this.#save(); onDrop(n, 'too old'); continue; }
-        let gone = false; try { gone = !!stale(n); } catch {}
+        // stale may ask the Board (a card that is running again) and return a promise; a plain answer is used at once, so an idle Neon
+        // still gets the notice in the same tick. A failed lookup delivers as usual.
+        let gone = false; try { const s = stale(n); gone = !!(s && typeof s.then === 'function' ? await s : s); } catch {}
         if (gone) { this.#q.shift(); this.#save(); onDrop(n, 'no longer needed'); continue; }
         if (busy() || t < n.nextAt) return;
         try { await send(n.text, n); this.#q.shift(); this.#save(); }

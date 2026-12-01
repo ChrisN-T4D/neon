@@ -525,6 +525,12 @@ const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`
 // ---- the build pipeline (core/pipeline, docs/NEON-PIPELINE-PLAN.md): Neon's code runs jobs, quick fixes and brainstorms; models fill slots.
 // Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (mainhost, the host).
 let pipelineRunner = null;
+// One Board card's live status (agentStatus, columnId), for dropping stale Board notices (server.mjs): board_list_cards with `card` returns just that card.
+const boardCard = upstreams.board?.tools.length ? async (project, card) => {
+  const raw = await boardMcp('board_list_cards', { ...(project ? { project } : {}), card }, 8000);
+  const v = typeof raw === 'string' ? JSON.parse(raw) : raw, one = Array.isArray(v) ? v.find((c) => String(c.id ?? '').startsWith(card)) ?? null : v;
+  return one && typeof one === 'object' ? { agentStatus: one.agentStatus ?? null, columnId: one.columnId ?? null } : null;
+} : null;
 const pipelineRecords = createRecords({ goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 30000) : null, file: `${DATA}/pipeline/records.json`, log: (m) => console.log(m) });
 // Shipping (core/pipeline/ship.mjs): land when safe, push, deploy by the repo's profile. Deploying Neon itself waits until the chat
 // has been idle for 5 minutes (checked every 30 s, for up to 3 hours).
@@ -686,7 +692,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, engineDown: () => Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

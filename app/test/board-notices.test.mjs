@@ -58,3 +58,45 @@ test('a notice older than a day is dropped, and the queue survives a restart', a
   t.busy = true; q2.push({ ...card, title: 'Old' }); t.now += 25 * 3600 * 1000; t.busy = false; await q2.drain();
   assert.equal(t.sent.length, 1); assert.deepEqual(t.drops, [['Old', 'too old']]);
 });
+
+test('a Board card that is running again: its old "finished" is dropped unsent (the stale check may ask the Board)', async () => {
+  let asked = null;
+  const { t, q } = mk({ busy: () => true, stale: async (n) => { asked = n; return n.kind === 'board' && n.card === '1f28efd1-aaaa-bbbb-cccc-111122223333'; } });
+  q.push(card);
+  assert.equal(q.list()[0].project, '21f5e543');
+
+  const { t: t2, q: q2 } = mk({ busy: () => false, stale: async (n) => { asked = n; return n.kind === 'board' && n.card === '1f28efd1-aaaa-bbbb-cccc-111122223333'; } });
+  q2.push(card);
+  await q2.drain();
+  assert.equal(t2.sent.length, 0);
+  assert.deepEqual(t2.drops, [['Add retry to uploader', 'no longer needed']]);
+  assert.equal(q2.pending, 0);
+  assert.equal(asked.card, '1f28efd1-aaaa-bbbb-cccc-111122223333');
+});
+
+test('a stale check that says no, or fails, delivers the notice as usual', async () => {
+  const a = mk({ stale: async () => false });
+  a.q.push(card);
+  await a.q.drain();
+  assert.equal(a.t.sent.length, 1);
+
+  const b = mk({ stale: async () => { throw new Error('board down'); } });
+  b.q.push(card);
+  await b.q.drain();
+  assert.equal(b.t.sent.length, 1);
+  assert.equal(b.t.drops.length, 0);
+});
+
+test('a slow stale check does not let a second drain send the notice twice', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const c = mk({ stale: () => gate.then(() => false) });
+  c.q.push(card);
+  const d1 = c.q.drain();
+  const d2 = c.q.drain();
+  release();
+  await d1;
+  await d2;
+  await c.q.drain();
+  assert.equal(c.t.sent.length, 1);
+});

@@ -211,3 +211,26 @@ test('the runner: production gets a ship card, Merge only stops after the merge,
   p = mk(); await p.resumeAll(); await settle(nid2);
   assert.equal(p.get(nid2).state, 'failed'); assert.match(p.get(nid2).outcome.text, /^Shipping failed: merged into main; the new image didn't come up properly/);
 });
+
+test('compose: every health URL must answer (Class Tools: host page and phone page); one silent page rolls back', async (t) => {
+  const w = world(t, { health: 'running' });
+  writeFileSync(join(w.home, 'bin', 'curl'), `#!/bin/bash
+for a in "$@"; do u="$a"; done
+case "$u" in *:8131/*) cat "$HOME/phone-code" 2>/dev/null || echo 000 ;; *) echo 200 ;; esac
+`);
+  chmodSync(join(w.home, 'bin', 'curl'), 0o755);
+  writeFileSync(join(w.home, 'phone-code'), '200');
+  const r1 = await w.shipper({ kind: 'compose', service: 'app', health: ['http://h:8130/', 'http://h:8131/'] }).ship(await w.job('job-h1'));
+  assert.deepEqual(r1, { ok: true, text: "Shipped: merged into main; rebuilt and restarted app; it's healthy." });
+
+  const w2 = world(t, { health: 'running' });
+  writeFileSync(join(w2.home, 'bin', 'curl'), `#!/bin/bash
+for a in "$@"; do u="$a"; done
+case "$u" in *:8131/*) cat "$HOME/phone-code" 2>/dev/null || echo 000 ;; *) echo 200 ;; esac
+`);
+  chmodSync(join(w2.home, 'bin', 'curl'), 0o755);
+  const r2 = await w2.shipper({ kind: 'compose', service: 'app', health: ['http://h:8130/', 'http://h:8131/'] }).ship(await w2.job('job-h2'));
+  assert.equal(r2.ok, false);
+  assert.match(r2.text, /app wasn't healthy after the rebuild/);
+  assert.ok(w2.dockerLog().includes('docker tag sha256:old app:dev') && w2.dockerLog().includes('docker compose up -d --no-build app'));
+});

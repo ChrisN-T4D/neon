@@ -145,3 +145,22 @@ test('chat routes take ?project=<id>: state, send and cancel reach that project;
   assert.ok([400, 404].includes(auth.status)); await new Promise((r) => setTimeout(r, 50)); assert.equal(starts.length, before, 'the admin code never reaches an engine');
   assert.equal((await call('POST', '/chat/send', { text: 'x', project: 'rental', document: { path: '/a.docx' } })).status, 400);
 });
+
+test('a Board notice for a card that is running again is dropped (the Board is asked at delivery); a finished card\'s notice is delivered', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'notice-stale-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const starts = [], asked = [];
+  const status = { 'aaaaaaaa-0000-0000-0000-000000000001': { agentStatus: 'executing', columnId: 'review' }, 'aaaaaaaa-0000-0000-0000-000000000002': { agentStatus: 'complete', columnId: 'review' } };
+  const chat = ({ publish, history }) => new ChatManager({ publish, history, runnerFactories: { fake: fakeRunner('fake', 'cloud', starts) }, defaultRunner: 'fake', runnerInfo: [{ id: 'fake', klass: 'cloud', ok: true, label: 'Fake' }], persona: 'p', dir: mkdtempSync(join(tmpdir(), 'notice-main-')), cwd: '/tmp', brief: async () => ({ text: 'b', openQuestions: [] }) });
+  const srv = createSessionServer({ dir, chat, tokens: { hook: { user: 'board', kind: 'agent', class: 'cloud', scope: 'board-hook' } }, boardCard: async (project, card) => { asked.push([project, card]); return status[card] ?? null; }, restartDelayMs: 0 });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const hook = (card, title) => fetch(`${base}/hooks/board`, { method: 'POST', headers: { authorization: 'Bearer hook', 'content-type': 'application/json' }, body: JSON.stringify({ event: 'review', title, project: '117557a6', card }) });
+  assert.equal((await hook('aaaaaaaa-0000-0000-0000-000000000001', 'Restarted card')).status, 202);
+  for (let i = 0; i < 100 && asked.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(asked[0], ['117557a6', 'aaaaaaaa-0000-0000-0000-000000000001'], 'the Board was asked about that card, in its project');
+  assert.equal(starts.length, 0, 'no engine turn for a stale "finished"');
+  assert.equal((await hook('aaaaaaaa-0000-0000-0000-000000000002', 'Finished card')).status, 202);
+  for (let i = 0; i < 200 && starts.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(starts.length, 1, 'a real result is delivered'); assert.match(starts[0].prompt, /Finished card/);
+});
