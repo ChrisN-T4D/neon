@@ -191,3 +191,23 @@ test('byName matches aliases case-insensitively, prefers exact alias, handles ar
     assert.equal(reg.byName('the weather today'), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('resolveRepo: a job copy of a project whose home is a linked worktree resolves before the first worktree read', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'projects-'));
+  try {
+    const commands = [];
+    const devices = { runCommand: async (device, cmd) => {
+      commands.push(cmd);
+      if (cmd.includes('git-common-dir')) return { ok: true, code: 0, output: '/home/owner/microrealestate-src/.git' };
+      if (cmd.includes("'/home/owner/mre-custom' worktree list")) return { ok: true, code: 0, output: 'worktree /home/owner/microrealestate-src\nHEAD a\n\nworktree /home/owner/mre-custom\nHEAD b\n' };
+      return { ok: true, code: 0, output: '' };
+    } };
+    const reg = createRegistry({ file: join(dir, 'projects.json'), devices, now: NOW });
+    reg.importSeed(SEED);
+    assert.equal((await reg.resolveRepo('/home/owner/neon-jobs/job-1c33be0b26')).id, 'rental');
+    assert.ok(commands.some((c) => c.includes('worktree list')));
+    const before = commands.length;
+    assert.equal((await reg.resolveRepo('/home/owner/neon-jobs/job-2')).id, 'rental');
+    assert.equal(commands.length, before + 1); // known now: one git question, no second refresh
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

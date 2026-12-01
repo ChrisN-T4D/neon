@@ -51,7 +51,8 @@ export function createRegistry({ file, devices = null, device = 'mainhost', jobs
     return { v: 1, projects: {}, seeds: [] };
   };
   const state = load();
-  const persist = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
+  let refreshed = false; // a worktree read from git has finished since start
+  const persist =() => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(state, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
   const all = () => Object.values(state.projects);
   const order = { active: 0, dormant: 1, archive: 2 };
 
@@ -109,14 +110,19 @@ export function createRegistry({ file, devices = null, device = 'mainhost', jobs
     },
     // Like byPath, but also finds a worktree the registry doesn't know yet (a pipeline job's copy under ~/neon-jobs, a fresh
     // `git worktree add`): git says which repo it belongs to.
+    // A project whose home is itself a linked worktree (~/mre-custom of ~/microrealestate-src) is found through its main
+    // checkout, which the registry learns from git; until the first worktree read has finished, a miss triggers one.
     async resolveRepo(path, dev = device) {
       const known = clean(path);
       const direct = inside(known, clean(jobsDir)) ? null : api.byPath(known, dev);
       if (direct || !devices || dev !== device) return direct;
       const r = await sh(`git -C ${q(known)} rev-parse --path-format=absolute --git-common-dir`);
       if (!r.ok) return null;
-      const common = clean(out(r));
-      return api.byPath(common.endsWith('/.git') ? common.slice(0, -5) : dirname(common), dev);
+      const common = clean(out(r)), main = common.endsWith('/.git') ? common.slice(0, -5) : dirname(common);
+      const hit = api.byPath(main, dev);
+      if (hit || refreshed) return hit;
+      await api.refreshAllWorktrees();
+      return api.byPath(main, dev);
     },
     // Re-read a project's worktrees from git (pipeline job copies are left out: they belong to their job, not the project).
     async refreshWorktrees(id) {
@@ -128,7 +134,11 @@ export function createRegistry({ file, devices = null, device = 'mainhost', jobs
       if (JSON.stringify(wts) === JSON.stringify(p.worktrees)) return p;
       return api.update(p.id, { worktrees: wts });
     },
-    async refreshAllWorktrees() { for (const p of api.list()) { try { await api.refreshWorktrees(p.id); } catch (e) { log(`projects: ${p.id}: ${e.message}`); } } },
+    async refreshAllWorktrees() {
+      let ok = 0;
+      for (const p of api.list()) { try { await api.refreshWorktrees(p.id); ok += 1; } catch (e) { log(`projects: ${p.id}: ${e.message}`); } }
+      if (ok) refreshed = true;
+    },
 
     byBoardProject: (boardId) => all().find((p) => p.board.includes(String(boardId))) ?? null,
     byGoal: (goalId) => all().find((p) => p.goals.includes(String(goalId))) ?? null,
