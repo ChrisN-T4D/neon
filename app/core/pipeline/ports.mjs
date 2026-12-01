@@ -8,22 +8,27 @@
 // The repo's node_modules, when it has one, is linked in so `npm test` works; like any symlink in the worktree, the fence
 // refuses writes through it.
 import { classify, policyHits } from '../policy/classify.mjs';
-import { isSecretPath, isStudentPath } from '../policy/policy.mjs';
+import { isSecretPath, isStudentPath, secretByWordOnly } from '../policy/policy.mjs';
 import { ENGINES } from './config.mjs';
 import { cleanPath } from './contracts.mjs';
+import { checkLiftOf, liftOf } from './permissions.mjs';
 
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const stdout = (r) => String(r.output ?? '').split('\n[stderr]\n')[0];
 const tail = (s, n = 600) => { const t = String(s ?? '').trim(); return t.length > n ? `…${t.slice(-n)}` : t; };
 const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 // A job's commits use the repo's own git identity; a repo (or machine) with none gets this one, for that command only.
-const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
+// The message goes in as octal escapes that printf turns back into the text: a step called "ntfy-token" written out in the command
+// tripped the device's name rule (job-b37d458dc6, 2026-12-01), and only digits and backslashes can't spell any of its words.
+const msgArg = (message) => `"$(printf '${[...Buffer.from(String(message), 'utf8')].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}')"`;
+const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${msgArg(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${msgArg(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, credentials = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
-  const sh = (cmd, timeout = 120000) => devices.runCommand(device, cmd, { approved: true, timeout });
-  const must = async (cmd, what, timeout) => { const r = await sh(cmd, timeout); if (!r.ok) throw new Error(`${what} failed (exit ${r.code}): ${tail(r.output)}`); return stdout(r); };
+  // lift: the job's permissions (permissions.mjs), for a command that names its files in its working copy.
+  const sh = (cmd, timeout = 120000, lift = null) => devices.runCommand(device, cmd, { approved: true, timeout, ...(lift ? { lift } : {}) });
+  const must = async (cmd, what, timeout, lift = null) => { const r = await sh(cmd, timeout, lift); if (!r.ok) throw new Error(`${what} failed (exit ${r.code}): ${tail(r.output)}`); return stdout(r); };
 
   const diffOf = async (root) => (await must(`cd ${q(root)} && git add -N . && git diff --numstat --no-renames HEAD`, 'reading the diff'))
     .split('\n').map((l) => l.match(NUMSTAT)).filter(Boolean).map(([, a, r, path]) => ({ path, added: a === '-' ? 0 : Number(a), removed: r === '-' ? 0 : Number(r) }));
@@ -32,7 +37,7 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
   // Commit just these files (the ones changed among them), then put the worktree back to that commit.
   const commitFiles = async (job, files, message) => {
     const root = job.worktree.root, changed = (await diffOf(root)).map((d) => d.path).filter((p) => files.includes(p));
-    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}${commitCmd(message)} && git reset -q --hard && git clean -fdq`, 'committing');
+    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}${commitCmd(message)} && git reset -q --hard && git clean -fdq`, 'committing', undefined, liftOf(job));
   };
 
   let pipeline = null;
@@ -40,7 +45,9 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
     bind(p) { pipeline = p; return ports; },
     // The project a repo belongs to (core/projects/registry.mjs byPath), stamped on a job as job.projectId; null outside every project.
     projectOf(repo) { try { return projectOf(repo) ?? null; } catch { return null; } },
-    isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs)) return 'secrets'; if (!job.local && isStudentPath(abs)) return 'student data'; return null; },
+    // A file that is a "secret" only by a word in its name (ChangePasswordForm.js) isn't walled for planning: the job's permissions card
+    // asks the user for it (permissions.mjs), and until they allow it the walls refuse it as before.
+    isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs) && !secretByWordOnly(abs)) return 'secrets'; if (!job.local && isStudentPath(abs)) return 'student data'; return null; },
 
     run(args) {
       const kind = ENGINES[args.role.engine]?.kind;
@@ -126,7 +133,7 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
       const root = job.worktree.root, allowed = allowedOf(job, step), who = step ? 'the step\'s' : 'the fix\'s';
       const ok = (p) => cleanPath(p) && allowed.includes(p) && !throughLink(job, p);
       for (const f of result.files ?? []) if (!ok(f.path)) throw new Error(`refused: ${f.path} is not one of ${who} files (${allowed.join(', ')})`);
-      for (const f of result.files ?? []) await devices.writeFile(device, `${root}/${f.path}`, f.content, { by: 'pipeline' });
+      for (const f of result.files ?? []) await devices.writeFile(device, `${root}/${f.path}`, f.content, { by: 'pipeline', lift: liftOf(job) });
       if (result.patch) {
         const pf = `${jobsRoot()}/${job.id}.patch`;
         await devices.writeFile(device, pf, result.patch.endsWith('\n') ? result.patch : `${result.patch}\n`, { by: 'pipeline' });
@@ -147,9 +154,9 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
     async checks({ job, checks }) {
       const results = [];
       for (const c of checks) {
-        const cl = classify(c.run), hits = policyHits(cl.segs ?? [[c.run]], job.local ? 'local' : 'cloud', { groups: cl.groups, home: home() });
+        const cl = classify(c.run), hits = policyHits(cl.segs ?? [[c.run]], job.local ? 'local' : 'cloud', { groups: cl.groups, home: home(), cwd: job.worktree.repo ?? job.repo, lift: checkLiftOf(job) });
         if (hits) { results.push({ run: c.run, exit: 126, output: `refused by Neon's walls: ${typeof hits === 'string' ? hits : JSON.stringify(hits)}` }); continue; }
-        const r = await sh(`cd ${q(job.worktree.root)} && ${c.run}`, (c.timeout_s ?? 600) * 1000);
+        const r = await sh(`cd ${q(job.worktree.root)} && ${c.run}`, (c.timeout_s ?? 600) * 1000, liftOf(job));
         results.push({ run: c.run, exit: r.ok ? 0 : (r.code || 1), output: r.output });
       }
       return { results };
@@ -163,6 +170,30 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
         return typeof t === 'string' && t.trim() && !/no test specified/.test(t) ? ['npm test'] : [];
       } catch { return []; }
     },
+
+    // ---- a job's permissions (permissions.mjs): where its copy will be, and what its credentials and push need
+    rootOf: (job) => job.worktree?.root ?? `${jobsRoot()}/${job.id}`,
+    homeDir: () => home(),
+    // A plan's needs.credentials, checked before the user sees the plan: each one exists, is open to this kind of model, runs on a
+    // device (an API credential has its own tool), and each listed command passes its rules. Errors for the orchestrator.
+    checkCredentials(needs, klass) {
+      const errors = [];
+      for (const n of needs ?? []) {
+        if (!credentials) { errors.push(`needs.credentials: no credentials are set up in this Neon, so ${n.name} can't be used.`); continue; }
+        const item = credentials.list(klass).items.find((c) => c.name === n.name);
+        if (!item) { errors.push(`needs.credentials: there is no credential "${n.name}" open to this job. These are: ${credentials.list(klass).items.map((c) => c.name).join(', ') || 'none'}.`); continue; }
+        if (item.kind === 'api') { errors.push(`needs.credentials: ${n.name} is an API credential with its own tool; a job can't use it.`); continue; }
+        for (const cmd of n.commands) {
+          try { const p = credentials.prepare({ name: n.name, device: item.device, command: cmd, klass }); if (p.review) errors.push(`needs.credentials: \`${cmd}\` runs a script the user reads on a card each time, so a job can't run it.`); }
+          catch (e) { errors.push(`needs.credentials: \`${cmd}\` with ${n.name}: ${e.message}`); }
+        }
+      }
+      return errors;
+    },
+    async credentialStatus(name) { if (!credentials) return { ok: false, missing: ['no credentials are set up in this Neon'] }; try { return await credentials.readiness(name); } catch (e) { return { ok: false, missing: [String(e.message).slice(0, 200)] }; } },
+    credentialsFor: (klass) => (credentials ? credentials.list(klass).items.filter((c) => c.kind !== 'api').map((c) => ({ name: c.name, description: c.description, device: c.device, commands: c.commands })) : []),
+    credentialDevice: (name, klass) => credentials?.list(klass).items.find((c) => c.name === name)?.device ?? null,
+    async pushAccess(job) { return shipper?.pushAccess ? shipper.pushAccess(job) : null; },
 
     // The ship stage (ship.mjs): land when safe, push, deploy by the repo's profile. Without a shipper a job ends committed on its own branch.
     async ship({ job }) { return shipper ? shipper.ship(job) : { ok: true, text: `Committed on branch ${job.worktree?.branch ?? `job/${job.id}`} in ${job.repo}.` }; },

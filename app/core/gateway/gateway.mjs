@@ -6,7 +6,7 @@ import { errorData, makeDiagnostic, saveDiagnostic } from '../engines/runners/di
 import { classify, policyHits, tokenize } from '../policy/classify.mjs';
 import { posix as posixPath } from 'node:path';
 import { SCOPES, FLOOR_SAY, MAX_MINUTES, validateGrant } from '../policy/elevation.mjs';
-import { isSecretPath, isStudentPath, looksStudent, looksStudentUrl, needsCardToWrite, normalize, redact, pausedText, getExtraRules, isCredentialRegistry } from '../policy/policy.mjs';
+import { isSecretPath, secretByWordOnly, isStudentPath, looksStudent, looksStudentUrl, needsCardToWrite, normalize, redact, pausedText, getExtraRules, isCredentialRegistry } from '../policy/policy.mjs';
 import { posix } from 'node:path';
 import { bad, trunc, scriptLines } from './util.mjs';
 import { register as documentsTools } from './tools/documents.mjs';
@@ -67,7 +67,9 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
   const pathRules = (p, caller, d, override = false) => {
     const info = infoOf(d, p); if (!info.abs) bad('path must be absolute (for a Windows device, like C:\\Users\\name\\file.txt)');
     const n = info.abs;
-    if (isSecretPath(n)) bad(`refused: ${n} holds secrets. Secrets are never read or written through the gateway; if one needs changing, say so and the user will do it.` + policyDiagnostic('secret'));
+    // A pipeline job's permissions card may have allowed this exact path in its working copy (a "secret" only by a word in its name).
+    const lift = caller?.pipeline?.lift, lifted = !!lift && n.startsWith(`${lift.root}/`) && lift.paths.includes(n.slice(lift.root.length + 1)) && secretByWordOnly(n);
+    if (isSecretPath(n) && !lifted) bad(`refused: ${n} holds secrets. Secrets are never read or written through the gateway; if one needs changing, say so and the user will do it.` + policyDiagnostic('secret'));
     if (caller.class !== 'local' && !override && isStudentPath(n)) { const e = new Error(`${n} matched the student-data rule`); e.studentRule = n; throw e; }
     return n;
   };
@@ -91,6 +93,14 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
     const where = `${a.device}${a.cwd ? `:${a.cwd}` : ''} [${a.credential}]`;
     devices.known().includes(a.device) || bad(`unknown device '${a.device}'. Available: ${devices.known().join(', ')}`);
     let p; try { p = credentials.prepare({ name: a.credential, device: a.device, command: a.command, cwd: a.cwd, klass: caller.class }); } catch (e) { credLog(caller, 'run_command', 'refused', `${where}: ${a.command}`, 'refused:credential'); throw e; }
+    // A pipeline run got here through its fence (core/pipeline/fence.mjs): only a credential and an exact command the job's permissions
+    // card approved. That card was the user's OK, so it runs without another one; a script the user must read first never does.
+    if (caller.pipeline) {
+      if (p.review) bad(`${p.review.file} is a script the user reads on a card before each run, so a pipeline job can't run it`);
+      const r = await credentials.exec(p, { timeout: 120000 });
+      credLog(caller, 'run_command', 'job-grant', `${where}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`, { job: caller.pipeline.job });
+      return { text: `${r.ok ? '' : `[exit ${r.code}]\n`}${r.text || '(no output)'}` };
+    }
     if (p.tier !== 'read' || caller.forceAsk) { const r = await approve(caller, 'run_command', { device: a.device, command: a.command, credential: a.credential, cwd: a.cwd, reason: a.reason, ...(p.review ? { reviewSha: p.review.sha256 } : {}) }, null); credLog(caller, 'run_command', 'credential', `${where}: ${a.command}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
     const r = await credentials.exec(p, { timeout: 30000 });
     credLog(caller, 'run_command', 'credential-read', `${where}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`);

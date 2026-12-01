@@ -67,6 +67,16 @@ export const isSecretPath = (p) => {
   if (!byPath && !ACTIVE.secretNames.some((re) => re.test(b))) return false;
   return !elevationLifts(n, b, byPath);
 };
+// A secret only because its file NAME has one of the words token, secret, credential or password in it: a source file like
+// ChangePasswordForm.js or token-store.mjs (the `code` grant above lifts the same thing for source files). A pipeline job's permissions
+// card can lift exactly this, for exact paths in that job's working copy (core/pipeline/permissions.mjs, fence.mjs). A folder rule (.ssh,
+// ~/.config/neon, ...), any other name rule (.env, *.pem, *.key, id_*, .netrc, ...) and the floor never move.
+const SECRET_WORD = /token|secret|credential|password/gi;
+export const secretByWordOnly = (p) => {
+  const n = normalize(slashed(p)), b = posix.basename(n);
+  if (inFloor(n) || ACTIVE.secret.some((re) => re.test(n)) || !ACTIVE.secretNames.some((re) => re.test(b))) return false;
+  return !ACTIVE.secretNames.some((re) => re.test(b.replace(SECRET_WORD, '_')));
+};
 // Files an assistant must not write without a card, because the "safe" runners (npm test, node --test, pytest, systemctl --user restart workbench)
 // would then execute them as the user: this repo's own code (the shell, the node agent, the workbench), node_modules (code that any node or npm test run executes),
 // and project files that run commands.

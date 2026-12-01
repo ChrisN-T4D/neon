@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { looksStudent, looksSecret, isSecretPath, looksStudentContainer, getExtraRules } from './policy.mjs';
+import { looksStudent, looksSecret, isSecretPath, looksStudentContainer, getExtraRules, secretByWordOnly } from './policy.mjs';
 
 // Reads a command string the way a shell would, but refuses anything it cannot be SURE about. The result decides how the gateway treats it:
 //   read  - only looks (runs directly)        safe  - small reversible changes (runs directly)       risky - anything else (needs the user's Approve)
@@ -256,10 +256,10 @@ export function searchPatternIndexes(argv) {
 // The directory rules in policy.mjs need a "/" in front of the name (`/.ssh/`), so an operand written RELATIVE to where an earlier `cd` left us
 // (`cd ~ && cat .ssh/config`, `cd ~ && cd .ssh && cat config`) used to pass. This walks the groups in order, follows each `cd`, and checks every relative
 // operand where it really points. A `cd` it cannot follow (`cd -`, `cd ~user`, two operands) is refused rather than guessed.
-function cwdHits(groups, klass, home) {
+function cwdHits(groups, klass, home, lift = null, start = null) {
   if (!Array.isArray(groups) || typeof home !== 'string' || !home.startsWith('/')) return null; // POSIX shells only
-  let cwd = posix.normalize(home).replace(/(.)\/$/, '$1');
-  const hitFor = (abs, shown) => (looksSecret(abs) ? { kind: 'secret', arg: shown } : klass !== 'local' && looksStudent(abs) ? { kind: 'student', arg: shown } : null);
+  let cwd = posix.normalize(typeof start === 'string' && start.startsWith('/') ? start : home).replace(/(.)\/$/, '$1');
+  const hitFor = (abs, shown) => (looksSecret(abs) && !liftedArg(abs, lift) ? { kind: 'secret', arg: shown } : klass !== 'local' && looksStudent(abs) ? { kind: 'student', arg: shown } : null);
   for (const g of groups) {
     for (const { argv } of g.pipes ?? []) {
       if (!argv?.length) continue;
@@ -288,13 +288,17 @@ function cwdHits(groups, klass, home) {
 // `groups` + `home` (both optional) switch on the folder-aware pass above; callers that only have argv lists keep the old behaviour.
 // With secret exceptions (Settings > Gateway rules) a RELATIVE operand cannot be judged as typed (`.env` after `cd ~/projects/app` is an exempt path, `.env` after `cd ~/x`
 // is not), so when the folder-aware pass is available it alone decides those; absolute and ~/ operands are still checked as typed. With no exceptions nothing changes.
-export function policyHits(segs, klass, { groups = null, home = null } = {}) { return argvHits(segs, klass, !!groups && getExtraRules().secretExempt.length > 0) ?? (groups ? cwdHits(groups, klass, home) : null); }
+// lift: a pipeline job's approved paths ({ root, paths, repo? }, core/pipeline/permissions.mjs). An argument that is exactly one of them
+// (relative, or inside root or repo) passes the secret wall when only a word in its file name made it a secret (secretByWordOnly).
+// cwd: where the command starts, when that isn't home (a job's check runs in its working copy; it is checked as the repo it stands for).
+export function policyHits(segs, klass, { groups = null, home = null, cwd = null, lift = null } = {}) { return argvHits(segs, klass, !!groups && getExtraRules().secretExempt.length > 0, lift) ?? (groups ? cwdHits(groups, klass, home, lift, cwd) : null); }
 const isRelativeOperand = (a) => !/^(\/|~|[A-Za-z]:[\\/])/.test(a);
-function argvHits(segs, klass, deferRelativeSecrets = false) {
+const liftedArg = (a, lift) => !!lift && [null, lift.root, lift.repo].some((base) => (base ? a.startsWith(`${base}/`) && lift.paths.includes(a.slice(base.length + 1)) : lift.paths.includes(a))) && secretByWordOnly(a);
+function argvHits(segs, klass, deferRelativeSecrets = false, lift = null) {
   // Search expressions are text, not resource operands. Pattern files and all
   // other arguments remain subject to credential and protected-data checks.
   const resources = (segs ?? []).flatMap((s) => { const patterns = searchPatternIndexes(s); return s.filter((_a, i) => !patterns.has(i)); });
-  const blockedCredential = resources.find((a) => looksSecret(a) && !(deferRelativeSecrets && isRelativeOperand(a)));
+  const blockedCredential = resources.find((a) => looksSecret(a) && !(deferRelativeSecrets && isRelativeOperand(a)) && !liftedArg(a, lift));
   // `by: 'text'` = only an argument-TEXT rule matched (not a file or folder name), so the refusal can say so: an admin `secrets` grant lifts it, a `code` grant does not.
   if (blockedCredential) return isSecretPath(blockedCredential) ? { kind: 'secret', arg: blockedCredential } : { kind: 'secret', arg: blockedCredential, by: 'text' };
   if (klass !== 'local') {

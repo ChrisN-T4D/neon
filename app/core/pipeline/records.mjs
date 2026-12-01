@@ -54,6 +54,7 @@ export function createRecords({ goals, board = null, file, log = () => {} }) {
 
   async function sync(job) {
     if (job.lane !== 'job' || !job.grant || !job.plan) return; // only an approved job has a plan to record
+    if (Array.isArray(job.grant.lift) && !job.grant.permissionsAt) return; // ...and approved means its permissions card too (a job planned before that card had none)
     let rec = map[job.id];
     if (!rec) {
       const objectives = [...job.steps.map((s) => cut(s.title, 160)), 'Final checks and sign-off'];

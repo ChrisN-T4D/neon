@@ -544,7 +544,7 @@ const pipelineRecords = createRecords({ goals, board: upstreams.board?.tools.len
 // Quiet = the chat isn't answering and no other pipeline job has a model run going (a restart would cut both off).
 const pipelineShipper = createShipper({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
   waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
-const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
+const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, credentials, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),

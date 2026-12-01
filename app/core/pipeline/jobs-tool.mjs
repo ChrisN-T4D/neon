@@ -51,7 +51,7 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
         if (b.every((x, i) => x.reps === 1 && x.text === a[i].text)) { events.length = n - k; a[0].reps += 1; a[0].len = k; a[k - 1].at = b[k - 1].at; break; }
       }
     }
-    const lastEvents = events.slice(-14).map((e) => `${e.at.slice(11, 19)} ${e.text}${e.reps > 1 ? (e.len > 1 ? ` (this and the next ${e.len - 1} lines happened ${e.reps} times)` : ` (×${e.reps})`) : ''}`);
+    const lastEvents = events.slice(-18).map((e) => `${e.at.slice(11, 19)} ${e.text}${e.reps > 1 ? (e.len > 1 ? ` (this and the next ${e.len - 1} lines happened ${e.reps} times)` : ` (×${e.reps})`) : ''}`);
     return JSON.stringify({
       id: short(j.id), lane: j.lane, state: j.state, stateText: stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
       steps: (j.steps ?? []).map((s) => ({ id: s.id, title: s.title, state: s.state, files: s.files, ...(s.defects?.length && s.state !== 'passed' ? { lastProblem: cut(s.defects[0].what, 400) } : {}) })),
@@ -59,7 +59,7 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
       ...(j.blocked ? { stuckBecause: j.blocked.reason } : {}), ...(j.outcome ? { outcome: j.outcome } : {}), ...(j.redo ? { replannedBecause: j.redo } : {}), ...(j.from ? { picksUp: short(j.from.job) } : {}),
       card: j.card ? { kind: j.card.kind, choices: j.card.choices ?? null } : null, workingCopy: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
       lastEvents,
-      youCan: j.state === 'blocked' || j.state === 'awaiting_plan_card' ? 'replan (with a note)' : ['failed', 'stopped', 'cancelled'].includes(j.state) && j.lane !== 'brainstorm' ? 'restart (with a note)' : 'nothing: it is running or finished; the user can cancel it on its card',
+      youCan: j.state === 'blocked' || j.state === 'awaiting_plan_card' || j.state === 'awaiting_permissions_card' ? 'replan (with a note)' : ['failed', 'stopped', 'cancelled'].includes(j.state) && j.lane !== 'brainstorm' ? 'restart (with a note)' : 'nothing: it is running or finished; the user can cancel it on its card',
     }, null, 1);
   }
   if (args.action === 'replan' || args.action === 'restart') {

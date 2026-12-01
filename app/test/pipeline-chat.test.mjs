@@ -48,6 +48,15 @@ test('/job in the chat: the message, a planning note, the plan card with roles a
   assert.deepEqual(await w.chat.answer(card.data.askId, { choice: 'Approve' }, 'owner'), { ok: true, text: 'Approve' });
   await w.control.settled(id);
   assert.deepEqual(w.of('ask.answer').at(-1).data, { askId: card.data.askId, text: 'Approve', choice: 'Approve', outcome: 'answered' });
+  // Every job: the permissions card comes next, and nothing runs until it is approved.
+  assert.equal(w.control.get(id).state, 'awaiting_permissions_card'); assert.equal(w.last('work'), undefined);
+  const perm = w.of('ask.question').at(-1);
+  assert.equal(perm.data.question, `Permissions for job ${id.slice(4)}: Add greet(name). It needs:`);
+  assert.deepEqual(perm.data.options, ['Approve and start', 'Change the plan', 'Cancel the job']);
+  assert.match(perm.data.details.join('\n'), /Nothing special: no protected file names, and no credentials/);
+  assert.match(perm.data.details.at(-1), /^Keys, \.env files, \.ssh and credential stores stay walled whatever this card says\./);
+  assert.deepEqual(await w.chat.answer(perm.data.askId, { choice: 'Approve and start' }, 'owner'), { ok: true, text: 'Approve and start' });
+  await w.control.settled(id);
   assert.equal(w.control.get(id).state, 'executing');
   assert.deepEqual(w.of('plan.set').at(-1).data.steps, [{ text: `Job ${id.slice(4)}`, status: 'doing' }, { text: 'Add greet · Coder', status: 'doing' }, { text: 'Final checks and sign-off', status: 'todo' }]);
   await assert.rejects(w.chat.answer(card.data.askId, { choice: 'Approve' }, 'owner'), /no longer current/);
@@ -89,6 +98,9 @@ test('through HTTP: /job from the chat box starts a job; the card is answered on
   const ans = await post('/chat/answer', { askId: card.data.askId, choice: 'Approve' });
   assert.equal(ans.status, 200); assert.equal(ans.body.outcome, 'answered');
   await w.control.settled(id);
+  const perm = srv.store.since('main', 0).filter((e) => e.type === 'ask.question').at(-1);
+  assert.equal(w.control.get(id).state, 'awaiting_permissions_card'); assert.equal(perm.data.options[0], 'Approve and start', 'the permissions card passed the event schema too');
+  assert.equal((await post('/chat/answer', { askId: perm.data.askId, choice: 'Approve and start' })).status, 200); await w.control.settled(id);
   assert.equal(w.control.get(id).state, 'executing');
   assert.ok(srv.store.since('main', 0).some((e) => e.type === 'plan.set'), 'the checklist row was published');
   assert.equal((await post('/chat/answer', { askId: card.data.askId, choice: 'Approve' })).status, 409);
@@ -113,12 +125,12 @@ test('a stuck job\'s card: Retry, Re-plan or Cancel; typed words re-plan it; the
   const id = await w.chat.command('job', 'add greet', 'owner'); await w.control.settled(id);
   const plan = async () => { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); };
   const tap = async (choice, text) => { await w.chat.answer(w.of('ask.question').at(-1).data.askId, choice ? { choice } : { text }, 'owner'); await w.control.settled(id); };
-  await plan(); await tap('Approve');
+  await plan(); await tap('Approve'); await tap('Approve and start');
   // Neon re-planned on its own and says so; the new plan card says why.
   assert.match(w.of('message').at(-1).data.text, /re-planning with Orchestrator .* because Neon couldn't make the job's working copy .*\(Neon did this on its own: retrying would fail the same way\)/);
   await plan();
   assert.match(w.of('ask.question').at(-1).data.details[0], /^New plan because: Neon couldn't make the job's working copy/);
-  await tap('Approve');
+  await tap('Approve'); await tap('Approve and start');
   let card = w.of('ask.question').at(-1).data;
   assert.match(card.question, /^Job .* is stuck: Neon couldn't make the job's working copy/);
   assert.deepEqual(card.options, ['Retry', 'Re-plan around it', 'Cancel the job']);
@@ -138,7 +150,7 @@ test('a stuck job\'s card: Retry, Re-plan or Cancel; typed words re-plan it; the
 test('a re-plan asked from the chat closes the stuck card with why', async (t) => {
   const w = world(t, { ports: { worktree: { create: async () => { throw new Error('no repo'); }, commit: async () => {}, discard: async () => {} } } });
   const id = await w.chat.command('job', 'add greet', 'owner'); await w.control.settled(id);
-  for (let i = 0; i < 2; i++) { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); await w.chat.answer(w.of('ask.question').at(-1).data.askId, { choice: 'Approve' }, 'owner'); await w.control.settled(id); }
+  for (let i = 0; i < 2; i++) { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); await w.chat.answer(w.of('ask.question').at(-1).data.askId, { choice: 'Approve' }, 'owner'); await w.control.settled(id); await w.chat.answer(w.of('ask.question').at(-1).data.askId, { choice: 'Approve and start' }, 'owner'); await w.control.settled(id); }
   const askId = w.of('ask.question').at(-1).data.askId;
   await w.control.replan(id, { note: 'Use /x', by: 'chat' }); await w.control.settled(id);
   const closed = w.of('ask.answer').find((e) => e.data.askId === askId);
@@ -159,7 +171,7 @@ test('through HTTP: the pipeline\'s chat lines carry the open segment, each turn
   await post('/chat/send', { text: 'hello' });
   assert.equal(sent[0].note, null, 'no jobs, no note');
   const id = (await post('/chat/send', { text: '/job add greet(name)' })).body.job; await w.control.settled(id);
-  for (let i = 0; i < 2; i++) { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); await post('/chat/answer', { askId: srv.store.since('main', 0).filter((e) => e.type === 'ask.question').at(-1).data.askId, choice: 'Approve' }); await w.control.settled(id); }
+  for (let i = 0; i < 2; i++) { await w.control.submit(w.last('plan').scope, 'submit_plan', PLAN); w.last('plan').end(); await w.control.settled(id); await post('/chat/answer', { askId: srv.store.since('main', 0).filter((e) => e.type === 'ask.question').at(-1).data.askId, choice: 'Approve' }); await w.control.settled(id); await post('/chat/answer', { askId: srv.store.since('main', 0).filter((e) => e.type === 'ask.question').at(-1).data.askId, choice: 'Approve and start' }); await w.control.settled(id); }
   assert.equal(w.control.get(id).state, 'blocked');
   const lines = srv.store.since('main', 0).filter((e) => e.type === 'message' && e.actor.id === 'pipeline');
   assert.ok(lines.length >= 2 && lines.every((e) => e.segment === 'seg-open'), 'the pipeline\'s lines are in the chat\'s segment, so the next turn\'s catch-up has them');

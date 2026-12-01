@@ -3,7 +3,7 @@
 // passed is decided here, from checks Neon runs, never from what a model says. Plan: docs/NEON-PIPELINE-PLAN.md.
 //
 // Lanes and states:
-//   job:        planning -> awaiting_plan_card -> executing (each step: pending -> running -> checking -> [reviewing] -> passed
+//   job:        planning -> awaiting_plan_card -> awaiting_permissions_card -> executing (each step: pending -> running -> checking -> [reviewing] -> passed
 //               | skipped) -> accepting -> [awaiting_ship_card] -> shipping -> done.
 //               ONE plan that adapts (the owner, 2026-11-30). The plan card approves the goal, the scope (where the job may work),
 //               the programs its checks run and the final checks (the definition of done). A step that fails gets one plain
@@ -11,6 +11,9 @@
 //               (adapting; adjust.mjs): retry with guidance or on another engine, edit, add or skip steps. Inside the scope that
 //               applies at once as the plan's next version; a changed check waits for a reviewer on another engine; leaving
 //               the scope or changing the final checks waits on the user's card (awaiting_adjust_card). A budget caps it.
+//               The permissions card (permissions.mjs) comes after the plan card on every job: paths the device protects by name,
+//               the credentials the plan named and whether their tokens are saved, whether the push can reach its remote. Nothing runs
+//               until it is approved; a step that gains such a path later gets a card for just that path first.
 //               A job whose working copy can't be made is re-planned whole (once on its own); an unfinished job that ended
 //               can be restarted as a new job. (replanning, awaiting_delta_card: the old one-step re-plan, kept for old jobs.)
 //   fix:        scoping -> fixing -> fix_checking -> [fix_reviewing] -> awaiting_diff_card -> [shipping] -> done.
@@ -34,6 +37,8 @@
 //   ship({ job }) -> { ok, text }                                                     backup, push, deploy, verify, roll back
 //   repoChecks(job) -> [command]                                                      a quick fix's checks (the repo's tests)
 //   isWalled(path, job) -> reason | null                                              secrets; student data unless the job is local
+//   rootOf(job), homeDir(), checkCredentials(needs, klass) -> [error], credentialStatus(name) -> { ok, missing },
+//   credentialsFor(klass) -> [{ name, description, commands }], pushAccess(job) -> { ok, text } | null      the permissions card
 //   report(job) -> void                                                               a job ended (chat summary, Board card)
 //   progress(job, { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' })   a job changed (the chat's checklist)
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -42,6 +47,7 @@ import { ENGINES, validatePipeline } from './config.mjs';
 import { checkDiff, checkPlan, checkScope, parse, scopeOf, toolDefs } from './contracts.mjs';
 import { checkAdjust, describeOps } from './adjust.mjs';
 import { programsOfAll } from './envelope.mjs';
+import { liftOf, newLifts, scanPlan } from './permissions.mjs';
 
 export const FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
 // The gateway user each engine acts as (its tool token's user in bin/serve.mjs).
@@ -55,6 +61,7 @@ export const CARD_CHOICES = {
   diff: ['apply_ship', 'apply', 'discard', 'make_job'],
   build: ['build', 'job', 'keep'],
   budget: ['more', 'replan', 'stop'],
+  permissions: ['approve', 'recheck', 'change', 'cancel'], // recheck: something was missing (a token, push access) and the user fixed it
   unmerged: ['retry_merge', 'keep_branch'], // the work is done but the checkout couldn't take it (the user's own edits, another branch, a conflict) // a job out of cloud runs or time asks (Projects plan, phase 3) instead of stopping; replan only once it has a plan
 };
 const MAX_PLAN_TRIES = 3, MAX_BAD_SUBMITS = 3, MAX_AUTO_REPLANS = 1;
@@ -118,6 +125,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const cfg = cfgOf(job), roleId = roleFor(job, role);
     if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
     const r = cfg.roles[roleId], eng = ENGINES[r.engine];
+    // A planner is told which service credentials it may name in needs.credentials (names and allowed commands; never a value).
+    if (purpose === 'plan' && !task.replan) { try { task = { ...task, credentials: ports.credentialsFor?.(eng.cls) ?? [] }; } catch { /* the plan just can't name any */ } }
     const hold = { purpose, role, step: step?.id ?? null, task, ...(standin ? { standin: true } : {}) };
     if (eng.cls === 'cloud' && job.counters.cloudRuns + 1 > job.budget.cloud) return askBudget(job, 'cloud', hold);
     if (overTime(job)) return askBudget(job, 'hours', hold);
@@ -128,7 +137,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const model = standin && r.standin ? r.standin : r.model;
     job.counters.runs = (job.counters.runs ?? 0) + 1; // a block that comes back with no run in between is the same error again (block)
     const run = { id: newId('run'), purpose, role: roleId, step: step?.id ?? null, task, startedAt: iso(), badSubmits: 0, submitted: false, ...(standin ? { standin: true } : {}) };
-    const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence, worktree: job.worktree ? { root: job.worktree.root, repo: job.worktree.repo ?? job.repo } : null });
+    const key = keyring.mint({ job: job.id, run: run.id, step: run.step, purpose, engine: ENGINE_USER[r.engine], cls: eng.cls, fence, worktree: job.worktree ? { root: job.worktree.root, repo: job.worktree.repo ?? job.repo } : null, lift: liftOf(job), credentials: edits ? job.grant?.credentials ?? null : null });
     job.run = run; event(job, 'run', { run: run.id, purpose, role: roleId, engine: r.engine, model, step: run.step, ...(standin ? { standin: true } : {}) }); save(job);
     let handle;
     try { handle = await ports.run({ job: snapshot(job), run: { ...run }, role: { ...r, model }, roleId, key, task }); }
@@ -215,6 +224,15 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const { errors, steps } = checkPlan(plan, { pipeline: cfg, local: job.local, isWalled: (p) => ports.isWalled?.(p, asJob) ?? null, replan });
     // Can a working copy be made from the repo, and can each check command run there? Checked before the user sees the plan,
     // so a plan that can't run goes back to the orchestrator with the reason (a re-plan of one step keeps the job's repo).
+    // What the walls would refuse whatever the user approves (a key, a .env file, a command Neon's walls refuse), and credentials
+    // that don't exist or don't allow the commands named: back to the orchestrator, before the user sees the plan.
+    if (!errors.length && ports.rootOf) {
+      try {
+        const klass = job.local || asJob.local ? 'local' : 'cloud';
+        errors.push(...scanPlan({ root: ports.rootOf(asJob), repo: asJob.repo, steps, finalChecks: (plan.final_checks ?? []).filter((c) => c.type === 'command'), klass, home: ports.homeDir?.() ?? '' }).hard);
+        errors.push(...(ports.checkCredentials?.(plan.needs?.credentials ?? [], klass) ?? []));
+      } catch (e) { log(`pipeline ${job.id}: could not check the plan's permissions (${e.message}); its permissions card will`); }
+    }
     if (!errors.length) {
       try {
         if (!replanning) { const bad = await ports.checkRepo?.(plan.repo); if (bad) errors.push(bad); }
@@ -229,12 +247,12 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       // A whole new plan for another repo: the old working copy (and anything committed there) goes.
       if (job.worktree && job.worktree.repo !== String(plan.repo).replace(/\/+$/, '')) { await ports.worktree.discard(snapshot(job)); job.worktree = null; }
       job.repo = plan.repo; job.projectId = ports.projectOf?.(plan.repo) ?? null; // the project this job belongs to (core/projects/registry.mjs)
-      job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })), scope: scopeOf(plan), version: 1 };
+      job.plan = { goal: plan.goal, repo: plan.repo, ship: plan.ship, final_checks: (plan.final_checks ?? []).filter((c) => c.type === 'command').map((c) => ({ ...c, expect_exit: c.expect_exit ?? 0 })), scope: scopeOf(plan), version: 1, ...(plan.needs?.credentials?.length ? { needs: { credentials: plan.needs.credentials } } : {}) };
       job.planLog = [];
       job.steps = steps.map(fresh); job.plan.hash = hash({ ...job.plan, steps: job.steps.map(({ id, kind, role, files, checks }) => ({ id, kind, role, files, checks })) });
       job.budget = sizedBudget(job, job.steps);
       to(job, 'awaiting_plan_card', 'plan accepted');
-      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, budget: { cloud: job.budget.cloud, hours: job.budget.hours }, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, scope: job.plan.scope, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) }));
+      later(job, () => raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, budget: { cloud: job.budget.cloud, hours: job.budget.hours }, steps: job.steps.map(({ id, kind, role, title, files, checks, review }) => ({ id, kind, role, title, files, checks, review })), final_checks: job.plan.final_checks, scope: job.plan.scope, ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null, local: job.local, ...(job.plan.needs ? { needs: job.plan.needs } : {}), ...(job.redo ? { redo: job.redo } : {}), ...(job.from ? { from: job.from.job } : {}) }));
       return 'Plan accepted. Neon shows it to the user for approval. End your turn now.';
     }
     // A re-plan swaps the failing step for its replacement steps; anything that depended on it now depends on the last of them.
@@ -257,6 +275,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     // (A step left 'running' with no run going is one an error interrupted before its run started: it is picked up again.)
     const s = job.steps.find((x) => (x.state === 'pending' || (x.state === 'running' && !job.run)) && x.depends_on.every((d) => DONE.includes(stepOf(job, d)?.state)));
     if (!s) return block(job, 'No step can run: the steps left are waiting on each other.', { resume: 'continue' });
+    if (await permissionGate(job, { step: s.id })) return;
     if (!job.worktree) {
       // No working copy can be made from the plan's repo: that is the plan's problem, so it goes back to the orchestrator
       // with the error (once on its own; after that the blocked card offers a re-plan). Retrying would only fail the same way.
@@ -268,7 +287,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       }
     }
     s.state = 'running'; s.roleAttempts += 1; save(job); tell(job, { type: 'step' });
-    return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, root: job.worktree.root, device: job.worktree.device, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, defects: s.defects, guidance: s.guidance ?? null, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
+    return dispatch(job, 'work', { role: s.currentRole, step: s, task: { goal: job.plan.goal, repo: job.repo, root: job.worktree.root, device: job.worktree.device, step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files, checks: s.checks }, ...(Object.keys(job.grant?.credentials ?? {}).length ? { credentials: Object.entries(job.grant.credentials).map(([name, commands]) => ({ name, device: ports.credentialDevice?.(name, klassOf(job)) ?? null, commands })) } : {}), defects: s.defects, guidance: s.guidance ?? null, done: job.steps.filter((x) => x.state === 'passed').map((x) => ({ id: x.id, title: x.title, summary: x.result?.summary })) } });
   }
 
   function onResult(job, result) {
@@ -342,6 +361,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
 
   async function accept(job) {
+    if (await permissionGate(job, { step: 'final' })) return;
     to(job, 'accepting', 'every step passed');
     job.op = { name: 'final_checks' }; save(job);
     const defects = await runChecks(job, null, job.plan.final_checks);
@@ -382,7 +402,12 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     let bad = null; try { bad = await ports.checkRepo?.(scope.repo); } catch (e) { log(`pipeline ${job.id}: could not check the repo (${e.message})`); }
     if (bad) return badSubmit(job, 'submit_scope', [bad]);
     accepted(job);
-    const { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, asJob) ?? null });
+    let { fits, reasons } = checkScope(scope, job.fixLimits, { isWalled: (p) => ports.isWalled?.(p, asJob) ?? null });
+    // A quick fix has no permissions card: a file the device protects by name needs the user's OK, so it becomes a job and gets one.
+    if (ports.rootOf) {
+      const scan = scanPlan({ root: ports.rootOf(asJob), repo: asJob.repo, steps: [{ id: 'fix', files: (scope.files ?? []).filter((f) => typeof f === 'string'), checks: [] }], klass: job.local || asJob.local ? 'local' : 'cloud', home: ports.homeDir?.() ?? '' });
+      if (scan.lift.length || scan.hard.length) { fits = false; reasons = [...reasons, `it touches ${[...scan.lift.map((l) => l.path), ...scan.hard].join(', ')}, which needs the user's OK on a job's permissions card`]; }
+    }
     job.scope = scope; job.repo = scope.repo; job.projectId = ports.projectOf?.(scope.repo) ?? null; event(job, 'scope', { fits, reasons, files: scope.files, est_lines: scope.est_lines }); save(job);
     if (!fits) { later(job, () => promote(job, `too big for a quick fix: ${reasons.join('; ')}`)); return 'Received. This is bigger than a quick fix, so Neon turns it into a job with a plan. Stop here and end your turn.'; }
     later(job, async () => {
@@ -451,6 +476,8 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     user: () => `the user asked to adjust the plan${t.note ? `: ${t.note}` : ''}${t.text ? ` (it was stuck: ${t.text})` : ''}`,
     declined: () => `${t.text}${t.note ? ` (their note: ${t.note})` : ''}`,
     budget: () => `${t.text}${t.note ? ` The user adds: ${t.note}` : ''}`,
+    permissions: () => `the device or Neon's walls refuse something the plan needs, and no card can allow it: ${t.text} Change the plan so it doesn't need that`,
+    permissions_declined: () => `${t.text}. Find a way that doesn't need it${t.note ? ` (their note: ${t.note})` : ''}`,
   })[t.kind]?.() ?? t.text ?? t.kind;
   async function adapt(job, trigger, { by = 'neon' } = {}) {
     if (job.lane !== 'job' || !job.plan || !job.grant) return block(job, triggerText(trigger), { resume: 'continue' });
@@ -584,6 +611,41 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: request.text, brief: request.brief ?? null } });
   }
 
+  // ---- the permissions card (permissions.mjs). On every job, after its plan card; again before a step (or the final checks) that
+  // needs a path the device protects by name and the job's grant doesn't cover yet. step: null (the whole plan) | step id | 'final'.
+  const klassOf = (job) => (job.local ? 'local' : 'cloud');
+  const scanFor = (job, step) => (ports.rootOf ? scanPlan({ root: ports.rootOf(snapshot(job)), repo: job.repo, steps: step === 'final' ? [] : step ? [stepOf(job, step)].filter(Boolean) : job.steps,
+    finalChecks: !step || step === 'final' ? job.plan.final_checks : [], klass: klassOf(job), home: ports.homeDir?.() ?? '' }) : { lift: [], hard: [] });
+  async function gatherPermissions(job, step) {
+    const scan = scanFor(job, step), out = { step, lift: newLifts(scan, job.grant?.lift ?? []), hard: scan.hard, credentials: [], push: null };
+    if (step) return out; // mid-job: only paths (credentials and the push were settled on the first card)
+    for (const n of job.plan.needs?.credentials ?? []) {
+      let st; try { st = (await ports.credentialStatus?.(n.name)) ?? { ok: true, missing: [] }; } catch (e) { st = { ok: false, missing: [e.message] }; }
+      out.credentials.push({ name: n.name, commands: n.commands, why: n.why, ok: !!st.ok, missing: st.missing ?? [] });
+    }
+    try { out.push = (await ports.pushAccess?.(snapshot(job))) ?? null; } catch (e) { out.push = { ok: false, text: `Neon couldn't check it: ${e.message}` }; }
+    return out;
+  }
+  const permissionsText = (p) => [...p.lift.map((l) => l.path), ...(p.credentials ?? []).map((c) => `credential ${c.name}${c.ok ? '' : ` (missing: ${c.missing.join('; ')})`}`), ...(p.push && !p.push.ok ? [`push: ${p.push.text}`] : [])].join(', ') || 'nothing beyond the plan';
+  async function askPermissions(job, { step = null } = {}) {
+    const p = await gatherPermissions(job, step);
+    // Something no card can allow: the plan has to change around it (onPlan catches these first; this is for what changed since).
+    if (p.hard.length) return step ? adapt(job, { kind: 'permissions', text: p.hard.join(' ') }) : replanJob(job, `Its permissions check found what no card can allow: ${p.hard.join(' ')}`, { by: 'neon' });
+    const ready = p.credentials.every((c) => c.ok) && (!p.push || p.push.ok);
+    job.pendingPermissions = p;
+    to(job, 'awaiting_permissions_card', ready ? (step ? `${step === 'final' ? 'the final checks need' : `step ${step} needs`} a path approved` : 'permissions to approve') : 'something the job needs is missing');
+    return raise(job, 'permissions', { goal: job.plan.goal, repo: job.repo, step, lift: p.lift, credentials: p.credentials, push: p.push, ready, local: job.local }, CARD_CHOICES.permissions.filter((c) => (ready ? c !== 'recheck' : c !== 'approve')));
+  }
+  // Before a step (or the final checks) runs: anything it needs that the grant doesn't cover raises the card first (or, when no
+  // card can allow it, the plan is adjusted). true: the gate took the job somewhere else, so the caller stops; false: go on.
+  async function permissionGate(job, { step }) {
+    if (job.lane !== 'job' || !job.grant || !ports.rootOf) return false;
+    const scan = scanFor(job, step);
+    if (scan.hard.length) { await adapt(job, { kind: 'permissions', text: scan.hard.join(' ') }); return true; }
+    if (newLifts(scan, job.grant.lift ?? []).length) { await askPermissions(job, { step }); return true; }
+    return false;
+  }
+
   // ---- cards and endings
   async function raise(job, kind, data, choices = CARD_CHOICES[kind]) {
     const id = await ports.card({ job: snapshot(job), kind, data, choices });
@@ -645,8 +707,22 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         // A production repo (Methods Market, Horde store) always gets its own ship card (the owner, 2026-11-29).
         job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask' || !!ports.shipProfile?.(job)?.production, at: iso(),
           scope: job.plan.scope ?? scopeOf({ steps: job.steps }), programs: [...programsOfAll(commands)] }; // the envelope adjustments may use without asking
+        job.grant.lift = []; job.grant.credentials = {}; // the permissions card (next) fills these
         job.redo = null; // the card that showed why this plan was redone is answered
-        to(job, 'executing', 'plan approved'); return next(job);
+        return askPermissions(job);
+      }
+      if (kind === 'permissions') {
+        const p = job.pendingPermissions ?? { lift: [], credentials: [], step: null };
+        job.pendingPermissions = null;
+        if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Cancelled on the permissions card.'); }
+        if (choice === 'recheck') return askPermissions(job, { step: p.step });
+        const asked = permissionsText(p);
+        if (choice === 'change') return p.step ? adapt(job, { kind: 'permissions_declined', text: `the user didn't approve what ${p.step === 'final' ? 'the final checks' : `step ${p.step}`} needs (${asked})`, note }, { by: 'owner' })
+          : replanJob(job, `The user sent the plan back from its permissions card. It asked for: ${asked}.`, { note, by: 'owner' });
+        job.grant.lift = [...new Set([...(job.grant.lift ?? []), ...p.lift.map((l) => l.path)])];
+        if (!p.step) job.grant.credentials = Object.fromEntries((p.credentials ?? []).map((c) => [c.name, c.commands]));
+        job.grant.permissionsAt = iso();
+        to(job, 'executing', p.step ? `permissions for ${p.step === 'final' ? 'the final checks' : `step ${p.step}`} approved` : 'permissions approved'); return next(job);
       }
       if (kind === 'delta') {
         if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled on the change card.');
@@ -738,6 +814,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       case 'fix_checking': case 'fix_reviewing': job.state = 'fix_checking'; save(job); return checkFix(job, null);
       case 'awaiting_plan_card': return raise(job, 'plan', { goal: job.plan.goal, repo: job.repo, steps: job.steps, ship: job.plan.ship });
       case 'awaiting_delta_card': return raise(job, 'delta', job.pendingDelta);
+      case 'awaiting_permissions_card': return askPermissions(job, { step: job.pendingPermissions?.step ?? null });
       case 'awaiting_budget_card': return askBudget(job, job.budgetHold?.kind ?? 'cloud', job.budgetHold?.run ?? null);
       case 'awaiting_ship_card': return raise(job, 'ship', { ship: job.plan.ship });
       case 'awaiting_diff_card': return diffCard(job);
@@ -816,12 +893,20 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     replan: (jobId, { note = '', by = 'owner' } = {}) => enqueue(jobId, async () => {
       const job = jobs.get(jobId);
       if (!job) throw toModel(`There is no job ${short(jobId)}.`);
-      const card = job.card, retire = (why) => { if (!card) return; job.card = null; event(job, 'answer', { kind: card.kind, choice: card.kind === 'plan' ? 'change' : 'replan', by, note: note ? tail(note, 500) : undefined }); tell(job, { type: 'card-retired', card: card.id, why }); };
+      const card = job.card, retire = (why) => { if (!card) return; job.card = null; event(job, 'answer', { kind: card.kind, choice: card.kind === 'plan' || card.kind === 'permissions' ? 'change' : 'replan', by, note: note ? tail(note, 500) : undefined }); tell(job, { type: 'card-retired', card: card.id, why }); };
       if (job.state === 'blocked' && job.lane !== 'brainstorm') {
         if (job.grant) clockOn(job);
         const reason = job.blocked?.reason ?? 'it was blocked', adjusts = job.lane === 'job' && job.plan && job.grant && !job.blocked?.whole;
         retire(`${adjusts ? 'Adjusting the plan' : 'Re-planning'}, asked in the chat${note ? `: ${tail(note, 200)}` : ''}.`);
         if (adjusts) await adapt(job, { kind: 'user', text: reason, note }, { by }); else await replanJob(job, reason, { note, by });
+        return { state: job.state, lane: job.lane };
+      }
+      if (job.state === 'awaiting_permissions_card') { // the same as "Change the plan" on that card
+        if (!String(note).trim()) throw toModel('Say what should change in the plan (note).');
+        const p = job.pendingPermissions ?? { lift: [], credentials: [], step: null }; job.pendingPermissions = null;
+        retire(`Sent back from the chat: ${tail(note, 200)}`); clockOn(job);
+        if (p.step) await adapt(job, { kind: 'permissions_declined', text: `the user didn't approve what ${p.step === 'final' ? 'the final checks' : `step ${p.step}`} needs (${permissionsText(p)})`, note }, { by });
+        else await replanJob(job, `The user sent the plan back from its permissions card. It asked for: ${permissionsText(p)}.`, { note, by });
         return { state: job.state, lane: job.lane };
       }
       if (job.state === 'awaiting_plan_card') {

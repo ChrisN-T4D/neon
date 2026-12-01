@@ -140,6 +140,16 @@ export function createShipper({ devices, device = 'mainhost', profiles = DEFAULT
   }
 
   return {
+    // For a job's permissions card, before it starts: can this machine reach the checkout branch's upstream with the login it has?
+    // null when the job won't push. Reading the remote is checked; a push the remote refuses still shows when it ships.
+    async pushAccess(job) {
+      const p = profileFor(job.repo, profiles); if (!p.push || job.plan?.ship?.push === false) return null;
+      const repo = q(job.repo), branch = out(await sh(`git -C ${repo} branch --show-current`, 20000));
+      const remote = branch ? out(await sh(`git -C ${repo} config ${q(`branch.${branch}.remote`)}`, 20000)) : '';
+      if (!remote) return { ok: true, text: `${branch || 'the checkout'} doesn't track a remote branch, so the job won't push` };
+      const r = await sh(`GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' timeout 30 git -C ${repo} ls-remote --heads ${q(remote)} >/dev/null`, 45000);
+      return r.ok ? { ok: true, text: `${remote} answers with this machine's login (${branch})` } : { ok: false, text: `${remote} can't be reached with this machine's login: ${tail(String(r.output ?? '').replace(/\[stderr\]/g, ' ').replace(/\s+/g, ' '), 200) || `exit ${r.code}`}` };
+    },
     profileFor: (repo) => profileFor(repo, profiles),
     describe: (job) => describeShip(job, profiles),
     // Land, push and deploy (except Neon's restart). { ok, text, swap? }: swap means restart Neon onto this image next.

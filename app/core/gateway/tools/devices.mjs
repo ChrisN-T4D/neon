@@ -2,6 +2,9 @@ import { policyHits, tokenize } from '../../policy/classify.mjs';
 import { isCredentialRegistry, redact } from '../../policy/policy.mjs';
 import { bad } from '../util.mjs';
 
+// A pipeline run's lift: the exact paths its job's permissions card let past the node's name rule, in that job's copy only (core/pipeline/permissions.mjs).
+const liftOf = (caller) => caller.pipeline?.lift ?? null;
+
 export function register({ projectGrants = null, devices, asks, home, credentials, elevation, autoReview, workbench, add, approve, askFirst, cls, credRun, dev, infoOf, log, pathRules, policyDiagnostic, withStudentCard }) {
   // ---- devices
   add('run_command', 'Run a shell command on a device (see list_nodes; usually neon, the container). Looking at things, pipelines, ; && || chains, ~/, 2>&1 and >/dev/null, small reversible changes (git add/commit, git pull --ff-only, restarting a user service or container) and a project\'s tests or build run directly; anything else, or anything using redirects into files, $( ), variables or globs, becomes an approval card showing the exact command. Never reads secrets; student data is off limits unless you are the private (local) model. Output is capped and secrets in it are redacted. To USE a service credential (Railway, a database, GitHub) without seeing it, pass `credential` (see list_credentials): the shell injects the secret and runs that one allow-listed command, and changes ask the user first.',
@@ -10,12 +13,12 @@ export function register({ projectGrants = null, devices, asks, home, credential
       if (a.credential) return credRun(a, caller);
       const d = a.device; devices.known().includes(d) || bad(`unknown device '${d}'. Available: ${devices.known().join(', ')}`);
       const c = cls(d, a.command);
-      const hits = policyHits(c.segs ?? [tokenize(a.command).tokens?.filter((x) => typeof x === 'string') ?? [a.command]], caller.class, { groups: c.groups, home: devices.homeOf?.(d) ?? home });
+      const hits = policyHits(c.segs ?? [tokenize(a.command).tokens?.filter((x) => typeof x === 'string') ?? [a.command]], caller.class, { groups: c.groups, home: devices.homeOf?.(d) ?? home, lift: liftOf(caller) });
       if (hits?.kind === 'student') { const r = await approve(caller, 'run_command', { device: d, command: a.command, reason: a.reason, studentOverride: true }, null); log(caller, 'run_command', 'student-override', `${d}: ${a.command}`, 'asked', { askId: r.ev.id }); return { text: `That touches ${hits.arg}, which matched the student-data rule (only a guess from the name). I put an override card in front of the user; their approval is the override. ${r.text}`, ev: r.ev }; }
       if (hits) { log(caller, 'run_command', 'refused', `${d}: ${a.command}`, `refused:${hits.kind}`); const diagnostic = policyDiagnostic(hits.kind); bad((hits.kind === 'secret' && hits.by === 'text' ? `refused: the command text "${String(hits.arg).slice(0, 120)}" matches a secret-name pattern (".env" or ".ssh" written in an argument). It is a text check, not a protected file. An admin elevation with scope "secrets" lifts it; scope "code" does not. Secrets are never read through the gateway.` : hits.kind === 'secret' ? `refused: ${hits.arg} is a secret. Secrets are never read through the gateway.${credentials ? ' To USE a service credential without reading it, call list_credentials and pass `credential` to run_command.' : ''}` : hits.kind === 'broad' ? `refused: ${hits.arg}. Name the folder you want.` : `refused: that touches student data (${hits.arg}), which only the private (local) model may use. Ask the user to switch to Private mode.`) + diagnostic); }
       // A pipeline run's command: the fence (core/pipeline/fence.mjs) already let through only a command the user approved on the job's plan card, rewritten
       // to run in the job's worktree. The walls above still applied; it runs as approved, with no card.
-      if (caller.pipeline) { const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class, approved: true, timeout: 600000 }); log(caller, 'run_command', 'job-grant', `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`); return { text: redact(`${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) }; }
+      if (caller.pipeline) { const r = await devices.runCommand(d, a.command, { classified: c, klass: caller.class, approved: true, timeout: 600000, lift: liftOf(caller) }); log(caller, 'run_command', 'job-grant', `${d}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`); return { text: redact(`${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) }; }
       // A project grant (core/projects/grants.mjs): in a project's own conversation, with the owner's grant on, a command that would need a card runs
       // without one when every path it names is inside that project's repo and it isn't a hard rule (push, deploy, delete, database, service...).
       // The walls above already passed; anything else falls through to the card below.
@@ -59,9 +62,9 @@ export function register({ projectGrants = null, devices, asks, home, credential
       return { text: redact(`${r.ok ? '' : `[exit ${r.code}]\n`}${r.output || '(no output)'}`) };
     });
   add('read_file', 'Read a text file on a device (up to 200 KB). Secrets and, for cloud models, student data are refused.', { device: dev, path: { type: 'string' } }, ['device', 'path'],
-    withStudentCard('read_file', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'read_file', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.readFile(a.device, n); log(caller, 'read_file', 'read', `${a.device}:${n}`, 'ok'); return { text: isCredentialRegistry(n) ? t : redact(t) }; }));
+    withStudentCard('read_file', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'read_file', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.readFile(a.device, n, { lift: liftOf(caller) }); log(caller, 'read_file', 'read', `${a.device}:${n}`, 'ok'); return { text: isCredentialRegistry(n) ? t : redact(t) }; }));
   add('list_dir', 'List a folder on a device.', { device: dev, path: { type: 'string' } }, ['device', 'path'],
-    withStudentCard('list_dir', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'list_dir', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.listDir(a.device, n); log(caller, 'list_dir', 'read', `${a.device}:${n}`, 'ok'); return { text: redact(t) }; }));
+    withStudentCard('list_dir', async (a, caller) => { const n = pathRules(a.path, caller, a.device); if (caller.forceAsk) return askFirst(caller, 'list_dir', { device: a.device, path: n }, `${a.device}:${n}`); const t = await devices.listDir(a.device, n, { lift: liftOf(caller) }); log(caller, 'list_dir', 'read', `${a.device}:${n}`, 'ok'); return { text: redact(t) }; }));
   // A paired PC has its own settings and refuses what they turn off, whatever a card says. Ask it first, so no one approves a write that cannot happen. Any trouble asking (a container
   // device has no settings, the PC is offline) means: go on as before and let the write report its own error.
   const writeOff = async (d) => {
@@ -80,7 +83,7 @@ export function register({ projectGrants = null, devices, asks, home, credential
       const safe = infoOf(a.device, n).safeWrite;
       // A pipeline run writes only files the user approved on the job's plan card, inside its worktree (the fence checked that), so it needs no card here.
       if (!caller.pipeline && ((!safe && !elevation?.active('unattended')) || caller.forceAsk)) { const off = await writeOff(a.device); if (off) bad(off); if (a.content.length > 100000) bad('that location needs approval and the content is over 100 KB; write a smaller file or ask the user'); const r = await approve(caller, 'write_file', { device: a.device, path: n, content: a.content, reason: a.reason }, null); log(caller, 'write_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
-      const w = await devices.writeFile(a.device, n, a.content, { by: caller.user }); log(caller, 'write_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
+      const w = await devices.writeFile(a.device, n, a.content, { by: caller.user, lift: liftOf(caller) }); log(caller, 'write_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
       return { text: `Wrote ${w.bytes} bytes to ${a.device}:${n}. ${w.backedUp ? 'The previous version is backed up.' : 'It is a new file.'} To undo: undo_change with id ${w.undoId}.` };
     });
   add('undo_change', 'Undo a write_file by its undo id (restores the backup, or removes a file that was new).', { undoId: { type: 'string' } }, ['undoId'],

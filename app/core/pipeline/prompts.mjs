@@ -48,6 +48,10 @@ export function promptFor(purpose, { job, task, role }) {
 - ship names the repo's ship profile (use the repo's directory name if you don't know one). Shipping happens only after the user approves the plan.
 - The user sees the whole plan (steps, files, commands, ship) on one card and approves it once. Keep it as small as the request allows.
 - repo is the absolute path of the top folder of a git repository (where \`git rev-parse --show-toplevel\` points). Neon makes the job's working copy from its last commit, and checks this before the user sees the plan.
+- After the plan card the user approves the job's permissions on a second card, before any step runs. Neon works them out from your plan:
+  - Files whose names contain token, secret, credential or password (ChangePasswordForm.js, token-store.mjs) are protected by the device; the card asks the user to allow exactly those. Commands are checked the same way, after their last "/": a word like that outside a file path (a test name, a grep pattern) is refused whatever is approved, so write it another way.
+  - Keys and certificates (.pem, .key), .env files, .ssh, ~/.config secrets and credential stores are never reachable. Don't plan to read or change them, or to check them in a command; Neon rejects such a plan.
+  - If a step's worker must use a service credential (deploy, a database, an API), name it in needs.credentials with the exact commands it will run. Only those run, without a card, once the user approves them; the card also tells the user if the credential's token isn't saved yet. A worker can't use any other credential.${task.credentials?.length ? `\n  Credentials you can name:\n${task.credentials.map((c) => `  - ${c.name}${c.device ? ` (on ${c.device})` : ''}: ${c.description}. Commands: ${c.commands.join('; ')}`).join('\n')}` : '\n  No service credentials are set up for this job, so leave needs out.'}
 Read the code you need first. Then call submit_plan. If it is rejected, fix the listed errors and call it again.`];
       return { system, prompt: parts.join('\n\n') };
     }
@@ -57,7 +61,7 @@ Read the code you need first. Then call submit_plan. If it is rejected, fix the 
       return { system, prompt: `Step ${s.id}: ${s.title}\n\n${s.spec}\n\n${where}
 Files you may change (write the FULL new contents with write_file, device ${task.device}):
 ${list(s.files.map((f) => `${task.root}/${f}`))}
-Commands you may run with run_command (device ${task.device}; they run from the repo root): ${cmds.length ? cmds.join(' | ') : 'none'}
+Commands you may run with run_command (device ${task.device}; they run from the repo root): ${cmds.length ? cmds.join(' | ') : 'none'}${task.credentials?.length ? `\nService credentials the user approved for this job (run_command with \`credential\`, the exact command, ${'device'} as shown; nothing else runs with them):\n${list(task.credentials.map((c) => `${c.name}${c.device ? ` on ${c.device}` : ''}: ${c.commands.join(' | ')}`))}` : ''}
 Read anything you need with read_file and list_dir. Neon runs the step's checks itself after you hand in: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}.
 The job's goal: ${task.goal}${task.done?.length ? `\nSteps already done:\n${list(task.done.map((d) => `${d.id} ${d.title}: ${d.summary ?? ''}`))}` : ''}${defectsText(task.defects)}${task.guidance ? `\n\nGuidance from the orchestrator for this attempt:\n${task.guidance}` : ''}
 

@@ -24,7 +24,11 @@ function world(t) {
   const control = createPipeline({ dir: join(dir, 'jobs'), store, keyring, ports });
   const last = (p) => runs.filter((r) => r.purpose === p).at(-1);
   const plan = async (id, p = PLAN) => { await control.submit(last('plan').scope, 'submit_plan', p); last('plan').end(); await control.settled(id); };
-  const tap = async (id, choice) => { await control.answer(id, control.get(id).card.id, choice); await control.settled(id); };
+  const tap = async (id, choice) => {
+    const kind = control.get(id).card?.kind;
+    await control.answer(id, control.get(id).card.id, choice); await control.settled(id);
+    if (kind === 'plan' && /^approve/.test(choice) && control.get(id).state === 'awaiting_permissions_card') { await control.answer(id, control.get(id).card.id, 'approve'); await control.settled(id); } // every job: its permissions card
+  };
   return { control, runs, cards, last, plan, tap };
 }
 
@@ -45,7 +49,7 @@ test('list and get: state, why it stopped, and its events with a Retry loop fold
   const got = JSON.parse(await runJobsTool(w.control, { action: 'get', job: short }));
   assert.equal(got.state, 'blocked'); assert.match(got.stuckBecause, /couldn't make the job's working copy of \/home\/owner\/lab: .*not the top folder/);
   assert.deepEqual(got.card, { kind: 'blocked', choices: ['replan', 'cancel'] }); assert.equal(got.youCan, 'replan (with a note)');
-  assert.ok(got.lastEvents.length <= 14); assert.ok(got.lastEvents.some((l) => /replan-job: Neon couldn't make/.test(l)), got.lastEvents.join('\n'));
+  assert.ok(got.lastEvents.length <= 18); // 18: each approval is now two cards (plan, then permissions) assert.ok(got.lastEvents.some((l) => /replan-job: Neon couldn't make/.test(l)), got.lastEvents.join('\n'));
   await assert.rejects(runJobsTool(w.control, { action: 'get', job: 'nope' }), /There is no job nope/);
 });
 

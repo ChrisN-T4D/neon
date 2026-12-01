@@ -147,6 +147,7 @@ test('end to end on a real repo: a hand-written 2-step plan, Strata (stand-in) w
   await pipeline.settled(id);
   assert.equal(pipeline.get(id).state, 'awaiting_plan_card'); assert.equal(cards[0].kind, 'plan');
   await pipeline.answer(id, cards[0].id, 'approve');
+  await pipeline.settled(id); assert.equal(pipeline.get(id).card.kind, 'permissions'); await pipeline.answer(id, pipeline.get(id).card.id, 'approve'); // every job: its permissions card
   for (let i = 0; i < 50 && !['done', 'failed', 'blocked', 'stopped'].includes(pipeline.get(id).state); i++) { await pipeline.settled(id); await new Promise((res) => setTimeout(res, 20)); }
   const j = pipeline.get(id);
   assert.equal(j.state, 'done', JSON.stringify({ state: j.state, blocked: j.blocked, events: pipeline.events(id).slice(-5) }));
@@ -205,4 +206,34 @@ test('apply: a patch the agent already wrote into the copy itself is not applied
   bash('git checkout -q -- src/add.js', w.root);
   await ports.apply({ job: j, step, result: { patch } });
   assert.equal(readFileSync(join(w.root, 'src/add.js'), 'utf8'), 'export const add = (a, b) => a + b + 0;\n', 'a patch not yet there is applied as before');
+});
+
+test('a step\'s commit never trips the device\'s name rule: its message goes in as octal escapes (job-b37d458dc6 was stuck on "step ntfy-token")', async () => {
+  const { protectedWhy } = await import('../devices/agents/node/lib/base.mjs');
+  const root = '/home/owner/neon-jobs/job-b37d458dc6', cmds = [];
+  const devices = { homeOf: () => '/home/owner', runCommand: async (d, cmd, o = {}) => { cmds.push({ cmd, lift: o.lift ?? null }); return { ok: true, code: 0, output: /git diff --numstat/.test(cmd) ? '3\t1\twebapps/src/ChangePasswordForm.js\n' : '' }; } };
+  const ports = createPorts({ devices, text: { run() {} }, agent: { run() {} } });
+  const job = { id: 'job-b37d458dc6', lane: 'job', repo: '/home/owner/r', worktree: { root, repo: '/home/owner/r' }, grant: { lift: ['webapps/src/ChangePasswordForm.js'] } };
+  await ports.stepPassed({ job, step: { id: 'ntfy-token', title: 'ntfy access token end to end', files: ['webapps/src/ChangePasswordForm.js'] } });
+  const commit = cmds.find((c) => c.cmd.includes('git commit'));
+  assert.deepEqual(commit.lift, { root, paths: ['webapps/src/ChangePasswordForm.js'] }, 'the command carries the job\'s lift for the file it adds');
+  assert.equal(protectedWhy(commit.cmd, commit.lift, { command: true }), null, 'the device lets it through');
+  assert.ok(!/token/i.test(commit.cmd), 'the step name isn\'t spelled out anywhere in the command');
+  const octal = commit.cmd.match(/-m "\$\(printf '([\\0-7]+)'\)"/)[1];
+  assert.equal(spawnSync('sh', ['-c', `printf '${octal}'`], { encoding: 'utf8' }).stdout, 'Neon job job-b37d458dc6, step ntfy-token: ntfy access token end to end', 'and git gets the message as written');
+});
+
+test('the permissions card\'s push check: can this machine reach the upstream with its login; nothing to check without one', async () => {
+  const { createShipper } = await import('../core/pipeline/ship.mjs');
+  let reach = true; const seen = [];
+  const devices = { runCommand: async (d, cmd) => { seen.push(cmd); if (/branch --show-current/.test(cmd)) return { ok: true, code: 0, output: 'main' }; if (/config 'branch\.main\.remote'/.test(cmd)) return { ok: true, code: 0, output: cmd.includes('/home/owner/norem') ? '' : 'origin' }; if (/ls-remote/.test(cmd)) return reach ? { ok: true, code: 0, output: '' } : { ok: false, code: 128, output: '\n[stderr]\ngit@github.com: Permission denied (publickey).' }; return { ok: true, code: 0, output: '' }; } };
+  const sh = createShipper({ devices });
+  const job = (repo, ship = { profile: 'x' }) => ({ id: 'job-1', lane: 'job', repo, plan: { ship } });
+  assert.deepEqual(await sh.pushAccess(job('/home/owner/demo')), { ok: true, text: 'origin answers with this machine\'s login (main)' });
+  assert.match(seen.find((c) => /ls-remote/.test(c)), /GIT_TERMINAL_PROMPT=0 .*BatchMode=yes.*timeout 30 git -C '\/home\/owner\/demo' ls-remote --heads 'origin'/, 'it never waits on a password prompt');
+  reach = false;
+  const bad = await sh.pushAccess(job('/home/owner/demo'));
+  assert.equal(bad.ok, false); assert.match(bad.text, /^origin can't be reached with this machine's login: .*Permission denied \(publickey\)/);
+  assert.equal(await sh.pushAccess(job('/home/owner/demo', { profile: 'x', push: false })), null, 'a plan that doesn\'t push has nothing to check');
+  assert.deepEqual(await sh.pushAccess(job('/home/owner/norem')), { ok: true, text: 'main doesn\'t track a remote branch, so the job won\'t push' });
 });

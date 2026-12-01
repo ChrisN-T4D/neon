@@ -46,7 +46,12 @@ function world({ config = null, ports: over = {}, dir: reuse = null, clock: star
 }
 // A run hands in its result and ends its turn; then everything that follows settles.
 async function hand(w, id, run, tool, args) { const text = await w.p.submit(run.scope, tool, args); run.end(); await w.p.settled(id); return text; }
-async function answer(w, id, choice, note) { await w.p.answer(id, w.card().id, choice, { note }); await w.p.settled(id); }
+async function answer(w, id, choice, note) {
+  const kind = w.card().kind;
+  await w.p.answer(id, w.card().id, choice, { note }); await w.p.settled(id);
+  // An approved plan is followed by its permissions card on every job; a test about something else approves it as it comes.
+  if (kind === 'plan' && /^approve/.test(choice) && w.job(id).state === 'awaiting_permissions_card' && w.card().choices.includes('approve')) { await w.p.answer(id, w.card().id, 'approve'); await w.p.settled(id); }
+}
 // Drive a job from start to the plan card being approved.
 async function approved(w, plan = PLAN, choice = 'approve', opts = {}) {
   const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' }, ...opts }); await w.p.settled(id);
@@ -92,7 +97,7 @@ test('job, happy path: plan, one card, each step handed to its role, checks, rev
   assert.equal(job.state, 'done'); assert.equal(job.outcome.text, 'Pushed, deployed and verified.');
   assert.deepEqual([w.calls.commit, w.calls.ship, w.calls.worktrees], [1, 1, 1]);
   assert.deepEqual(w.calls.reports, ['done']);
-  assert.deepEqual(w.states(id), ['planning', 'awaiting_plan_card', 'executing', 'accepting', 'shipping', 'done']);
+  assert.deepEqual(w.states(id), ['planning', 'awaiting_plan_card', 'awaiting_permissions_card', 'executing', 'accepting', 'shipping', 'done']);
   assert.equal(w.keyring.size, 0, 'no key outlives the job');
 });
 
@@ -154,7 +159,7 @@ test('job: a failing step gets one plain retry, then the orchestrator adjusts th
   assert.deepEqual(job.planLog.map((h) => [h.version, h.ops, h.trigger, h.reason]), [[2, 'retry s1 on its fallback engine', 'step_failed', 'The coder keeps missing the template literal.']]);
   assert.deepEqual([w.last('work').roleId, w.last('work').task.guidance], ['codexcoder', 'Use a template literal.']);
   assert.ok(w.p.events(id).some((e) => e.type === 'amended' && e.version === 2));
-  assert.equal(w.cards.length, 1, 'no card: only the plan card, ever');
+  assert.deepEqual(w.cards.map((c) => c.kind), ['plan', 'permissions'], 'no card for the adjustment: only the plan card and its permissions, ever');
 });
 
 test('job: a changed check counts only once a reviewer on another engine agrees; an added check needs no review', async (t) => {
@@ -818,4 +823,135 @@ test('job: done means landed: work the checkout cannot take waits on a card (ret
   assert.equal(done2.state, 'done');
   assert.match(done2.outcome.text, /^Done, not merged: the checkout has uncommitted edits in docker-compose\.yml\. The work stays on branch job\/x in \/home\/owner\/demo\.$/);
   assert.equal(w2.calls.ship, 1);
+});
+
+// ---- the permissions card (core/pipeline/permissions.mjs): after the plan card on every job, before anything runs.
+const permPorts = (over = {}) => ({ rootOf: (job) => job.worktree?.root ?? `/home/owner/neon-jobs/${job.id}`, homeDir: () => '/home/owner', checkCredentials: () => [], credentialStatus: async () => ({ ok: true, missing: [] }),
+  pushAccess: async () => null, credentialDevice: () => 'mainhost', credentialsFor: () => [{ name: 'railway-mre', description: 'Rental app deploys', device: 'mainhost', commands: ['railway status (runs directly)'] }], ...over });
+const tap = async (w, id, choice, note) => { await w.p.answer(id, w.card().id, choice, { note }); await w.p.settled(id); }; // one card only (answer() also approves the permissions card)
+const PW_STEP = { ...STEP1, kind: 'codeN', files: ['src/greet.js', 'src/ChangePasswordForm.js'] };
+
+test('permissions: every job gets the card after its plan card; a file the device protects by name is listed, approved once, and carried on the job\'s keys', async (t) => {
+  const w = world({ ports: permPorts() }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
+  assert.equal(w.last('plan').task.credentials[0].name, 'railway-mre', 'the orchestrator is told which credentials it may name');
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, steps: [PW_STEP, STEP2] });
+  await tap(w, id, 'approve');
+  assert.equal(w.job(id).state, 'awaiting_permissions_card'); assert.equal(w.last('work'), undefined, 'nothing runs before it is approved');
+  const c = w.card();
+  assert.deepEqual([c.kind, c.choices, c.data.ready, c.data.step], ['permissions', ['approve', 'change', 'cancel'], true, null]);
+  assert.deepEqual(c.data.lift, [{ path: 'src/ChangePasswordForm.js', why: 'a file step s1 changes' }]);
+  await tap(w, id, 'approve');
+  const job = w.job(id);
+  assert.deepEqual([job.state, job.grant.lift], ['executing', ['src/ChangePasswordForm.js']]);
+  assert.deepEqual(w.last('work').scope.lift, { root: `/home/owner/neon-jobs/${id}`, paths: ['src/ChangePasswordForm.js'] }, 'the worker\'s key carries it to the device');
+  assert.equal(w.last('work').scope.credentials, null);
+  w.checkQueue.push(0); await hand(w, id, w.last('work'), 'submit_result', { summary: 'done' });
+  assert.deepEqual(w.last('review').scope.lift, { root: `/home/owner/neon-jobs/${id}`, paths: ['src/ChangePasswordForm.js'] }, 'a reviewer reads it too');
+  assert.deepEqual(w.cards.map((x) => x.kind), ['plan', 'permissions'], 'one permissions card, not one per step');
+});
+
+test('permissions: what no card can allow (a .env file, a word the device refuses outside a path) goes back to the orchestrator before the user sees anything', async (t) => {
+  const w = world({ ports: permPorts({ checkCredentials: (needs) => needs.filter((n) => n.name === 'nope').map(() => 'needs.credentials: there is no credential "nope" open to this job.') }) }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
+  const bad = { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['src/greet.js', 'config/.env.example'], checks: [{ type: 'command', run: 'node --test test/greet.test.js --test-name-pattern=password' }] }, STEP2], needs: { credentials: [{ name: 'nope', commands: ['nope deploy'], why: 'ship it' }] } };
+  const err = await w.p.submit(w.last('plan').scope, 'submit_plan', bad).then(() => null, (e) => e.message);
+  assert.match(err, /config\/\.env\.example is a kind of file Neon and the device never let anyone read or change/);
+  assert.match(err, /--test-name-pattern=password` has "token", "secret", "credential" or "password" in it outside a path in the repo/);
+  assert.match(err, /there is no credential "nope"/);
+  assert.deepEqual([w.job(id).state, w.cards.length], ['planning', 0]);
+  // A test file named for what it tests is a path: that is something the user can allow, so it goes on the card instead.
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, steps: [{ ...STEP1, checks: [{ type: 'command', run: 'node --test test/token.test.js' }] }, STEP2] });
+  await tap(w, id, 'approve');
+  assert.deepEqual(w.card().data.lift, [{ path: 'test/token.test.js', why: 'named by step s1: node --test test/token.test.js' }]);
+});
+
+test('permissions: a credential whose token isn\'t saved blocks the start until Check again finds it; approved, only its exact commands reach the worker', async (t) => {
+  let saved = false;
+  const w = world({ ports: permPorts({ credentialStatus: async (name) => (saved ? { ok: true, missing: [] } : { ok: false, missing: [`RAILWAY_TOKEN: the token "${name}" isn't saved yet (Settings > Tokens)`] }) }) }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'deploy the rental app' } }); await w.p.settled(id);
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, needs: { credentials: [{ name: 'railway-mre', commands: ['railway status'], why: 'check the deploy' }] } });
+  assert.deepEqual(w.card().data.needs, { credentials: [{ name: 'railway-mre', commands: ['railway status'], why: 'check the deploy' }] }, 'the plan card shows it too');
+  await tap(w, id, 'approve');
+  let c = w.card();
+  assert.deepEqual([c.kind, c.choices, c.data.ready], ['permissions', ['recheck', 'change', 'cancel'], false], 'no Approve while something is missing');
+  assert.deepEqual(c.data.credentials, [{ name: 'railway-mre', commands: ['railway status'], why: 'check the deploy', ok: false, missing: ['RAILWAY_TOKEN: the token "railway-mre" isn\'t saved yet (Settings > Tokens)'] }]);
+  await tap(w, id, 'recheck');
+  assert.deepEqual([w.job(id).state, w.card().choices], ['awaiting_permissions_card', ['recheck', 'change', 'cancel']], 'still missing: the card comes back as it was');
+  saved = true; await tap(w, id, 'recheck');
+  c = w.card(); assert.deepEqual([c.choices, c.data.ready, c.data.credentials[0].ok], [['approve', 'change', 'cancel'], true, true]);
+  await tap(w, id, 'approve');
+  assert.deepEqual(w.job(id).grant.credentials, { 'railway-mre': ['railway status'] });
+  const work = w.last('work');
+  assert.deepEqual(work.scope.credentials, { 'railway-mre': ['railway status'] });
+  assert.deepEqual(work.task.credentials, [{ name: 'railway-mre', device: 'mainhost', commands: ['railway status'] }], 'and the worker is told');
+  const { checkFence } = await import('../core/pipeline/fence.mjs');
+  assert.deepEqual(checkFence('run_command', { device: 'mainhost', command: 'railway status', credential: 'railway-mre' }, work.scope), { device: 'mainhost', command: 'railway status', credential: 'railway-mre' });
+  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'railway up', credential: 'railway-mre' }, work.scope), /approved only these commands with railway-mre: railway status/);
+  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'railway status', credential: 'horde-db' }, work.scope), /didn't approve credential horde-db \(it approved: railway-mre\)/);
+  w.checkQueue.push(0); await hand(w, id, work, 'submit_result', { summary: 'ok' });
+  assert.equal(w.last('review').scope.credentials, null, 'only a run that edits may use a credential');
+});
+
+test('permissions: a push that can\'t reach its remote blocks the start; Change the plan sends it back with what the card asked for', async (t) => {
+  const w = world({ ports: permPorts({ pushAccess: async () => ({ ok: false, text: 'origin can\'t be reached with this machine\'s login: Permission denied (publickey)' }) }) }); t.after(w.cleanup);
+  const id = await approved(w);
+  assert.deepEqual([w.job(id).state, w.card().choices, w.card().data.push.ok], ['awaiting_permissions_card', ['recheck', 'change', 'cancel'], false], 'the test helper could not approve it: nothing is ready');
+  await tap(w, id, 'change', 'Don\'t push; I will.');
+  assert.equal(w.job(id).state, 'planning');
+  const task = w.last('plan').task;
+  assert.match(task.problem, /sent the plan back from its permissions card\. It asked for: push: origin can't be reached .*publickey/);
+  assert.equal(task.note, 'Don\'t push; I will.');
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, ship: { profile: 'demo', push: false } });
+  assert.match(w.card().data.redo.why, /permissions card/, 'the new plan card says why it was redone');
+});
+
+test('permissions: a step that gains a protected path mid-job gets a card for just that, before it runs', async (t) => {
+  const w = world({ ports: permPorts() }); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  const add = { type: 'add_step', after: 's1', new_step: { id: 'tok', kind: 'codeN', title: 'Token store', spec: 'x', files: ['src/token-store.js'], checks: [{ type: 'command', run: 'node --test test/token-store.test.js' }] } };
+  const said = await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'The greeting needs a token store first.', actions: [{ type: 'skip_step', step: 's1', why: 'replaced by tok' }, add] });
+  assert.match(said, /Adjusted/);
+  const c = w.card();
+  assert.deepEqual([w.job(id).state, c.kind, c.data.step, c.choices], ['awaiting_permissions_card', 'permissions', 'tok', ['approve', 'change', 'cancel']]);
+  assert.deepEqual(c.data.lift.map((l) => l.path), ['src/token-store.js', 'test/token-store.test.js']);
+  assert.equal(w.runs.filter((r) => r.purpose === 'work').length, 2, 'the new step hasn\'t started');
+  await tap(w, id, 'approve');
+  assert.deepEqual([w.job(id).state, w.last('work').step, w.last('work').scope.lift.paths], ['executing', 'tok', ['src/token-store.js', 'test/token-store.test.js']]);
+});
+
+test('permissions: "No, find another way" on a mid-job card adjusts the plan; a restart shows the waiting card again', async (t) => {
+  const w = world({ ports: permPorts() }); t.after(w.cleanup);
+  const id = await approved(w);
+  for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
+  await hand(w, id, w.last('adapt'), 'submit_adjust', { reason: 'x', actions: [{ type: 'skip_step', step: 's1', why: 'replaced' }, { type: 'add_step', after: 's1', new_step: { id: 'pw', kind: 'code1', title: 'Password form', spec: 'x', files: ['src/password.js'], checks: [{ type: 'command', run: 'npm test' }] } }] });
+  assert.deepEqual([w.card().kind, w.card().data.step, w.card().data.lift.map((l) => l.path)], ['permissions', 'pw', ['src/password.js']]);
+  const w2 = world({ dir: w.dir, clock: w.clock, ports: permPorts() }); // Neon restarts while the card waits
+  await w2.p.resumeAll(); await w2.p.settled(id);
+  assert.deepEqual([w2.job(id).state, w2.card().kind, w2.card().data.step], ['awaiting_permissions_card', 'permissions', 'pw']);
+  await tap(w2, id, 'change', 'Leave the password form alone.');
+  assert.equal(w2.job(id).state, 'adapting');
+  assert.match(w2.last('adapt').task.trigger.text, /the user didn't approve what step pw needs .*Find a way that doesn't need it \(their note: Leave the password form alone\.\)/);
+});
+
+test('permissions: a quick fix that touches a file the device protects by name becomes a job (a fix has no permissions card)', async (t) => {
+  const w = world({ ports: permPorts() }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'fix', request: { text: 'fix the password form' } }); await w.p.settled(id);
+  assert.match(await hand(w, id, w.last('scope'), 'submit_scope', { ...SCOPE, files: ['src/ChangePasswordForm.js'] }), /bigger than a quick fix/);
+  assert.deepEqual([w.job(id).lane, w.job(id).state], ['job', 'planning']);
+  assert.match(w.job(id).promotedFrom.reason, /src\/ChangePasswordForm\.js, which needs the user's OK on a job's permissions card/);
+});
+
+test('permissions: the chat can send a job back from its permissions card with a note (pipeline_jobs replan), like "Change the plan"', async (t) => {
+  const w = world({ ports: permPorts() }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, steps: [PW_STEP, STEP2] });
+  await tap(w, id, 'approve');
+  await assert.rejects(w.p.replan(id, { note: '' }), /Say what should change/);
+  await w.p.replan(id, { note: 'Leave the password form out.', by: 'claude' }); await w.p.settled(id);
+  const job = w.job(id);
+  assert.deepEqual([job.state, job.card, job.pendingPermissions], ['planning', null, null]);
+  assert.match(w.last('plan').task.problem, /permissions card\. It asked for: src\/ChangePasswordForm\.js/); assert.equal(w.last('plan').task.note, 'Leave the password form out.');
+  assert.ok(w.p.events(id).some((e) => e.type === 'answer' && e.kind === 'permissions' && e.choice === 'change' && e.by === 'claude'));
 });

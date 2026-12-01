@@ -575,3 +575,17 @@ test('anyArgs: the approved run sends exactly that argv with the secret only in 
   assert.equal(s.ran[0].env.NEON_SUDO_PASSWORD, TOKEN); assert.equal(s.ran[0].env.SUDO_ASKPASS, '/usr/local/libexec/neon-askpass'); assert.equal(s.ran[0].env.PATH, '/usr/sbin:/usr/bin:/sbin:/bin');
   assert.ok(!JSON.stringify(r).includes(TOKEN), 'the password never comes back');
 });
+
+test('readiness, for a job\'s permissions card: whether each value can be read right now, with what to fix, never a value', async () => {
+  const s = setup(); const missing = setup((home) => ({ ...REGISTRY, 'railway-shop': { ...REGISTRY['railway-shop'], env: { RAILWAY_TOKEN: 'file:~/shop/.railway-deploy/gone' } } }));
+  const ok = await s.creds.readiness('railway-shop');
+  assert.deepEqual(ok, { ok: true, missing: [], device: 'neon', api: false });
+  const gone = await missing.creds.readiness('railway-shop');
+  assert.equal(gone.ok, false); assert.equal(gone.missing.length, 1); assert.match(gone.missing[0], /^RAILWAY_TOKEN: /);
+  assert.ok(!JSON.stringify(ok).includes(TOKEN) && !JSON.stringify(await s.creds.readiness('github')).includes('ghp_'), 'no value ever comes back');
+  assert.deepEqual(await s.creds.readiness('nope'), { ok: false, unknown: true, missing: ['there is no credential "nope"'] });
+  // A saved token (Settings > Tokens) that isn't there says which one to add.
+  const store = setup({ 'mre-deploy': { description: 'x', env: { RAILWAY_TOKEN: 'store:railway-mre' }, commands: [{ run: ['railway', 'status'], tier: 'read' }] } });
+  const r = await store.creds.readiness('mre-deploy');
+  assert.deepEqual([r.ok, r.missing], [false, ['RAILWAY_TOKEN: the token "railway-mre" isn\'t saved yet (Settings > Tokens)']]);
+});

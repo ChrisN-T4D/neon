@@ -51,6 +51,31 @@ test('the device has its own wall: protected paths are refused whoever asks, inc
   } finally { t.stop(); }
 });
 
+test('a job\'s permission lift: only the name rule, only the exact paths approved, only inside that job\'s copy; anything malformed is refused', async () => {
+  const t = await boot(); try {
+    const root = join(t.agentHome, 'neon-jobs', 'job-abc123def0'), rel = 'webapps/src/ChangePasswordForm.js', file = join(root, rel);
+    mkdirSync(join(root, 'webapps', 'src'), { recursive: true }); writeFileSync(file, 'export default 1;\n'); writeFileSync(join(root, 'webapps', 'src', 'token.js'), 'x');
+    const lift = { root, paths: [rel] };
+    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: file }), /protected on this device \(its name rule/, 'without the lift the name rule holds, and says it is the name rule');
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 1;\n');
+    assert.equal((await t.hub.call('lab-node', 'write_file', { path: file, content: 'export default 2;\n', lift })).bytes, 18);
+    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: join(root, 'webapps', 'src', 'token.js'), lift }), /name rule/, 'a path the card didn\'t name');
+    const outside = join(t.agentHome, 'other', 'webapps', 'src', 'ChangePasswordForm.js'); mkdirSync(join(t.agentHome, 'other', 'webapps', 'src'), { recursive: true }); writeFileSync(outside, 'secret');
+    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: outside, lift }), /name rule/, 'the same relative path outside the job copy');
+    // Commands: the approved path is taken out as a whole word; the rest still has to pass every rule.
+    assert.equal((await t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}'`, lift })).stdout, 'export default 2;\n');
+    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}'` }), /protected path on this device \(its name rule/);
+    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat ${outside}`, lift }), /protected path/, 'an outside path that ends with the approved one');
+    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cat '${rel}'`, lift }), /protected path/, 'a lifted command must run in the job copy');
+    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}' ${t.agentHome}/.ssh/id_ed25519`, lift }), /no card lifts this/, 'the other rules see the whole command');
+    for (const bad of [{ root: '/tmp/neon-jobs/job-abc123def0', paths: [rel] }, { root, paths: ['../x/token'] }, { root, paths: [`${root}/${rel}`] }, { root, paths: [] }, { root: join(t.agentHome, 'neon-jobs', 'job-abc123def0', '..', '..'), paths: [rel] }, { root: join(t.agentHome, 'other'), paths: [rel] }]) {
+      await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: file, lift: bad }), /permission lift must name a job copy/, JSON.stringify(bad));
+    }
+    const env = join(root, '.env'); writeFileSync(env, 'A=1');
+    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: env, lift: { root, paths: ['.env'] } }), /no card lifts this/, '.env is never liftable');
+  } finally { t.stop(); }
+});
+
 test('an agent reconnects by itself after the shell drops it, and stops being served once its pairing is removed', async () => {
   const t = await boot(); try {
     t.hub.conns.get('lab-node').close(); assert.ok(await until(() => !t.hub.online('lab-node'), 3000), 'dropped'); assert.ok(await until(() => t.hub.online('lab-node'), 12000), 'reconnected on its own');

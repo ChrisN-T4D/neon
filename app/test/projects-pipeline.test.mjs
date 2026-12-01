@@ -43,6 +43,9 @@ test('a planned job carries its project, and its card, answer and checklist go t
   await w.chat.answer(card.data.askId, { choice: 'Approve' }, 'owner'); await w.control.settled(id);
   const answer = w.events.find((e) => e.type === 'ask.answer' && e.data.askId === card.data.askId);
   assert.equal(answer.session, 'proj-demo');
+  const perm = w.events.filter((e) => e.type === 'ask.question').at(-1);
+  assert.notEqual(perm.data.askId, card.data.askId); assert.equal(perm.session, 'proj-demo', 'its permissions card goes to the project too');
+  await w.chat.answer(perm.data.askId, { choice: 'Approve and start' }, 'owner'); await w.control.settled(id);
   const rows = w.events.filter((e) => e.type === 'plan.set');
   assert.ok(rows.length > 0); assert.ok(rows.every((e) => e.session === 'proj-demo'));
 });

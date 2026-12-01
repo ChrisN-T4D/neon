@@ -17,7 +17,7 @@
   const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
   const QUIET_S = 300; // no tool call for this long: the dot turns amber (a long think is possible, so it says "quiet", not "stuck")
   const CARD = { plan: 'plan', delta: 'plan change', adjust: 'plan change', ship: 'ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build' };
-  const STATE = { planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', executing: 'Working', awaiting_delta_card: 'Plan change ready',
+  const STATE = { planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', awaiting_permissions_card: 'Permissions', executing: 'Working', awaiting_delta_card: 'Plan change ready',
     accepting: 'Final checks', awaiting_ship_card: 'Ready to ship', shipping: 'Shipping', blocked: 'Stuck', scoping: 'Sizing the fix', fixing: 'Fixing', fix_checking: 'Checking the fix',
     fix_reviewing: 'Reviewing the fix', awaiting_diff_card: 'Fix ready', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', stopped: 'Stopped' };
 
@@ -38,7 +38,7 @@
     const name = STATE[j.state] ?? j.state.replace(/_/g, ' ');
     if (FINAL.includes(j.state)) return { k: j.state === 'done' ? 'done' : 'ended', name, since: j.outcome?.at };
     if (j.state === 'blocked') return { k: 'stuck', name };
-    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : 'Needs you', since: j.updatedAt };
+    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : 'Needs you', since: j.updatedAt };
     const r = j.run, quiet = r ? ageS(r.lastAt ?? r.startedAt) : null;
     const step = j.state === 'executing' && j.steps.total ? `Step ${Math.min(j.steps.done + 1, j.steps.total)}/${j.steps.total}` : null;
     return { k: quiet != null && quiet >= QUIET_S ? 'quiet' : 'work', name: step ?? name, since: r?.startedAt ?? j.updatedAt, quiet };

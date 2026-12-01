@@ -23,6 +23,8 @@ const job = (o = {}) => ({ id: 'job-abc123', lane: 'job', state: 'executing', re
 test('an approved job\'s plan goes to Plans & objectives and is kept in step; a finished job\'s plan is marked done', async (t) => {
   const w = world(t);
   await w.records.sync(job({ grant: null }));
+  await w.records.sync(job({ state: 'cancelled', grant: { at: 'x', lift: [], credentials: {} } })); // plan approved, permissions card not yet: cancelled there, nothing to record
+  assert.equal(w.records.get('job-abc123'), null, 'a job cancelled on its permissions card leaves no plan and no Board card');
   assert.equal(w.goals.list({ status: 'all' }).length, 0, 'no plan before the owner approves it');
   await w.records.sync(job());
   const [g] = w.goals.list();

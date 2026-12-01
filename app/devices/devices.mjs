@@ -70,7 +70,8 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
   const canRunUnattended = (d) => !local && d === 'workspace' && useNode(d);
   // classified: the result of classify(); klass: caller class for the hide list; approved risky commands run as typed.
   // unattendedUntil: the grant's deadline (ms). It is checked again HERE, right before the command goes out, and the command's own timeout is cut to the time left.
-  async function runCommand(d, cmd, { classified, klass = 'cloud', approved = false, unattendedUntil = null, timeout = 30000 } = {}) {
+  // lift: a pipeline job's approved exceptions to the node's name rule ({ root, paths }, devices/agents/node/lib/base.mjs); only a node reads it.
+  async function runCommand(d, cmd, { classified, klass = 'cloud', approved = false, unattendedUntil = null, timeout = 30000, lift = null } = {}) {
     dev(d); const c = classified ?? classifyFor(d, cmd);
     const t0 = Date.now();
     if (unattendedUntil !== null) {
@@ -82,7 +83,7 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
     if (useNode(d)) {
       if (c.tier === 'risky' && !approved) throw bad('this needs approval');
       const text = c.tier === 'risky' || nodeOf(d).shell === 'powershell' || !c.segs ? cmd : render(groupsOf(c));
-      try { const r = await nodeCall(d, 'run', { cmd: text, timeout: Math.round(timeout / 1000) }, timeout + 15000); return { ok: r.code === 0, code: r.code, output: cap(`${r.stdout ?? ''}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}`), ms: Date.now() - t0 }; }
+      try { const r = await nodeCall(d, 'run', { cmd: text, timeout: Math.round(timeout / 1000), ...(lift ? { lift } : {}) }, timeout + 15000); return { ok: r.code === 0, code: r.code, output: cap(`${r.stdout ?? ''}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}`), ms: Date.now() - t0 }; }
       catch (e) { if (e.tool) throw e; return { ok: false, code: 1, output: cap(String(e.message)), ms: Date.now() - t0 }; }
     }
     try {
@@ -166,21 +167,21 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
   }
 
   // ---- files
-  async function readFile(d, path) {
-    dev(d); if (useNode(d)) return cap((await nodeCall(d, 'read_file', { path })).text); const p = normalize(path);
+  async function readFile(d, path, { lift = null } = {}) {
+    dev(d); if (useNode(d)) return cap((await nodeCall(d, 'read_file', { path, ...(lift ? { lift } : {}) })).text); const p = normalize(path);
     if (isLocal(d)) { const st = statSync(p); if (!st.isFile()) throw bad('not a file'); if (st.size > MAX_READ) throw bad(`file is ${st.size} bytes; the limit is ${MAX_READ}. Use run_command with head/tail/grep`); return cap(readFileSync(p, 'utf8')); }
     const r = await ssh(d, `test -f ${shq(p)} && wc -c < ${shq(p)} | tr -d ' ' && head -c ${MAX_READ} ${shq(p)}`).catch((e) => { throw bad(`could not read ${p} on ${d}: ${String(e.stderr || e.message).slice(0, 120)}`); });
     return cap(r.stdout.replace(/^\d+\n?/, ''));
   }
-  async function listDir(d, path) {
-    dev(d); if (useNode(d)) return cap((await nodeCall(d, 'list_dir', { path })).text); const p = normalize(path);
+  async function listDir(d, path, { lift = null } = {}) {
+    dev(d); if (useNode(d)) return cap((await nodeCall(d, 'list_dir', { path, ...(lift ? { lift } : {}) })).text); const p = normalize(path);
     if (isLocal(d)) return readdirSync(p, { withFileTypes: true }).slice(0, 500).map((e) => { let size = ''; try { size = e.isFile() ? statSync(join(p, e.name)).size : ''; } catch {} return `${e.isDirectory() ? 'd' : '-'} ${String(size).padStart(9)} ${e.name}`; }).join('\n');
     return cap((await ssh(d, `ls -la --time-style=long-iso -- ${shq(p)} | head -500`)).stdout);
   }
   // Write with a backup of whatever was there. Returns an undo id.
-  async function writeFile(d, path, content, { by = 'neon' } = {}) {
+  async function writeFile(d, path, content, { by = 'neon', lift = null } = {}) {
     dev(d);
-    if (useNode(d)) { const r = await nodeCall(d, 'write_file', { path, content }), id = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`; undo[id] = { id, device: d, path, node: true, nodeUndo: r.undoId, backedUp: !!r.backedUp, at: now().toISOString(), by }; saveUndo(); return { undoId: id, backedUp: r.backedUp, bytes: r.bytes }; }
+    if (useNode(d)) { const r = await nodeCall(d, 'write_file', { path, content, ...(lift ? { lift } : {}) }), id = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`; undo[id] = { id, device: d, path, node: true, nodeUndo: r.undoId, backedUp: !!r.backedUp, at: now().toISOString(), by }; saveUndo(); return { undoId: id, backedUp: r.backedUp, bytes: r.bytes }; }
     const p = normalize(path); if (typeof content !== 'string' || content.length > 1_000_000) throw bad('content must be text under 1 MB');
     const stamp = now().toISOString().replace(/[-:T]/g, '').slice(0, 14), id = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const bdir = `${home}/.neon/backups/${stamp}-${id}`, bpath = `${bdir}${p}`;

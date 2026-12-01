@@ -9,6 +9,7 @@ const ACTOR = { kind: 'system', id: 'pipeline' };
 const CHOICES = { // the buttons on each kind of card, and the runner's choice each one means
   plan: [['Approve', 'approve'], ['Approve, but ask before shipping', 'approve_ask_ship'], ['Cancel', 'cancel']],
   delta: [['Approve the change', 'approve'], ['Cancel the job', 'cancel']],
+  permissions: [['Approve and start', 'approve'], ['Check again', 'recheck'], ['Change the plan', 'change'], ['Cancel the job', 'cancel']], // Approve only when nothing is missing; Check again only when something is
   ship: [['Ship it', 'ship'], ['Merge only: no push or deploy', 'skip_ship'], ['Cancel', 'cancel']],
   blocked: [['Retry', 'retry'], ['Adjust the plan', 'replan'], ['Cancel the job', 'cancel']], // a quick fix's is "Make it a job" (labelsFor)
   adjust: [['Approve the change', 'approve'], ['No, find another way', 'decline'], ['Cancel the job', 'cancel']], // the plan leaves its scope or changes the final checks
@@ -24,8 +25,8 @@ const short = (id) => String(id).replace(/^job-/, '');
 const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
 // The buttons a card shows: its kind's, less any the runner left out (a blocked card whose error came straight back has no
 // Retry), with a quick fix's re-plan named for what it does.
-const labelsFor = (kind, choices, lane, data = {}) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
-const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
+const labelsFor = (kind, choices, lane, data = {}) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'permissions' && data.step && v === 'approve' ? 'Approve and continue' : kind === 'permissions' && data.step && v === 'change' ? 'No, find another way' : kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
+const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
   accepting: 'in final checks and sign-off', awaiting_ship_card: 'waiting for your OK to ship', shipping: 'shipping', blocked: 'stuck, waiting on a card', scoping: 'being sized', fixing: 'being made', fix_checking: 'in checks', fix_reviewing: 'in review',
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
 export const stateText = (s) => STATE_TEXT[s] ?? String(s).replace(/_/g, ' ');
@@ -46,6 +47,20 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     return r ? `${r.name} (${ENGINES[r.engine]?.label ?? r.engine}${r.model && r.model !== 'default' ? ` ${r.model}` : ''})` : roleId;
   };
 
+  // The permissions card (permissions.mjs): what the job needs that only the user can give, and what is missing. The first one comes
+  // after the plan card; a later one (data.step) asks for what one step or the final checks gained.
+  function permissionsCard(j, data) {
+    const what = data.step === 'final' ? 'its final checks need' : data.step ? `step ${data.step} needs` : 'needs';
+    const lift = (data.lift ?? []).map((l) => cut(`Allow ${l.path} (${l.why}). The device refuses files with token, secret, credential or password in the name; this lets only this path through, in this job's working copy.`, 400));
+    const creds = (data.credentials ?? []).map((c) => cut(c.ok ? `Credential ${c.name}: ready. The worker may run only: ${c.commands.join(' | ')}. ${c.why}` : `Credential ${c.name}: NOT READY: ${c.missing.join('; ')}. Fix that (Settings > Tokens for a saved token), then Check again.`, 500));
+    const push = data.push ? [cut(data.push.ok ? `Push: ${data.push.text}.` : `Push: NOT READY: ${data.push.text}. Fix the login on that machine and Check again, or Change the plan so it doesn't push.`, 400)] : [];
+    const none = !lift.length && !creds.length ? [data.step ? 'Nothing else.' : 'Nothing special: no protected file names, and no credentials. Every file and command in the plan passes the walls.'] : [];
+    return {
+      question: cut(data.ready === false ? `Job ${j} can't start yet: something it ${what} is missing.` : `Permissions for job ${j}${data.step ? '' : `: ${data.goal ?? ''}`}. It ${what}:`, 400),
+      details: [...lift, ...creds, ...push, ...none, data.step ? 'Approve lets it go on; No sends it back to find another way (or type what it should do instead).'
+        : 'Keys, .env files, .ssh and credential stores stay walled whatever this card says. Approve starts the work; Change the plan sends it back (or type what should change).'] };
+  }
+
   // The question and the detail lines a card shows.
   function describe(job, kind, data) {
     const j = short(job.id);
@@ -60,6 +75,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
           `Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`,
           ...(data.budget ? [`Budget: up to ${data.budget.cloud} cloud runs and ${data.budget.hours} hours of work; if it runs out, it asks you here instead of stopping.`] : []),
           'Approving lets Neon adjust the steps as the job goes, inside where it works and with the programs this plan already runs; each change shows here. Going further, or changing what "done" means, asks you again. To change the plan now, type what should change.'] };
+      case 'permissions': return permissionsCard(j, data);
       case 'adjust': return { question: cut(`Job ${j} wants to change its plan: ${data.reason ?? ''}`, 400),
         details: [...(data.why ?? []).map((w) => cut(w, 300)), ...(data.ops ? [cut(`Then: ${data.ops}`, 300)] : []),
           ...(data.paths?.length ? [cut(`Would also work in: ${data.paths.join(', ')}`, 300)] : []), ...(data.commands?.length ? [cut(`Would also run: ${data.commands.join(' | ')}`, 400)] : []),
@@ -141,12 +157,12 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       let pick = null, note = '';
       const opts = c.options ?? CHOICES[c.kind];
       if (choice != null) { pick = opts.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('That is not one of the choices.'), { status: 400 }); }
-      else if (c.kind === 'plan' && String(text ?? '').trim()) { pick = 'change'; note = String(text).trim().slice(0, 2000); }
+      else if ((c.kind === 'plan' || c.kind === 'permissions') && String(text ?? '').trim()) { pick = 'change'; note = String(text).trim().slice(0, 2000); }
       else if (c.kind === 'adjust' && String(text ?? '').trim()) { pick = 'decline'; note = String(text).trim().slice(0, 2000); } // typed words on a change card: not that, this
       else if (c.kind === 'blocked' && opts.some(([, v]) => v === 'replan') && String(text ?? '').trim()) { pick = 'replan'; note = String(text).trim().slice(0, 2000); } // typed words on a stuck job: re-plan it like this
       else throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
       open.delete(askId);
-      const label = pick === 'change' ? `Change: ${note}` : pick === 'decline' && note ? `Instead: ${note}` : note ? `${c.whole ? 'Re-plan' : 'Adjust'}: ${note}` : choice;
+      const label = pick === 'change' && note ? `Change: ${note}` : pick === 'decline' && note ? `Instead: ${note}` : note ? `${c.whole ? 'Re-plan' : 'Adjust'}: ${note}` : choice;
       publish(c.session ?? 'main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) }));
       // The runner may take a while (a commit, a ship); the answer is in, so the chat doesn't wait for it.
       control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`, { job: control.get(c.job) }); });

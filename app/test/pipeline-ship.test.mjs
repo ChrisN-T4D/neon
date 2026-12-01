@@ -187,7 +187,7 @@ test('the runner: production gets a ship card, Merge only stops after the merge,
   } }); };
   let p = mk();
   const settle = async (id) => { for (let i = 0; i < 20; i++) { await p.settled(id); await new Promise((r) => setTimeout(r, 5)); } };
-  const run = async (plan) => { const id = await p.start({ lane: 'job', request: { text: 'x' }, plan }); await settle(id); await p.answer(id, p.get(id).card.id, 'approve'); await settle(id); return id; };
+  const run = async (plan) => { const id = await p.start({ lane: 'job', request: { text: 'x' }, plan }); await settle(id); await p.answer(id, p.get(id).card.id, 'approve'); await settle(id); if (p.get(id).state === 'awaiting_permissions_card') { await p.answer(id, p.get(id).card.id, 'approve'); await settle(id); } return id; };
   // Methods Market: a ship card even though the owner chose plain Approve; it says what shipping does; Merge only merges.
   const id = await run(PLAN);
   assert.equal(p.get(id).state, 'awaiting_ship_card');

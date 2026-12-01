@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'n
 import { hostname, platform, arch, release, uptime } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VERSION, WIN, HOME, CFG, SAFE_ENV, exec, psArgs, isProtected, refuse, log } from './lib/base.mjs';
+import { VERSION, WIN, HOME, CFG, SAFE_ENV, exec, psArgs, isProtected, liftOf, protectedWhy, protectedText, refuse, log } from './lib/base.mjs';
 import { readFile, listDir, writeFileSafe, undoWrite } from './ops/files.mjs';
 import { sandboxIso } from './ops/sandbox-iso.mjs';
 import { sandboxContainer, SANDBOX_DIR } from './ops/sandbox-container.mjs';
@@ -28,7 +28,7 @@ const CFG_FILE = process.env.NEON_NODE_CONFIG || join(HOME, '.neon-node', 'confi
 // ---- the operations, per mode. Anything not listed for a mode is refused by the node itself.
 const run = (a) => {
   if (typeof a.cmd !== 'string' || !a.cmd.trim() || a.cmd.length > 8000) refuse('cmd must be 1-8000 characters');
-  if (isProtected(a.cmd)) refuse('refused: that command names a protected path on this device');
+  const why = protectedWhy(a.cmd, liftOf(a), { command: true }); if (why) refuse(protectedText(why, 'refused: that command names a protected path on this device'));
   const timeout = Math.min(Number(a.timeout) || 60, CFG.mode === 'device' ? 600 : 300);
   if (WIN) return exec('powershell.exe', psArgs(a.cmd), { cwd: a.cwd, timeout });
   return CFG.mode === 'device'
@@ -42,7 +42,7 @@ const runArgv = (a) => {
   for (const [k, v] of Object.entries(a.env ?? {})) if (/^[A-Z_][A-Z0-9_]{0,63}$/.test(k) && typeof v === 'string') env[k] = v;
   return exec(a.argv[0], a.argv.slice(1), { cwd: a.cwd || HOME, timeout: Math.min(Number(a.timeout) || 30, 900), env, raw: true });
 };
-const files = { read_file: readFile, list_dir: listDir, write_file: (a) => writeFileSafe(a.path, a.content), undo: undoWrite };
+const files = { read_file: readFile, list_dir: listDir, write_file: (a) => writeFileSafe(a.path, a.content, liftOf(a)), undo: undoWrite };
 const OPS = {
   sandbox: { sandbox: (op, a) => sandboxContainer(op, a) },
   // mcp: the local MCP servers in ops/mcp-host.mjs (REA, Codebase Memory). Only the workspace container offers them: never a paired PC.

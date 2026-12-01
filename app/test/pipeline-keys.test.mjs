@@ -28,7 +28,7 @@ test('the fence: only listed tools; writes only to the step\'s files inside the 
   assert.throws(() => checkFence('write_file', { device: 'neon', path: `${ROOT}/src/greet.js`, content: 'x' }, s), /worktree is on mainhost, not neon/);
   assert.deepEqual(checkFence('run_command', { device: 'mainhost', command: ' node --test test/greet.test.js ' }, s), { device: 'mainhost', command: `cd '${ROOT}' && node --test test/greet.test.js` });
   assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'git push' }, s), /only this step's own check commands may run/);
-  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'node --test test/greet.test.js', credential: 'mainhost-sudo' }, s), /may not use credentials/);
+  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'node --test test/greet.test.js', credential: 'mainhost-sudo' }, s), /permissions card didn't approve credential/);
   assert.throws(() => checkFence('write_file', { device: 'mainhost', path: `${ROOT}/src/greet.js` }, scopeOf({ fence: null })), /may not write files/);
   assert.deepEqual(checkFence('read_file', { device: 'mainhost', path: '/etc/hosts' }, s), { device: 'mainhost', path: '/etc/hosts' }, 'reading is not fenced (the gateway\'s own walls still apply)');
   assert.equal(inside(ROOT, ROOT), null); assert.equal(inside(ROOT, `${ROOT}x/a`), null); assert.equal(inside(ROOT, `${ROOT}/a/./b`), 'a/b');
@@ -50,10 +50,11 @@ test('the keyring: a run that edits needs a fence, one that doesn\'t may not hav
 async function world(t) {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-keys-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ran = [], wrote = [];
+  const lifts = []; // what reached the device layer as a job's lift (the node checks it again)
   const devices = { known: () => ['neon', 'mainhost'], activeDevice: () => 'neon', homeOf: () => '/home/owner',
-    runCommand: async (d, c) => { ran.push(`${d}: ${c}`); return { ok: true, code: 0, output: 'pass 3' }; },
-    readFile: async (d, p) => `contents of ${p}`, listDir: async () => 'a\nb',
-    writeFile: async (d, p, content) => { wrote.push(`${d}:${p}`); return { bytes: content.length, backedUp: false, undoId: 'u1' }; }, undoWrite: async () => ({}) };
+    runCommand: async (d, c, o = {}) => { ran.push(`${d}: ${c}`); if (o.lift) lifts.push(['run', o.lift]); return { ok: true, code: 0, output: 'pass 3' }; },
+    readFile: async (d, p, o = {}) => { if (o.lift) lifts.push(['read', o.lift]); return `contents of ${p}`; }, listDir: async () => 'a\nb',
+    writeFile: async (d, p, content, o = {}) => { wrote.push(`${d}:${p}`); if (o.lift) lifts.push(['write', o.lift]); return { bytes: content.length, backedUp: false, undoId: 'u1' }; }, undoWrite: async () => ({}) };
   const asks = new Asks({ dir, executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x' }) });
   const gateway = createGateway({ devices, ha: null, upstreams: {}, asks, home: '/home/owner' });
   const keyring = createKeyring(), runs = [], cards = [];
@@ -72,7 +73,7 @@ async function world(t) {
   const base = `http://127.0.0.1:${srv.address().port}`;
   const rpc = async (token, method, params = {}) => { const r = await fetch(`${base}/mcp/shell`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }); return { status: r.status, body: r.status === 200 ? await r.json() : null }; };
   const call = async (token, name, args) => { const r = await rpc(token, 'tools/call', { name, arguments: args }); return r.status === 200 ? { text: r.body.result.content[0].text, isError: r.body.result.isError } : { status: r.status }; };
-  return { pipeline, keyring, gateway, runs, cards, ran, wrote, asks, rpc, call, last: (p) => runs.filter((r) => r.purpose === p).at(-1) };
+  return { pipeline, keyring, gateway, runs, cards, ran, wrote, lifts, asks, rpc, call, last: (p) => runs.filter((r) => r.purpose === p).at(-1) };
 }
 
 const PLAN = { goal: 'Add a greeting', repo: '/home/owner/demo', steps: [{ id: 's1', kind: 'code1', title: 'Add greet()', spec: 'export function greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test test/greet.test.js' }] }], ship: { profile: 'demo' } };
@@ -103,6 +104,7 @@ test('/mcp/shell with a worker key: the fence holds through the real gateway; a 
   const id = await w.pipeline.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.pipeline.settled(id);
   await w.call(w.last('plan').key, 'submit_plan', PLAN); w.last('plan').end(); await w.pipeline.settled(id);
   await w.pipeline.answer(id, 'card-1', 'approve'); await w.pipeline.settled(id);
+  await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const key = w.last('work').key, root = `/home/owner/neon-jobs/${id}`;
   const tools = (await w.rpc(key, 'tools/list')).body.result.tools.map((x) => x.name);
   assert.ok(['write_file', 'run_command', 'submit_result', 'read_file'].every((x) => tools.includes(x)));
@@ -131,6 +133,7 @@ test('the job grant: a fenced write or command runs without a card even where on
   const id = await w.pipeline.start({ lane: 'job', request: { text: 'x' } }); await w.pipeline.settled(id);
   await w.call(w.last('plan').key, 'submit_plan', plan); w.last('plan').end(); await w.pipeline.settled(id);
   await w.pipeline.answer(id, 'card-1', 'approve'); await w.pipeline.settled(id);
+  await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const key = w.last('work').key, root = `/home/owner/neon-jobs/${id}`;
   const cardsBefore = w.asks.open().length;
   // package.json normally needs a card (it runs as code); the plan card already approved it.
@@ -149,6 +152,7 @@ test('a pipeline key never raises a card: what would need one is refused (here a
   const id = await w.pipeline.start({ lane: 'job', request: { text: 'x' }, local: true }); await w.pipeline.settled(id);
   await w.call(w.last('plan').key, 'submit_plan', plan); w.last('plan').end(); await w.pipeline.settled(id);
   await w.pipeline.answer(id, 'card-1', 'approve'); await w.pipeline.settled(id);
+  await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const before = w.asks.open().length, root = `/home/owner/neon-jobs/${id}`;
   const scope = w.keyring.resolve(w.last('work').key).pipeline;
   const r = await w.gateway.call('write_file', { device: 'mainhost', path: `${root}/students/a.txt`, content: 'x' }, { user: 'codex', class: 'cloud', docSession: `job:${id}`, pipeline: scope }).catch((e) => e);
@@ -172,4 +176,29 @@ test('fence: a path in a job\'s working copy is walled as the repo path it stand
   // A repo that isn't walled: its copy reads as usual.
   const plain = keyring.resolve(keyring.mint({ job: 'job-p', run: 'run-p', purpose: 'review', engine: 'codex', cls: 'cloud', worktree: { root: '/home/owner/neon-jobs/job-p', repo: '/home/owner/demo' } })).pipeline;
   assert.equal(checkFence('read_file', { device: 'mainhost', path: '/home/owner/neon-jobs/job-p/src/a.js' }, plain).path, '/home/owner/neon-jobs/job-p/src/a.js');
+});
+
+test('a job\'s approved lift reaches the gateway: a file that is a "secret" only by a word in its name can be read, written and named in a check; a real secret never', async (t) => {
+  const w = await world(t);
+  const root = '/home/owner/neon-jobs/job-77', rel = 'src/ChangePasswordForm.js', check = 'node --test test/token.test.js';
+  const key = (lift) => w.keyring.resolve(w.keyring.mint({ job: 'job-77', run: `r${Math.random()}`, step: 's1', purpose: 'work', engine: 'codex', cls: 'cloud', fence: { device: 'mainhost', root, files: [rel, '.env'], commands: [check] }, worktree: { root, repo: '/home/owner/demo' }, lift })).pipeline;
+  const as = (scope) => ({ user: 'codex', kind: 'agent', class: 'cloud', docSession: 'job:job-77', pipeline: scope });
+  const call = (name, args, scope) => w.gateway.call(name, args, as(scope)).then((r) => ({ ok: true, text: r.text }), (e) => ({ ok: false, text: e.message }));
+  // Without the card's lift: refused, and the refusal says a card can allow it.
+  const none = key(null);
+  const r0 = await call('write_file', { device: 'mainhost', path: `${root}/${rel}`, content: 'x' }, none);
+  assert.equal(r0.ok, false); assert.match(r0.text, /secrets wall \(only because of a word in its name: a job can have it allowed on its permissions card/);
+  assert.equal((await call('run_command', { device: 'mainhost', command: check }, none)).ok, false);
+  // With it: the exact paths, and the device layer gets the lift too (the node checks it again).
+  const lifted = key({ root, paths: [rel, 'test/token.test.js'] });
+  assert.equal((await call('write_file', { device: 'mainhost', path: `${root}/${rel}`, content: 'x' }, lifted)).ok, true);
+  assert.equal((await call('read_file', { device: 'mainhost', path: `${root}/${rel}` }, lifted)).text, `contents of ${root}/${rel}`);
+  const ran = await call('run_command', { device: 'mainhost', command: check }, lifted);
+  assert.equal(ran.ok, true, ran.text); assert.equal(w.ran.at(-1), `mainhost: cd '${root}' && ${check}`);
+  assert.deepEqual(w.lifts.map(([op]) => op), ['write', 'read', 'run']); assert.deepEqual(w.lifts[0][1], { root, paths: [rel, 'test/token.test.js'] });
+  // A path the card didn't name, the same name outside the job copy, and a real secret stay refused.
+  assert.match((await call('read_file', { device: 'mainhost', path: `${root}/src/token-store.js` }, lifted)).text, /token-store\.js in the repo, which is behind the secrets wall/);
+  assert.match((await call('read_file', { device: 'mainhost', path: `/home/owner/demo/${rel}` }, lifted)).text, /holds secrets/);
+  const env = key({ root, paths: ['.env'] });
+  assert.match((await call('write_file', { device: 'mainhost', path: `${root}/.env`, content: 'A=1' }, env)).text, /secrets wall\.$/, '.env is never liftable, and the refusal doesn\'t suggest a card');
 });

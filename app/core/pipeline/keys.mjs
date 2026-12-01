@@ -27,13 +27,17 @@ export function createKeyring({ random = () => randomBytes(24).toString('base64u
   return {
     // engine: the gateway user it acts as (claude, codex, opencode, ...); cls: 'cloud' | 'local' (decides which walls apply).
     // worktree: { root, repo } when the job has a working copy, so the walls see a path in it as the repo path it stands for (fence.mjs).
-    mint({ job, run, step = null, purpose, engine, cls, fence = null, worktree = null }) {
+    // lift: { root, paths } the job's permissions card let past the device's name rule (devices pass it to the node).
+    // credentials: { name: [exact commands] } the card approved; only a run that edits may use them (fence.mjs).
+    mint({ job, run, step = null, purpose, engine, cls, fence = null, worktree = null, lift = null, credentials = null }) {
       const tools = TOOLSETS[purpose]; if (!tools) throw new Error(`no tool set for a ${purpose} run`);
       if (EDITS.has(purpose) !== !!fence) throw new Error(EDITS.has(purpose) ? `a ${purpose} run needs a fence` : `a ${purpose} run may not edit`);
       if (fence && !(fence.device && typeof fence.root === 'string' && fence.root.startsWith('/') && Array.isArray(fence.files))) throw new Error('a fence needs a device, an absolute root and a file list');
       const scope = Object.freeze({
         job, run, step, purpose, cls, tools: Object.freeze([...tools]), submit: Object.freeze(tools.filter((t) => t.startsWith('submit_'))),
         worktree: worktree && typeof worktree.root === 'string' && typeof worktree.repo === 'string' ? Object.freeze({ root: worktree.root.replace(/\/+$/, ''), repo: worktree.repo.replace(/\/+$/, '') }) : null,
+        lift: lift && typeof lift.root === 'string' && Array.isArray(lift.paths) && lift.paths.length ? Object.freeze({ root: lift.root.replace(/\/+$/, ''), paths: Object.freeze([...lift.paths]) }) : null,
+        credentials: EDITS.has(purpose) && credentials && Object.keys(credentials).length ? Object.freeze(Object.fromEntries(Object.entries(credentials).map(([n, c]) => [n, Object.freeze([...c])]))) : null,
         fence: fence ? Object.freeze({ device: fence.device, root: fence.root.replace(/\/+$/, ''), files: Object.freeze([...fence.files]), commands: Object.freeze([...(fence.commands ?? [])]), symlinks: Object.freeze([...(fence.symlinks ?? [])]) }) : null,
       });
       const bearer = random();

@@ -43,6 +43,9 @@ export const SCHEMAS = {
       scope: { type: 'object', additionalProperties: false, required: ['paths'], description: 'Where the job may work. Inside it Neon lets the plan be adjusted as the job goes (steps added, files added) without asking again. Default: the folders of the files your steps change.',
         properties: { paths: { type: 'array', minItems: 1, maxItems: 20, items: SCOPE_ENTRY } } },
       ship: { type: 'object', additionalProperties: false, required: ['profile'], properties: { profile: TEXT(100, 'The repo\'s ship profile'), push: { type: 'boolean' }, deploy: { type: 'boolean' } } },
+      needs: { type: 'object', additionalProperties: false, description: 'What the job needs that only the user can give. The user approves it on the job\'s permissions card before any step runs.',
+        properties: { credentials: { type: 'array', maxItems: 8, description: 'Service credentials a step\'s worker will use with run_command (from the list in this prompt), each with the exact commands',
+          items: { type: 'object', additionalProperties: false, required: ['name', 'commands', 'why'], properties: { name: TEXT(40, 'The credential\'s name'), commands: { type: 'array', minItems: 1, maxItems: 10, items: TEXT(500, 'One exact command, as the worker will run it') }, why: TEXT(300) } } } } },
     },
   },
   submit_result: {

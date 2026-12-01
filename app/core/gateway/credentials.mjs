@@ -423,6 +423,21 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
       return out;
     },
 
+    // For a pipeline job's permissions card: can every value this credential needs be read right now? { ok, missing: [why] }.
+    // Values are read and dropped here, never returned. A railway: source is only checked as far as the Railway API token (the
+    // variable itself, and a tunnel's, are read when the command runs). Unknown credential: { ok: false, unknown: true }.
+    async readiness(name) {
+      const c = registry().creds[name]; if (!c) return { ok: false, unknown: true, missing: [`there is no credential "${name}"`] };
+      const missing = [];
+      const check = async (spec, k) => {
+        const kind = spec.split(':')[0];
+        if (kind === 'store') { if (!tokenStore?.has(spec.slice(6))) missing.push(`${k}: the token "${spec.slice(6)}" isn't saved yet (Settings > Tokens)`); return; }
+        if (kind === 'railway') { const api = registry().creds['railway-api']; if (!api?.api) { missing.push(`${k}: the Railway API credential isn't set up`); return; } return check(api.env[api.api.tokenEnv], `${k} (Railway API token)`); }
+        try { if (!(await source(spec, []))) missing.push(`${k}: its ${kind} source is empty`); } catch (e) { missing.push(`${k}: ${e.tool ? String(e.message).slice(0, 200) : `its ${kind} source can't be read`}`); }
+      };
+      for (const [k, spec] of Object.entries(c.env)) await check(spec, k);
+      return { ok: !missing.length, missing, device: c.device ?? null, api: !!c.api };
+    },
     // Validates one command without touching any secret. Throws a plain explanation when it is refused.
     // reviewSha: for a reviewDir script, the sha256 shown on the card the user approved. Without it the script is "unconfirmed" and exec() refuses it.
     prepare({ name, device, command, cwd, klass, reviewSha }) {
