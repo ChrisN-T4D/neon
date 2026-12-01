@@ -1,13 +1,13 @@
 'use strict';
-// Tab router. #/home, #/write[?doc=..&ws=..] (the Writing module), #/code (the Job Board), #/coding (chat beside a terminal), #/chat, #/mockup. Views are created on first visit and kept alive while hidden, so an open
+// Tab router. #/home, #/write[?doc=..&ws=..] (the Writing module), #/code (the Job Board), #/coding (chat beside a terminal), #/chat, #/projects[?p=<id>] (project tabs), #/mockup. Views are created on first visit and kept alive while hidden, so an open
 // page is exactly as you left it when you come back. The chat overlay floats over every view except Chatting,
 // where the same conversation is docked into the page.
 (() => {
   const BOARD = (window.NEON_UI?.boardUrl || '').replace(/\/?$/, '/'); // the Job Board's own address (behind the same sign-in)
   const $ = (id) => document.getElementById(id);
   if (new URLSearchParams(location.search).has('bare')) document.body.classList.add('bare'); // tray quick chat: just the chat, no tabs
-  const views = { home: $('view-home'), plans: $('view-plans'), write: $('view-write'), code: $('view-code'), money: $('view-money'), coding: $('view-coding'), chat: $('view-chat'), mockup: $('view-mockup') };
-  const titles = { home: 'Home', plans: 'Plans and goals', write: 'Writing', code: 'Job Board', money: 'Money Matters', coding: 'Coding', chat: 'Chatting', mockup: 'Mockup' };
+  const views = { home: $('view-home'), plans: $('view-plans'), write: $('view-write'), code: $('view-code'), money: $('view-money'), coding: $('view-coding'), chat: $('view-chat'), projects: $('view-projects'), mockup: $('view-mockup') };
+  const titles = { home: 'Home', plans: 'Plans and goals', write: 'Writing', code: 'Job Board', money: 'Money Matters', coding: 'Coding', chat: 'Chatting', projects: 'Projects', mockup: 'Mockup' };
   const mk = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'text') n.textContent = v; else if (k === 'class') n.className = v; else n.setAttribute(k, v); } n.append(...kids); return n; };
   // Tabs for modules that are off (or a Job Board that is not answering) are taken out, and their routes fall back to Home.
   if (!window.NEON_UI?.writing) { document.querySelector('.tab[data-view="write"]')?.remove(); delete views.write; }
@@ -148,7 +148,8 @@
   };
   function show() {
     const { name, params } = route();
-    if ((current === 'chat' || current === 'coding') && name !== current) window.neon?.undock();
+    if ((current === 'chat' || current === 'coding' || current === 'projects') && name !== current) window.neon?.undock();
+    if (current === 'projects' && name !== 'projects') window.neonProjects?.hide();
     for (const [k, el] of Object.entries(views)) el.hidden = k !== name;
     for (const a of document.querySelectorAll('.tab')) { const on = a.dataset.view === name; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
     document.body.classList.toggle('fill', name !== 'home'); // phone CSS: these views fill the screen between the top and bottom bars
@@ -158,6 +159,7 @@
     if (name === 'code') showCode(params);
     if (name === 'money' && window.NEON_UI?.moneyMattersUrl) showMoney();
     if (name === 'coding') window.neonCoding?.show(views.coding);
+    if (name === 'projects') window.neonProjects?.show(views.projects, params); // Projects (web/projects.js) replaces Job Board and Coding in the menu; their routes still work
     if (name === 'chat' && params.has('card')) {
       const draft = cardDraft({ id: params.get('card'), projectId: params.get('project'), title: params.get('title') || '' });
       if (draft && window.neon?.referenceCard) {

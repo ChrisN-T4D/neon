@@ -86,9 +86,12 @@ test('startTerminal: a private socket directory, ttyd runs tmux attach-or-create
   term.stop(); assert.equal(runs.length, 2, 'stop does not restart');
 });
 
-test('the Coding page and the Job Board are in the dashboard, and the lab-only tabs are gone', () => {
+test('Projects replaces Job Board and Coding in the menu; their pages and routes stay, and the lab-only tabs are gone', () => {
   const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
-  assert.doesNotMatch(html, /Finances/); assert.match(html, /data-view="write" href="#\/write">Writing</, "the Writing module tab (hidden by shell.js when the module is off)"); assert.match(html, /data-view="code" href="#\/code">Job Board</); assert.match(html, /data-view="coding" href="#\/coding">Coding</);
-  assert.match(html, /id="view-coding"/); assert.match(html, /src="\/coding\.js"/);
+  assert.doesNotMatch(html, /Finances/); assert.match(html, /data-view="write" href="#\/write">Writing</, "the Writing module tab (hidden by shell.js when the module is off)");
+  assert.match(html, /data-view="projects" href="#\/projects">Projects</); assert.match(html, /id="view-projects"/); assert.match(html, /src="\/projects\.js"/);
+  assert.doesNotMatch(html, /class="tab" data-view="code"/, 'the Job Board lives in each project (Notes) and behind the + menu, not in the top menu');
+  assert.doesNotMatch(html, /class="tab" data-view="coding"/, 'the terminal lives in each project (Terminal pane)');
+  assert.match(html, /id="view-coding"/); assert.match(html, /src="\/coding\.js"/); assert.match(html, /id="view-code"/); // old links (#/code, #/coding, the phone menu) still work
   assert.doesNotMatch(html, /Coding: the Board/);
 });

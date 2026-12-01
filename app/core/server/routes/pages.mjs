@@ -14,6 +14,8 @@ export async function pagesRoutes({ tokens, oidc, webDir, elevation, uiConfig, s
     PAGES['/layout-editor.js'] = ['layout-editor.js', 'text/javascript; charset=utf-8'];
     PAGES['/job-status.js'] = ['job-status.js', 'text/javascript; charset=utf-8']; // the pipeline's job chip in the header
     PAGES['/job-status.css'] = ['job-status.css', 'text/css; charset=utf-8'];
+    PAGES['/projects.js'] = ['projects.js', 'text/javascript; charset=utf-8']; // the Projects tab: one tab per project (docs/NEON-PROJECTS-PLAN.md)
+    PAGES['/projects.css'] = ['projects.css', 'text/css; charset=utf-8'];
     PAGES['/home-cards.css'] = ['home-cards.css', 'text/css; charset=utf-8'];
     PAGES['/plans.js'] = ['plans.js', 'text/javascript; charset=utf-8'];
     PAGES['/plans.css'] = ['plans.css', 'text/css; charset=utf-8'];

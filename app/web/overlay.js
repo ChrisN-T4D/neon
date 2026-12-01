@@ -4,6 +4,8 @@
 // The panel shows ONE conversation at a time and never mixes them: the main Neon chat, or, while a Writing document is open, that document's own
 // session (the server keeps one per user and exact document path). Each has its own log, stream, running state, draft, files and Stop; document
 // controls (state, Send, Stop, Start fresh, file upload) carry ?document=<path> so the server routes them to that document's session.
+// A project's own conversation (the Projects tab, web/projects.js) is a third kind: shown while that project's tab is on screen, its controls
+// carry ?project=<id> (core/projects/sessions.mjs on the server). Only the main chat shares its engine pick, unread badge and Stage.
 (() => {
   const KEY = 'neon.overlay.v1', EDGE = 12, SNAP = 28;
   const el = (tag, attrs = {}, ...kids) => {
@@ -19,16 +21,18 @@
   const ENDS_THINKING = new Set(['message', 'message.delta', 'tool.call', 'run.started', 'run.finished', 'run.error']);
   const newState = () => ({ lastSeq: 0, running: false, live: null, think: null, tools: new Map(), seen: new Set(), asks: new Map(), lastFace: null });
   const views = new Map();
-  function makeView(key, path) {
-    const log = el('div', { class: 'neon-log', role: 'log', 'aria-live': 'polite', 'aria-label': path ? 'Document conversation' : 'Conversation' });
+  function makeView(key, path, project = null) {
+    const log = el('div', { class: 'neon-log', role: 'log', 'aria-live': 'polite', 'aria-label': path ? 'Document conversation' : project ? `${project.name} conversation` : 'Conversation' });
     const hello = el('div', { class: 'neon-empty' }, neonSprite('greet', false), el('p', { text: path ? 'This is the separate Neon chat for this document. Ask about it, or say what to change; edits stay tracked.' : 'I am here. Ask me something, or tell me what to do.' })); log.append(hello); // gone as soon as anything is said
-    const v = { key, path, session: path ? null : 'main', log, hello, s: newState(), es: null, booted: false, engine: null, draft: '', pending: [], retryAt: 0 };
+    if (project) hello.querySelector('p').textContent = `This is ${project.name}'s own conversation. Ask about it or say what to change; it works in ${project.home} and never mixes with your main chat.`;
+    const v = { key, path, project: project?.id ?? null, projectName: project?.name ?? null, session: path || project ? null : 'main', log, hello, s: newState(), es: null, booted: false, engine: null, draft: '', pending: [], retryAt: 0 };
     views.set(key, v); return v;
   }
   const mainView = makeView('main', null);
   let cur = mainView, V = mainView, forceMain = false, lastDocPath = null;
   const withView = (v, fn) => { const prev = V; V = v; try { return fn(); } finally { V = prev; } };
-  const query = (v = cur) => route.query(v.path); // '' for the main chat, ?document=<path> for a document session
+  const query = (v = cur) => (v.project ? `?project=${encodeURIComponent(v.project)}` : route.query(v.path)); // '' for the main chat, ?document=<path> or ?project=<id> for the others
+  const isMain = (v) => !v.path && !v.project;
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, bx: st.bx, by: st.by, x: st.x, y: st.y, w: st.w, h: st.h, runner: st.runner, explicit: st.explicit })); } catch {} };
 
   const pending = []; // files attached to the message being written: { name, size, kind, file, url, id, student, state: 'uploading' | 'ready' | 'failed', error }
@@ -64,10 +68,12 @@
   const updateDocumentScope = () => {
     const open = window.neonActiveDocument?.(), doc = open && typeof open.path === 'string' && open.path ? open : null;
     if ((doc?.path ?? null) !== lastDocPath) { lastDocPath = doc?.path ?? null; forceMain = false; } // a different document starts on its own chat
-    const sel = route.select(doc, forceMain);
-    if (sel.key !== cur.key) switchTo(views.get(sel.key) ?? makeView(sel.key, sel.path));
+    // The Projects tab on screen with a project open: that project's own conversation (web/projects.js), whatever document is open elsewhere.
+    const proj = window.neonActiveProject?.() ?? null;
+    const sel = proj ? { key: `proj:${proj.id}`, path: null } : route.select(doc, forceMain);
+    if (sel.key !== cur.key) switchTo(views.get(sel.key) ?? makeView(sel.key, sel.path, proj));
     const name = doc?.path.split('/').pop();
-    documentScopeLabel.hidden = !doc;
+    documentScopeLabel.hidden = !doc || !!proj;
     if (doc) {
       scopeText.textContent = cur.path ? `Document chat: ${name}${doc.dirty ? ' (save edits before sending)' : ''}. Separate from your main Neon chat.` : `Main Neon chat. "${name}" is open, but nothing about it is shared here.`;
       scopeBtn.textContent = cur.path ? 'Main chat' : 'Document chat'; scopeBtn.title = cur.path ? 'Switch to your main Neon chat' : `Switch to the chat for ${name}`;
@@ -311,7 +317,7 @@
         add(card); break;
       }
       case 'diagram.set': {
-        if (view.path) break; // diagrams belong to the main chat's Stage; a document session cannot draw one
+        if (!isMain(view)) break; // diagrams belong to the main chat's Stage; a document or project session cannot draw one
         window.neonLastDiagram = d; // the Stage may not be loaded yet when history replays; it picks this up when it starts
         window.neonStage?.setDiagram(d, { reveal: fresh(ev) && location.hash.startsWith('#/chat') });
         add(el('div', { class: 'neon-act ok' }, `Drew a diagram${d.title ? `: ${d.title}` : ''} (${d.nodes?.length ?? 0} boxes) `, el('a', { href: '#/chat', text: 'Show', onclick: () => setTimeout(() => window.neonStage?.open({ tab: 'diagram' }), 0) })));
@@ -394,20 +400,20 @@
       const { events } = await r.json(); for (const e of events) renderTo(v, e);
       if (cs.pick && !st.pickDirty) takePick(cs.pick); // the pick shared by all devices wins over this browser's saved one
       fillPicker(cs);
-      if ('pick' in cs && !cs.pick && !v.path) pushPick(); // nothing shared yet: this device's pick becomes the shared one
+      if ('pick' in cs && !cs.pick && isMain(v)) pushPick(); // nothing shared yet: this device's pick becomes the shared one
       withView(v, () => { setRunning(!!cs.running); if (cs.running && cs.runner) showEngine(cs.runner, cs.current ?? {}); else if (cs.lastRun?.runner) showEngine(cs.lastRun.runner, cs.lastRun); });
       scrollEnd(v);
     } catch (e) { v.booted = false; v.retryAt = Date.now() + 5000; if (v === cur) note(`Could not open this chat: ${e.message}`, true); return; } // tried again shortly
-    if (!v.path) refreshBadge();
+    if (isMain(v)) refreshBadge();
     const es = new EventSource(`/sessions/${encodeURIComponent(v.session)}/stream?since=${v.s.lastSeq}`); v.es = es;
     for (const t of ['message', 'message.delta', 'tool.call', 'tool.result', 'plan.set', 'thought.delta', 'thought.summary', 'run.started', 'run.finished', 'run.error', 'session.segment', 'read.cursor', 'ask.question', 'ask.answer', 'workspace.open', 'diagram.set']) {
       es.addEventListener(t, (m) => {
         const ev = JSON.parse(m.data);
-        if (v.path && (t === 'workspace.open' || t === 'diagram.set')) return; // a document session never drives the main chat's screens
-        if (t === 'read.cursor') { if (!v.path) refreshBadge(); return; }
+        if (!isMain(v) && (t === 'workspace.open' || t === 'diagram.set')) return; // a document session never drives the main chat's screens
+        if (t === 'read.cursor') { if (isMain(v)) refreshBadge(); return; }
         if (t === 'workspace.open') { document.dispatchEvent(new CustomEvent('neon:open', { detail: ev })); return; }
         renderTo(v, ev);
-        if (v !== cur || panel.hidden) { if (!v.path) refreshBadge(); } else markRead();
+        if (v !== cur || panel.hidden) { if (isMain(v)) refreshBadge(); } else markRead();
       });
     }
   }
@@ -417,8 +423,8 @@
     cur.draft = ta.value; cur.pending = pending.splice(0);
     panel.replaceChild(v.log, cur.log); cur = v;
     ta.value = v.draft; pending.push(...v.pending); v.pending = [];
-    ta.placeholder = v.path ? 'Ask about this document, or say what to change…' : 'Ask, or tell it what to do…';
-    title.textContent = v.path ? 'Neon · Document' : 'Neon'; panel.setAttribute('aria-label', v.path ? 'Neon document chat' : 'Neon chat');
+    ta.placeholder = v.path ? 'Ask about this document, or say what to change…' : v.project ? `Message ${v.projectName} (stays in this project)…` : 'Ask, or tell it what to do…';
+    title.textContent = v.path ? 'Neon · Document' : v.project ? `Neon · ${v.projectName}` : 'Neon'; panel.setAttribute('aria-label', v.path ? 'Neon document chat' : v.project ? `Neon chat for ${v.projectName}` : 'Neon chat');
     renderChips(); paintEngine(); paintRunning();
     if (v.booted) scrollEnd(v); else bootView(v);
     markRead();
@@ -483,7 +489,7 @@
     await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
     const isAuth = /^\/authorize(\s|$)/i.test(text); // the admin code line: the shell handles it and never forwards it; it is cleared from the box whatever the answer
     try {
-      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}) }) });
+      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
       if (isAuth) { if (cur === v) { ta.value = ''; hint(); } else v.draft = ''; const j = await r.json().catch(() => ({})); note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
       if (r.ok) { if (cur === v) { ta.value = ''; for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note((await r.json().catch(() => ({}))).error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
     } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; ta.focus(); }

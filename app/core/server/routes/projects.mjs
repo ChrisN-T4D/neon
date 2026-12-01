@@ -10,6 +10,7 @@
 //   POST  /projects                     add one
 //   PATCH /projects/ID                  edit one (only the fields below)
 //   POST  /projects/ID/worktrees        re-read its worktrees from git
+//   GET   /projects/ID/state            the project-state text a model gets each turn (git, jobs, plans), for the Projects tab
 //   GET   /projects/ID/chat             its own conversation: the session id (stream it at /sessions/<id>/stream) and status
 //   POST  /projects/ID/chat             send a message to it: { text, runner? } (owner only)
 //   POST  /projects/ID/chat/cancel      stop its running turn (owner only)
@@ -19,7 +20,7 @@ const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'othe
 const pick = (b) => Object.fromEntries(EDITABLE.filter((k) => b && Object.hasOwn(b, k)).map((k) => [k, b[k]]));
 const brief = (p) => ({ id: p.id, name: p.name, status: p.status, local: p.local, home: p.home, aliases: p.aliases });
 
-export async function projectsRoutes({ projects, projectSessions, projectRouting, json, body }, { req, res, parts, who }) {
+export async function projectsRoutes({ projects, projectSessions, projectRouting, projectState, json, body }, { req, res, parts, who }) {
   if (parts[0] !== 'projects') return NEXT;
   if (!projects) return json(res, 404, { error: 'the project registry is not running' });
   const read = req.method === 'GET', owner = who.kind === 'ui';
@@ -47,6 +48,7 @@ export async function projectsRoutes({ projects, projectSessions, projectRouting
       return json(res, 405, { error: 'method not allowed' });
     }
     if (parts[2] === 'worktrees' && req.method === 'POST') return json(res, 200, await projects.refreshWorktrees(p.id));
+    if (parts[2] === 'state' && read) { if (!projectState) return json(res, 404, { error: 'project state is not running' }); return json(res, 200, { id: p.id, text: await projectState(p.id) }); }
     if (parts[2] === 'chat') {
       if (!projectSessions) return json(res, 404, { error: 'project conversations are not running' });
       if (!owner) return json(res, 403, { error: 'a project conversation is for the signed-in user only' });

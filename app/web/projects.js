@@ -1,0 +1,178 @@
+'use strict';
+// The Projects tab (docs/NEON-PROJECTS-PLAN.md, phase 2). Browser-style tabs, one per open project (a project is one repo: core/projects/registry.mjs).
+// Each tab is that project's own conversation (the chat panel docks into the left column and shows the project's session: web/overlay.js
+// asks window.neonActiveProject() which one) beside panes for its Work (pipeline jobs, their steps and waiting cards), Repo (the same state
+// block the model gets, and its working copies), Preview (its mockups), Notes (its Board, sticky notes only) and Terminal.
+// Closing a tab only hides it; its jobs keep running. Which tabs are open is remembered on this device.
+(() => {
+  const KEY = 'neon.projects.v1', POLL_MS = 10000, ENDED = ['done', 'failed', 'cancelled', 'stopped'];
+  const BOARD = (window.NEON_UI?.boardUrl || '').replace(/\/?$/, '/');
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) { if (k === 'class') n.className = v; else if (k === 'text') n.textContent = v; else if (typeof v === 'function') n[k] = v; else if (v !== null && v !== undefined && v !== false) n.setAttribute(k, v === true ? '' : v); }
+    for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
+    return n;
+  };
+  const load = () => { try { const s = JSON.parse(localStorage.getItem(KEY)) ?? {}; return { open: Array.isArray(s.open) ? s.open : [], closed: Array.isArray(s.closed) ? s.closed : [], active: s.active ?? null, pane: s.pane ?? {} }; } catch { return { open: [], closed: [], active: null, pane: {} }; } };
+  const st = load();
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, closed: st.closed.slice(0, 8), active: st.active, pane: st.pane })); } catch {} };
+  const get = async (url) => { const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' }); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); };
+  const short = (id) => String(id).replace(/^job-/, '');
+
+  let projects = [], jobs = [], view = null, root = null, tabsEl = null, chatCol = null, panesEl = null, panebar = null, paneEl = null, picker = null, visible = false, timer = null;
+  const byId = (id) => projects.find((p) => p.id === id) ?? null;
+  // A job stamped with its project (core/pipeline/runner.mjs); older jobs (made before projects existed) by their repo.
+  const under = (path, root) => path === root || path.startsWith(`${root}/`);
+  const ownsRepo = (p, repo) => !!repo && [p.home.path, ...p.worktrees, ...p.otherRepos.filter((r) => r.device === p.home.device).map((r) => r.path)].some((root) => under(repo, root));
+  const jobsOf = (id) => { const p = byId(id); return p ? jobs.filter((j) => j.projectId === id || (!j.projectId && ownsRepo(p, j.repo))) : []; };
+  // What a project's tab shows: needs (a job waits on a card), run (a job is working), else its status.
+  const statusOf = (p) => {
+    const js = jobsOf(p.id), live = js.filter((j) => !ENDED.includes(j.state));
+    if (js.some((j) => j.card && !ENDED.includes(j.state))) return { kind: 'needs', badge: 'Needs you' };
+    if (live.length) { const j = live[0], done = j.steps.filter((s) => s.state === 'passed' || s.state === 'skipped').length; return { kind: 'run', badge: j.steps.length ? `Step ${Math.min(done + 1, j.steps.length)}/${j.steps.length}` : j.state.replace(/_/g, ' ') }; }
+    return { kind: 'idle', badge: p.local ? 'Local only' : p.status === 'dormant' ? 'Dormant' : '' };
+  };
+
+  async function refresh() {
+    try { const [p, j] = await Promise.all([get('/projects'), get('/pipeline/jobs').catch(() => ({ jobs: [] }))]); projects = p.projects ?? []; jobs = j.jobs ?? []; }
+    catch { return; }
+    st.open = st.open.filter((id) => byId(id)); if (st.active && !st.open.includes(st.active)) st.active = st.open[0] ?? null;
+    paintTabs(); paintNeeds();
+    if (visible && st.active && (st.pane[st.active] ?? 'work') === 'work') paintPane();
+  }
+
+  // ---- tabs
+  function paintTabs() {
+    if (!tabsEl) return;
+    const tabs = st.open.map(byId).filter(Boolean).map((p) => {
+      const s = statusOf(p), on = p.id === st.active;
+      return el('div', { class: `pj-tab${on ? ' on' : ''}`, role: 'presentation' },
+        el('button', { class: 'pj-tab-main', type: 'button', role: 'tab', 'aria-selected': String(on), title: p.home.path, onclick: () => select(p.id) },
+          el('span', { class: `pj-dot ${s.kind}`, 'aria-hidden': 'true' }), el('span', { class: 'pj-tab-name', text: p.name }), s.badge ? el('span', { class: `pj-badge ${s.kind === 'idle' && p.local ? 'local' : s.kind}`, text: s.badge }) : null),
+        el('button', { class: 'pj-x', type: 'button', 'aria-label': `Close ${p.name}`, title: 'Close (its jobs keep running)', text: '×', onclick: () => close(p.id) }));
+    });
+    tabsEl.replaceChildren(...tabs, el('button', { class: 'pj-add', type: 'button', 'aria-label': 'Open a project', title: 'Open a project', text: '+', onclick: (e) => togglePicker(e.currentTarget) }));
+    const empty = !st.open.length;
+    root.querySelector('.pj-empty').hidden = !empty; root.querySelector('.pj-body').hidden = empty;
+  }
+  function select(id) { if (!byId(id)) return; if (!st.open.includes(id)) st.open.push(id); st.closed = st.closed.filter((x) => x !== id); st.active = id; save(); closePicker(); paintTabs(); paintPanebar(); paintPane(); window.neon?.dock(chatCol); }
+  function close(id) {
+    const i = st.open.indexOf(id); st.open = st.open.filter((x) => x !== id); st.closed = [id, ...st.closed.filter((x) => x !== id)];
+    if (st.active === id) st.active = st.open[i] ?? st.open[i - 1] ?? null;
+    save(); paintTabs(); paintPanebar(); paintPane();
+    const p = byId(id), s = p ? statusOf(p) : null;
+    note(s?.kind === 'run' ? `Closed ${p.name}. Its job keeps running.` : s?.kind === 'needs' ? `Closed ${p.name}. Its card still waits; + reopens it.` : `Closed ${p?.name ?? id}.`);
+  }
+
+  // A short line under the tabs (closing a tab says what happens to its work).
+  let noteTimer = null;
+  function note(text) { const n = root?.querySelector('.pj-note'); if (!n) return; n.textContent = text; n.hidden = false; clearTimeout(noteTimer); noteTimer = setTimeout(() => { n.hidden = true; }, 5000); }
+
+  // ---- the + menu
+  function closePicker() { picker?.remove(); picker = null; }
+  function togglePicker(anchor) {
+    if (picker) return closePicker();
+    const q = el('input', { type: 'search', placeholder: 'Find a project', 'aria-label': 'Find a project' }), list = el('div', { class: 'pj-list' });
+    const fill = () => {
+      const t = q.value.trim().toLowerCase(), match = (p) => !t || p.name.toLowerCase().includes(t) || p.aliases.some((a) => a.includes(t)) || p.home.path.toLowerCase().includes(t);
+      const closed = st.closed.map(byId).filter((p) => p && !st.open.includes(p.id) && match(p));
+      const rest = projects.filter((p) => !st.open.includes(p.id) && !st.closed.includes(p.id) && match(p));
+      const pick = (p) => el('button', { class: 'pj-pick', type: 'button', onclick: () => select(p.id) }, el('span', { class: `pj-dot ${statusOf(p).kind}`, 'aria-hidden': 'true' }), el('span', { class: 'grow', text: p.name }), el('span', { class: 'pj-muted pj-mono', text: p.home.path.replace(/^\/home\/[^/]+/, '~') }));
+      list.replaceChildren(...(closed.length ? [el('h4', { text: 'Recently closed' }), ...closed.map(pick)] : []), el('h4', { text: 'Projects' }), ...rest.map(pick),
+        ...(!rest.length && !closed.length ? [el('p', { class: 'pj-muted', text: 'No project matches.' })] : []),
+        el('p', { class: 'pj-muted' }, 'Or say "open the rental project" in Chatting. ', BOARD !== '/' ? el('a', { href: '#/code', text: 'The whole Board' }) : null));
+    };
+    q.addEventListener('input', fill); fill();
+    picker = el('div', { class: 'pj-picker', role: 'dialog', 'aria-label': 'Open a project' }, el('b', { text: 'Open a project' }), q, list);
+    const r = anchor.getBoundingClientRect(); picker.style.top = `${Math.round(r.bottom + 6)}px`; picker.style.left = `${Math.round(Math.min(r.left, innerWidth - 392))}px`;
+    document.body.append(picker); q.focus();
+    setTimeout(() => addEventListener('pointerdown', function away(e) { if (picker && !picker.contains(e.target) && e.target !== anchor) { closePicker(); removeEventListener('pointerdown', away); } }), 0);
+    picker.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closePicker(); anchor.focus(); } });
+  }
+
+  // ---- panes
+  const PANES = [['work', 'Work'], ['repo', 'Repo'], ['preview', 'Preview'], ['notes', 'Notes'], ['terminal', 'Terminal']];
+  function paintPanebar() {
+    if (!panebar) return;
+    const p = byId(st.active), cur = st.pane[st.active] ?? 'work', waiting = p ? jobsOf(p.id).filter((j) => j.card && !ENDED.includes(j.state)).length : 0;
+    panebar.replaceChildren(...PANES.map(([k, label]) => el('button', { type: 'button', 'aria-pressed': String(k === cur), text: k === 'work' && waiting ? `${label} · ${waiting}` : label, onclick: () => { st.pane[st.active] = k; save(); paintPanebar(); paintPane(); } })));
+  }
+  const stepClass = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : s.state === 'failed' ? 'stuck' : '');
+  function workPane(p) {
+    const js = jobsOf(p.id).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    const live = js.filter((j) => !ENDED.includes(j.state)), recent = js.filter((j) => ENDED.includes(j.state)).slice(0, 5);
+    const card = (j) => el('div', { class: `pj-job${j.card && !ENDED.includes(j.state) ? ' needs' : ''}` },
+      el('div', { class: 'pj-head' }, el('h3', { text: `${j.lane === 'fix' ? 'Fix' : 'Job'} ${short(j.id)}` }), el('span', { class: 'pj-badge', text: j.state.replace(/_/g, ' ') })),
+      el('div', { text: j.request?.text?.split('\n')[0]?.slice(0, 200) ?? '' }),
+      j.steps.length ? el('ol', { class: 'pj-steps' }, j.steps.map((s, i) => { const c = stepClass(s); return el('li', { class: c }, el('span', { class: 'pj-mark', 'aria-hidden': 'true', text: c === 'done' ? '✓' : c === 'stuck' ? '!' : '' }), el('span', { class: 'grow', text: `${i + 1}. ${s.title}` }), el('span', { class: 'pj-muted', text: s.state })); })) : null,
+      j.card && !ENDED.includes(j.state) ? el('p', { class: 'pj-muted' }, el('b', { text: 'Waiting on you: ' }), `a ${j.card.kind} card. Answer it in the chat.`) : null,
+      j.blocked?.reason ? el('p', { class: 'pj-muted', text: `Stuck: ${j.blocked.reason}` }) : null,
+      j.outcome?.text && ENDED.includes(j.state) ? el('p', { class: 'pj-muted', text: j.outcome.text }) : null);
+    return [el('div', { class: 'pj-head' }, el('h3', { text: 'Jobs' }), el('span', { class: 'pj-muted', text: 'Type /job <what> in this project\'s chat to start one here.' })),
+      ...(live.length ? live.map(card) : [el('p', { class: 'pj-muted', text: 'Nothing running in this project.' })]),
+      ...(recent.length ? [el('h3', { text: 'Recently ended' }), ...recent.map(card)] : [])];
+  }
+  async function repoPane(p, box) {
+    const pre = el('pre', { class: 'pj-state', text: 'Reading git…' });
+    const rows = (label, items) => (items.length ? [el('h3', { text: label }), el('div', { class: 'pj-list' }, items.map((t) => el('div', { class: 'pj-row' }, el('span', { class: 'grow pj-mono', text: t }))))] : []);
+    const refreshBtn = el('button', { class: 'pj-btn', type: 'button', text: 'Re-read worktrees', onclick: async () => { refreshBtn.disabled = true; try { await fetch(`/projects/${encodeURIComponent(p.id)}/worktrees`, { method: 'POST', credentials: 'same-origin' }); await refresh(); paintPane(); } finally { refreshBtn.disabled = false; } } });
+    box.replaceChildren(el('div', { class: 'pj-head' }, el('h3', { text: `${p.home.device}:${p.home.path}` }), refreshBtn), pre,
+      ...rows('Working copies', p.worktrees), ...rows('Other repos', p.otherRepos.map((r) => `${r.device}:${r.path}${r.note ? `  (${r.note})` : ''}`)), ...rows('Folders', p.folders));
+    try { const s = await get(`/projects/${encodeURIComponent(p.id)}/state`); pre.textContent = s.text ?? 'No state.'; } catch (e) { pre.textContent = `Could not read the state: ${e.message}`; }
+  }
+  function framePane(src, title) { paneEl.classList.add('frame'); return [el('iframe', { src, title, loading: 'lazy' })]; }
+  function paintPane() {
+    if (!paneEl) return;
+    paneEl.classList.remove('frame');
+    const p = byId(st.active); if (!p) { paneEl.replaceChildren(); return; }
+    const k = st.pane[p.id] ?? 'work';
+    if (k === 'work') paneEl.replaceChildren(...workPane(p));
+    else if (k === 'repo') repoPane(p, paneEl);
+    else if (k === 'preview') paneEl.replaceChildren(...(p.mockups.length ? [el('div', { class: 'pj-list' }, p.mockups.map((m) => el('div', { class: 'pj-row' }, el('span', { class: 'grow pj-mono', text: m }), el('a', { class: 'pj-btn', href: `/mockups/${encodeURIComponent(m)}`, target: '_blank', rel: 'noopener', text: 'Open' })))), el('iframe', { src: `/mockups/${encodeURIComponent(p.mockups[0])}`, title: p.mockups[0], loading: 'lazy', style: 'flex:1;min-height:360px;border:1px solid var(--line);border-radius:10px' })]
+      : [el('p', { class: 'pj-muted', text: 'No mockups for this project yet. A mockup Neon makes for it shows here.' })]));
+    else if (k === 'notes') paneEl.replaceChildren(...(BOARD !== '/' && p.board.length ? framePane(`${BOARD}projects/${encodeURIComponent(p.board[0])}`, `${p.name} Board notes`) : [el('p', { class: 'pj-muted', text: 'This project has no Board notes.' })]));
+    else if (k === 'terminal') paneEl.replaceChildren(el('p', { class: 'pj-muted' }, 'The shared terminal (it stays alive when you leave). This project lives in ', el('span', { class: 'pj-mono', text: `${p.home.path}` }), ' on ', p.home.device, '.'), ...framePane('/term/', 'Terminal'));
+  }
+
+  // ---- the strip on Chatting: projects that need you (a job waiting on a card), wherever their tab is
+  function paintNeeds() {
+    const host = document.getElementById('view-chat'); if (!host) return;
+    let strip = host.querySelector(':scope > .pj-needs');
+    const need = projects.filter((p) => statusOf(p).kind === 'needs');
+    if (!need.length) { strip?.remove(); return; }
+    if (!strip) { strip = el('div', { class: 'pj-needs', role: 'status' }); host.prepend(strip); }
+    strip.replaceChildren(el('b', { text: 'Projects needing you:' }), ...need.map((p) => el('button', { type: 'button', text: p.name, onclick: () => { select(p.id); location.hash = '#/projects'; } })));
+  }
+
+  function build(viewEl) {
+    view = viewEl;
+    tabsEl = el('div', { class: 'pj-tabs', role: 'tablist', 'aria-label': 'Open projects' });
+    chatCol = el('div', { class: 'pj-chat' });
+    panebar = el('div', { class: 'pj-panebar', role: 'group', 'aria-label': 'Project panes' });
+    paneEl = el('div', { class: 'pj-pane' });
+    panesEl = el('div', { class: 'pj-panes' }, panebar, paneEl);
+    root = el('div', { class: 'pj-root', style: 'display:contents' }, tabsEl, el('p', { class: 'pj-note', role: 'status', hidden: true }),
+      el('div', { class: 'pj-empty', hidden: true }, el('h3', { text: 'No projects open' }), el('p', { class: 'pj-muted', text: 'Press + to open one, or say "open the rental project" in Chatting. Closed tabs keep their jobs running.' })),
+      el('div', { class: 'pj-body' }, chatCol, panesEl));
+    view.replaceChildren(root);
+  }
+
+  window.neonProjects = {
+    // Called by the router each time the Projects tab is shown: build once, then dock the chat (it shows the active project's conversation).
+    show(viewEl, params) {
+      if (!view) build(viewEl);
+      visible = true;
+      const want = params?.get?.('p'); if (want) st.pendingOpen = want;
+      refresh().then(() => { if (st.pendingOpen) { select(st.pendingOpen); st.pendingOpen = null; } else { paintTabs(); paintPanebar(); paintPane(); } });
+      if (st.active) window.neon?.dock(chatCol);
+      clearInterval(timer); timer = setInterval(refresh, POLL_MS);
+    },
+    hide() { visible = false; closePicker(); clearInterval(timer); timer = setInterval(refresh, POLL_MS * 6); },
+    open: (id) => { location.hash = `#/projects?p=${encodeURIComponent(id)}`; },
+  };
+  // web/overlay.js: which project's conversation the chat panel shows (only while the Projects tab is on screen with a project open).
+  window.neonActiveProject = () => { const p = visible ? byId(st.active) : null; return p ? { id: p.id, name: p.name, home: p.home.path } : null; };
+  refresh(); timer = setInterval(refresh, POLL_MS * 6); // the Chatting strip stays current even before the tab is opened
+  // The Stage rebuilds the Chatting view the first time it is shown, which drops the strip: draw it again once the router has run (its listener is first).
+  addEventListener('hashchange', () => { if (/^#\/chat\b/.test(location.hash)) setTimeout(paintNeeds, 0); });
+})();

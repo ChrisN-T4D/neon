@@ -7,7 +7,7 @@ import { CARD_CHOICES } from '../../pipeline/runner.mjs';
 import { ENGINES, ENGINE_MODELS, KIND_LABELS, STEP_KINDS, defaultPipeline, validatePipeline } from '../../pipeline/config.mjs';
 
 const summary = (j) => ({
-  id: j.id, lane: j.lane, state: j.state, createdAt: j.createdAt, updatedAt: j.updatedAt, request: { text: j.request.text }, projectId: j.projectId ?? null,
+  id: j.id, lane: j.lane, state: j.state, createdAt: j.createdAt, updatedAt: j.updatedAt, request: { text: j.request.text }, projectId: j.projectId ?? null, repo: j.repo ?? null,
   card: j.card ? { id: j.card.id, kind: j.card.kind, choices: j.card.choices ?? CARD_CHOICES[j.card.kind], data: j.card.data } : null,
   steps: j.steps.map(({ id, kind, title, role, currentRole, state, roleAttempts }) => ({ id, kind, title, role, currentRole, state, roleAttempts })),
   worktree: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,

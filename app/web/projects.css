@@ -1,0 +1,468 @@
+/* Projects workbench view: browser-style tabs, docked chat, and pane stack. */
+/* All colors come from app-tokens.css variables; only shadows use rgba(). */
+
+.projects-view {
+  height: calc(100vh - var(--top-h));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pj-tabs {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 8px 12px 0;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.pj-tab {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  color: var(--muted);
+  flex-shrink: 0;
+  max-width: 260px;
+}
+
+.pj-tab.on {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--fg);
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+
+.pj-tab-main {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  padding: 8px 6px 8px 12px;
+  cursor: pointer;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.pj-tab-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pj-badge {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--panel2);
+  color: var(--muted);
+}
+
+.pj-badge.needs {
+  background: var(--agent-soft);
+  color: var(--agent);
+}
+
+.pj-badge.run {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pj-badge.local {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pj-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+
+.pj-dot.needs {
+  background: var(--agent);
+}
+
+.pj-dot.run {
+  background: var(--ok);
+  animation: pj-pulse 1.4s infinite;
+}
+
+.pj-dot.idle {
+  background: var(--line);
+}
+
+@keyframes pj-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0); }
+  100% { box-shadow: 0 0 0 5px rgba(0, 0, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pj-dot.run { animation: none; }
+}
+
+.pj-x {
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.pj-x:hover {
+  background: var(--panel2);
+  color: var(--fg);
+}
+
+.pj-add {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 0 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.pj-add:hover {
+  background: var(--panel);
+}
+
+.pj-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(320px, 40%) minmax(0, 1fr);
+  gap: 14px;
+  padding: 14px clamp(12px, 1.6vw, 24px);
+}
+
+.pj-chat {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pj-chat > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.pj-panes {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.pj-panebar {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pj-panebar button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pj-panebar button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pj-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pj-pane.frame {
+  padding: 0;
+}
+
+.pj-pane.frame iframe {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: var(--panel);
+}
+
+.pj-head {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pj-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.pj-muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pj-mono {
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.pj-state {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+  background: var(--panel2);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.pj-job {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pj-job.needs {
+  border-color: var(--agent);
+  background: var(--agent-soft);
+}
+
+.pj-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pj-steps li {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--panel2);
+}
+
+.pj-steps li .pj-mark {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  flex-shrink: 0;
+  border: 2px solid var(--line);
+}
+
+.pj-steps li.done .pj-mark {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: var(--panel);
+}
+
+.pj-steps li.doing .pj-mark {
+  border-color: var(--ok);
+}
+
+.pj-steps li.stuck .pj-mark {
+  background: var(--agent-soft);
+  border-color: var(--agent);
+  color: var(--agent);
+}
+
+.pj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pj-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--panel2);
+  border-radius: 8px;
+}
+
+.pj-row .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.pj-btn {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pj-btn:hover {
+  border-color: var(--accent);
+}
+
+.pj-picker {
+  position: fixed;
+  z-index: 30;
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  max-height: 70vh;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pj-picker input {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--fg);
+  font: inherit;
+}
+
+.pj-picker h4 {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.pj-pick {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--panel2);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pj-pick:hover {
+  background: var(--accent-soft);
+}
+
+.pj-empty {
+  margin: 60px auto;
+  max-width: 460px;
+  padding: 24px;
+  text-align: center;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.pj-needs {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  background: var(--agent-soft);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.pj-needs button {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 1000px) {
+  .projects-view {
+    overflow: auto;
+  }
+
+  .pj-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(320px, 55vh) auto;
+  }
+
+  .pj-panes {
+    min-height: 360px;
+  }
+}
+
+/* Added by hand: the notice under the tabs, the pick row's name, and [hidden] winning over display rules above. */
+.pj-note { margin: 6px clamp(12px, 1.6vw, 24px) 0; font-size: 13px; color: var(--muted); }
+.pj-pick .grow { flex: 1; min-width: 0; }
+.projects-view [hidden] { display: none !important; }
+.pj-pane h3 { margin: 4px 0 0; font-size: 15px; }

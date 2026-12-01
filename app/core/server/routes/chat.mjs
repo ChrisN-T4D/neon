@@ -22,8 +22,9 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
         }
         if (!chatMgr) return json(res, 404, { error: 'chat not configured' });
         // ?document=<path> on state, upload, recover and cancel (and `document` in the send body) selects that document's own session; without it they are the main chat's.
-        const docPath = url.searchParams.get('document');
-        if (parts[1] === 'state' && req.method === 'GET') { try { return json(res, 200, { ...managerFor(who, docPath).status, pick: chatPick?.get(who.user) ?? null }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        // ?project=<id> (and `project` in the send body) selects that project's own conversation the same way (core/projects/sessions.mjs).
+        const docPath = url.searchParams.get('document'), projectId = url.searchParams.get('project');
+        if (parts[1] === 'state' && req.method === 'GET') { try { return json(res, 200, { ...managerFor(who, docPath, projectId).status, pick: chatPick?.get(who.user) ?? null }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
         // The picker's value ("Neon", "Neon · Private" or an engine by name), saved per user so every device shows and sends the same one (chat/chat-pick.mjs).
         if (parts[1] === 'pick') {
           if (!chatPick) return json(res, 404, { error: 'chat pick not configured' });
@@ -33,13 +34,15 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
         // The composer's / list: Neon's own commands, and the ones each engine CLI reported it accepts headless (names only; chat/commands.mjs).
         if (parts[1] === 'commands' && req.method === 'GET') return json(res, 200, chatMgr.listCommands?.() ?? { neon: [], engines: {} });
         if (parts[1] === 'send' && req.method === 'POST') {
-          const { text, runner, attachments: attIds, clientContext, document } = await body(req);
+          const { text, runner, attachments: attIds, clientContext, document, project } = await body(req);
+          const inProject = project != null && project !== '';
+          if (inProject && document != null) return json(res, 400, { error: 'A message goes to a document chat or a project conversation, not both.' });
           // `/authorize ...` is the user giving the admin code. It is handled HERE and goes no further: never to an engine, a transcript, the archive or a log. A Writing document
           // chat refuses it, and so does a shell with no admin code set (so the words are not forwarded as an ordinary message either).
           const auth = parseAuthorize(text);
           if (auth) {
             if (!elevation) return json(res, 404, { error: 'admin elevation is not configured' });
-            if (document != null) return json(res, 400, { error: 'Admin authorization is only accepted in the main Neon chat, never in a document chat.' });
+            if (document != null || inProject) return json(res, 400, { error: 'Admin authorization is only accepted in the main Neon chat, never in a document chat or a project conversation.' });
             if (auth.error) return json(res, 400, { error: auth.error });
             if (!adminCode?.isSet()) return json(res, 400, { error: 'No admin code is set, so there is nothing to authorize with. Set one on neon: node bin/admin-code.mjs set. Until then the Admin button works without a code.' });
             try {
@@ -52,7 +55,10 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           if (pl && document == null) {
             if (!pipelineChat) return json(res, 404, { error: 'The build pipeline is not running on this Neon.' });
             try {
-              const id = await pipelineChat.command(pl[1].toLowerCase(), pl[2], who.user);
+              // In a project's conversation the work is in that project's repo: the request says so, and the job's cards follow it there.
+              let what = pl[2];
+              if (inProject) { const p = managerFor(who, null, project).project; if (p && String(what).trim()) what = `${String(what).trim()}\n\n(Project ${p.name}: work in the repo ${p.home.path} on ${p.home.device}.)`; }
+              const id = await pipelineChat.command(pl[1].toLowerCase(), what, who.user);
               // What the owner starts is how the intake decision model learns (intake-router.mjs outcome); never from a student or private chat.
               const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
               try { intakeRouter?.outcome('started', { lane: pl[1].toLowerCase(), text: pl[2], local }); } catch (e) { console.log(`intake: ${e.message}`); }
@@ -62,7 +68,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           }
           // `/brainstorm <topic>` opens a brainstorm thread (core/pipeline/brainstorm.mjs); while one is open, main-chat messages go to its thinker.
           // A message sent while the chat is on a private or local engine marks the thread as touching student data: local models only from then on.
-          if (document == null && brainstorm) {
+          if (document == null && !inProject && brainstorm) {
             const said = String(text ?? '').trim(), bs = /^\/brainstorm\b\s*([\s\S]*)$/i.exec(said);
             const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
             try {
@@ -72,17 +78,17 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
             } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
           // `/chat <message>` goes to the chat as it is, and never to the intake decider.
-          const direct = document == null ? /^\/chat\s+([\s\S]+)$/i.exec(String(text ?? '').trim()) : null, msg = direct ? direct[1] : text;
+          const direct = document == null && !inProject ? /^\/chat\s+([\s\S]+)$/i.exec(String(text ?? '').trim()) : null, msg = direct ? direct[1] : text;
           try {
             if (document != null && (typeof document !== 'object' || Array.isArray(document))) throw Object.assign(new Error('Invalid Writing document context.'), { status: 400 });
-            const mgr = managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
+            const mgr = inProject ? managerFor(who, null, project) : managerFor(who, document?.path ?? (document != null ? '\0' : null)); // a document object without a usable path is refused, never sent to the main chat
             // Suggest mode (intake-router.mjs): before the chat answers, the decision model may add a private note for the engine, so it can
             // ask whether to start a job, quick fix or brainstorm. It waits at most a few seconds; the user never sees the note.
-            const plain = document == null && !direct && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !attIds?.length;
+            const plain = document == null && !inProject && !direct && typeof text === 'string' && text.trim() && !text.trim().startsWith('/') && !attIds?.length;
             const intakeNote = plain && intakeRouter ? await intakeRouter.noteFor(text, { user: who.user }).catch(() => null) : null;
             // The pipeline's jobs that matter now (running, waiting on a card, or ended in the last few hours): every main-chat turn
             // gets a short private line about them, so the engine knows a job exists and can look at it (pipeline_jobs) when asked.
-            let pipeNote = null; if (document == null && pipeline?.control) { try { pipeNote = jobsNote(pipeline.control); } catch {} }
+            let pipeNote = null; if (document == null && !inProject && pipeline?.control) { try { pipeNote = jobsNote(pipeline.control); } catch {} }
             const note = [pipeNote, intakeNote].filter(Boolean).join('\n') || null;
             const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), ...(note ? { note } : {}), attachments: Array.isArray(attIds) ? attIds : [] });
             // The intake decider (core/pipeline/intake-router.mjs) reads a main-chat message after it was sent. Shadow: it only logs its answer (and skips
@@ -104,7 +110,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           const chunks = []; let n = 0;
           for await (const c of req) { n += c.length; if (n <= cap) chunks.push(c); } // an over-long body is read and dropped (not buffered), so the answer below reaches the browser
           if (n > cap) return json(res, 413, tooBig);
-          try { return json(res, 201, attachments.save({ bytes: Buffer.concat(chunks), name: url.searchParams.get('name') ?? 'file', session: managerFor(who, docPath).session, user: who.user })); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } // a file belongs to the session it was attached in
+          try { return json(res, 201, attachments.save({ bytes: Buffer.concat(chunks), name: url.searchParams.get('name') ?? 'file', session: managerFor(who, docPath, projectId).session, user: who.user })); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } // a file belongs to the session it was attached in
         }
         if (parts[1] === 'attachment' && parts[2]) {
           if (!attachments) return json(res, 404, { error: 'attachments not configured' });
@@ -121,10 +127,10 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           } catch (e) { return json(res, e.status ?? 500, { error: e.message }); }
         }
         if (parts[1] === 'recover' && req.method === 'POST') {
-          try { return json(res, 200, await managerFor(who, docPath).recover()); }
+          try { return json(res, 200, await managerFor(who, docPath, projectId).recover()); }
           catch (e) { return json(res, e.status ?? 500, { error: e.message }); }
         }
-        if (parts[1] === 'cancel' && req.method === 'POST') { try { if (!docPath && brainstorm?.cancel()) return json(res, 200, { cancelled: true, brainstorm: true }); return json(res, 200, { cancelled: managerFor(who, docPath).cancel() }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
+        if (parts[1] === 'cancel' && req.method === 'POST') { try { if (!docPath && !projectId && brainstorm?.cancel()) return json(res, 200, { cancelled: true, brainstorm: true }); return json(res, 200, { cancelled: managerFor(who, docPath, projectId).cancel() }); } catch (e) { return json(res, e.status ?? 500, { error: e.message }); } }
         return json(res, 404, { error: 'not found' });
       }
   return NEXT;

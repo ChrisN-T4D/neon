@@ -115,3 +115,33 @@ test('server: a message to a project lands in its own session, not main; agents 
   const st = await call('ui-1', 'GET', '/projects/rental/chat');
   assert.equal(st.body.session, 'proj-rental'); assert.equal(st.body.status.project, 'rental');
 });
+
+test('chat routes take ?project=<id>: state, send and cancel reach that project; /job there names its repo; /authorize is refused there', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'projroutes-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const projects = createRegistry({ file: join(dir, 'projects.json') });
+  projects.importSeed({ v: 1, projects: [RENTAL] });
+  const starts = [], jobCommands = [];
+  const mk = ({ publish, history, session, project, dir: d }) => new ChatManager({ publish, history, session, project, projectState: async () => 'state',
+    runnerFactories: { fake: fakeRunner('fake', 'cloud', starts) }, defaultRunner: 'fake', runnerInfo: [{ id: 'fake', klass: 'cloud', ok: true, label: 'Fake' }], persona: 'p', dir: d, cwd: '/tmp', brief: async () => ({ text: 'b', openQuestions: [] }) });
+  const chat = ({ publish, history }) => new ChatManager({ publish, history, runnerFactories: { fake: fakeRunner('fake', 'cloud', starts) }, defaultRunner: 'fake', runnerInfo: [{ id: 'fake', klass: 'cloud', ok: true, label: 'Fake' }], persona: 'p', dir: mkdtempSync(join(tmpdir(), 'projmain-')), cwd: '/tmp', brief: async () => ({ text: 'b', openQuestions: [] }) });
+  const pipeline = { keys: { resolve: () => undefined }, toolDefs: () => [], submit: async () => '', control: { start: async (o) => { jobCommands.push(o); return 'job-1'; }, list: () => [], get: () => null, answer: async () => {} }, store: { get: () => ({ version: 1, config: { roles: {} } }), at: () => null } };
+  const srv = createSessionServer({ dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' } }, chat, projects, projectChat: mk, pipeline });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const call = async (method, path, b) => { const r = await fetch(`${base}${path}`, { method, headers: { authorization: 'Bearer ui-1', 'content-type': 'application/json' }, ...(b ? { body: JSON.stringify(b) } : {}) }); return { status: r.status, body: await r.json() }; };
+  const state = await call('GET', '/chat/state?project=rental');
+  assert.equal(state.status, 200); assert.equal(state.body.session, 'proj-rental'); assert.equal(state.body.project, 'rental');
+  assert.equal((await call('GET', '/chat/state')).body.session, 'main');
+  assert.equal((await call('GET', '/chat/state?project=nope')).status, 404);
+  const sent = await call('POST', '/chat/send', { text: 'how is the railway work going?', project: 'rental' });
+  assert.equal(sent.status, 202); assert.equal(sent.body.segment !== undefined, true);
+  for (let i = 0; i < 100 && starts.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.match(starts[0].systemPrompt, /Rental project's own conversation/);
+  assert.equal((await call('POST', '/chat/cancel?project=rental')).status, 200);
+  const job = await call('POST', '/chat/send', { text: '/job finish the runbook', project: 'rental' });
+  assert.equal(job.status, 202); assert.equal(job.body.handled, 'pipeline');
+  assert.match(jobCommands[0].request.text, /^finish the runbook\n\n\(Project Rental: work in the repo \/home\/owner\/mre-custom on mainhost\.\)$/);
+  const before = starts.length, auth = await call('POST', '/chat/send', { text: '/authorize 123456', project: 'rental' });
+  assert.ok([400, 404].includes(auth.status)); await new Promise((r) => setTimeout(r, 50)); assert.equal(starts.length, before, 'the admin code never reaches an engine');
+  assert.equal((await call('POST', '/chat/send', { text: 'x', project: 'rental', document: { path: '/a.docx' } })).status, 400);
+});
