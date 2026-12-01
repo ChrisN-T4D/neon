@@ -4,6 +4,8 @@
 // asks window.neonActiveProject() which one) beside panes for its Work (pipeline jobs, their steps and waiting cards), Repo (the same state
 // block the model gets, and its working copies), Preview (its mockups), Notes (its Board, sticky notes only) and Terminal.
 // Closing a tab only hides it; its jobs keep running. Which tabs are open is remembered on this device.
+// On a phone (under 1000px) the tab strip gives way to a switcher (the current project; a sheet lists the open ones) and one segment shows at a
+// time: Chat, Work, Repo, or More (Preview, Notes, Terminal). Projects plan, phase 4.
 (() => {
   const KEY = 'neon.projects.v1', POLL_MS = 10000, ENDED = ['done', 'failed', 'cancelled', 'stopped'];
   const BOARD = (window.NEON_UI?.boardUrl || '').replace(/\/?$/, '/');
@@ -13,13 +15,14 @@
     for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) n.append(c.nodeType ? c : document.createTextNode(String(c)));
     return n;
   };
-  const load = () => { try { const s = JSON.parse(localStorage.getItem(KEY)) ?? {}; return { open: Array.isArray(s.open) ? s.open : [], closed: Array.isArray(s.closed) ? s.closed : [], active: s.active ?? null, pane: s.pane ?? {} }; } catch { return { open: [], closed: [], active: null, pane: {} }; } };
+  const load = () => { try { const s = JSON.parse(localStorage.getItem(KEY)) ?? {}; return { open: Array.isArray(s.open) ? s.open : [], closed: Array.isArray(s.closed) ? s.closed : [], active: s.active ?? null, pane: s.pane ?? {}, seg: ['chat', 'work', 'repo', 'more'].includes(s.seg) ? s.seg : 'chat' }; } catch { return { open: [], closed: [], active: null, pane: {}, seg: 'chat' }; } };
   const st = load();
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, closed: st.closed.slice(0, 8), active: st.active, pane: st.pane })); } catch {} };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, closed: st.closed.slice(0, 8), active: st.active, pane: st.pane, seg: st.seg })); } catch {} };
   const get = async (url) => { const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' }); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); };
   const short = (id) => String(id).replace(/^job-/, '');
 
   let projects = [], jobs = [], view = null, root = null, tabsEl = null, chatCol = null, panesEl = null, panebar = null, paneEl = null, picker = null, visible = false, timer = null;
+  let switchEl = null, segEl = null, bodyEl = null, sheet = null; // the phone's switcher, segment bar and sheet
   const byId = (id) => projects.find((p) => p.id === id) ?? null;
   // A job stamped with its project (core/pipeline/runner.mjs); older jobs (made before projects existed) by their repo.
   const under = (path, root) => path === root || path.startsWith(`${root}/`);
@@ -54,6 +57,7 @@
     tabsEl.replaceChildren(...tabs, el('button', { class: 'pj-add', type: 'button', 'aria-label': 'Open a project', title: 'Open a project', text: '+', onclick: (e) => togglePicker(e.currentTarget) }));
     const empty = !st.open.length;
     root.querySelector('.pj-empty').hidden = !empty; root.querySelector('.pj-body').hidden = empty;
+    paintSwitch(); paintSeg();
   }
   function select(id) { if (!byId(id)) return; if (!st.open.includes(id)) st.open.push(id); st.closed = st.closed.filter((x) => x !== id); st.active = id; save(); closePicker(); paintTabs(); paintPanebar(); paintPane(); window.neon?.dock(chatCol); }
   function close(id) {
@@ -95,7 +99,7 @@
   function paintPanebar() {
     if (!panebar) return;
     const p = byId(st.active), cur = st.pane[st.active] ?? 'work', waiting = p ? jobsOf(p.id).filter((j) => j.card && !ENDED.includes(j.state)).length : 0;
-    panebar.replaceChildren(...PANES.map(([k, label]) => el('button', { type: 'button', 'aria-pressed': String(k === cur), text: k === 'work' && waiting ? `${label} · ${waiting}` : label, onclick: () => { st.pane[st.active] = k; save(); paintPanebar(); paintPane(); } })));
+    panebar.replaceChildren(...PANES.map(([k, label]) => el('button', { type: 'button', 'data-k': k, 'aria-pressed': String(k === cur), text: k === 'work' && waiting ? `${label} · ${waiting}` : label, onclick: () => { st.pane[st.active] = k; save(); paintPanebar(); paintPane(); } })));
   }
   const stepClass = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : s.state === 'failed' ? 'stuck' : '');
   function workPane(p) {
@@ -134,6 +138,44 @@
     else if (k === 'terminal') paneEl.replaceChildren(el('p', { class: 'pj-muted' }, 'The shared terminal (it stays alive when you leave). This project lives in ', el('span', { class: 'pj-mono', text: `${p.home.path}` }), ' on ', p.home.device, '.'), ...framePane('/term/', 'Terminal'));
   }
 
+  // ---- phone: the switcher, its sheet, and one segment at a time
+  const needCount = () => projects.filter((p) => statusOf(p).kind === 'needs').length;
+  function paintSwitch() {
+    if (!switchEl) return;
+    const p = byId(st.active), s = p ? statusOf(p) : null, n = needCount();
+    switchEl.replaceChildren(el('span', { class: `pj-dot ${s?.kind ?? 'idle'}`, 'aria-hidden': 'true' }), el('span', { class: 'pj-switch-name', text: p ? p.name : 'Open a project' }),
+      el('span', { class: 'pj-chev', 'aria-hidden': 'true', text: '▾' }), n ? el('span', { class: 'pj-badge needs', text: String(n), title: `${n} waiting on you` }) : null);
+    switchEl.setAttribute('aria-label', `${p ? p.name : 'No project'}: switch project${n ? ` (${n} waiting on you)` : ''}`);
+  }
+  function closeSheet() { sheet?.remove(); sheet = null; switchEl?.setAttribute('aria-expanded', 'false'); }
+  function openSheet() {
+    if (sheet) return closeSheet();
+    const rows = st.open.map(byId).filter(Boolean).map((p) => { const s = statusOf(p); return el('div', { class: 'pj-sheet-row' },
+      el('button', { class: 'pj-sheet-pick', type: 'button', onclick: () => { closeSheet(); select(p.id); } }, el('span', { class: `pj-dot ${s.kind}`, 'aria-hidden': 'true' }), el('span', { class: 'grow', text: p.name }), s.badge ? el('span', { class: `pj-badge ${s.kind === 'idle' && p.local ? 'local' : s.kind}`, text: s.badge }) : null),
+      el('button', { class: 'pj-x', type: 'button', 'aria-label': `Close ${p.name}`, text: '×', onclick: () => { close(p.id); closeSheet(); openSheet(); } })); });
+    sheet = el('div', { class: 'pj-sheet-wrap' },
+      el('button', { class: 'pj-sheet-scrim', type: 'button', 'aria-label': 'Close the project list', onclick: closeSheet }),
+      el('div', { class: 'pj-sheet', role: 'dialog', 'aria-label': 'Switch project' }, el('div', { class: 'pj-sheet-grip', 'aria-hidden': 'true' }), el('h4', { text: 'Open projects' }),
+        ...(rows.length ? rows : [el('p', { class: 'pj-muted', text: 'None open yet.' })]),
+        el('button', { class: 'pj-btn', type: 'button', text: '+ Open another project', onclick: (e) => { closeSheet(); togglePicker(switchEl); } }),
+        el('a', { class: 'pj-btn', href: '#/chat', text: 'Main chat', onclick: closeSheet })));
+    document.body.append(sheet); switchEl.setAttribute('aria-expanded', 'true');
+    sheet.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeSheet(); switchEl.focus(); } });
+    sheet.querySelector('.pj-sheet-pick, .pj-btn')?.focus();
+  }
+  const SEGS = [['chat', 'Chat'], ['work', 'Work'], ['repo', 'Repo'], ['more', 'More']];
+  function paintSeg() {
+    if (!segEl || !bodyEl) return;
+    const p = byId(st.active), waiting = p ? jobsOf(p.id).filter((j) => j.card && !ENDED.includes(j.state)).length : 0;
+    segEl.replaceChildren(...SEGS.map(([k, label]) => el('button', { type: 'button', 'aria-pressed': String(k === st.seg), text: k === 'work' && waiting ? `${label} · ${waiting}` : label, onclick: () => setSeg(k) })));
+    bodyEl.dataset.seg = st.seg; // phone CSS shows the chat or the panes by this
+  }
+  function setSeg(k) {
+    st.seg = k;
+    if (st.active) { if (k === 'work' || k === 'repo') st.pane[st.active] = k; else if (k === 'more' && ['work', 'repo'].includes(st.pane[st.active] ?? 'work')) st.pane[st.active] = 'preview'; }
+    save(); paintSeg(); paintPanebar(); paintPane();
+  }
+
   // ---- the strip on Chatting: projects that need you (a job waiting on a card), wherever their tab is
   function paintNeeds() {
     const host = document.getElementById('view-chat'); if (!host) return;
@@ -147,13 +189,16 @@
   function build(viewEl) {
     view = viewEl;
     tabsEl = el('div', { class: 'pj-tabs', role: 'tablist', 'aria-label': 'Open projects' });
+    switchEl = el('button', { class: 'pj-switch', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: openSheet });
+    segEl = el('div', { class: 'pj-seg', role: 'group', 'aria-label': 'Show' });
     chatCol = el('div', { class: 'pj-chat' });
     panebar = el('div', { class: 'pj-panebar', role: 'group', 'aria-label': 'Project panes' });
     paneEl = el('div', { class: 'pj-pane' });
     panesEl = el('div', { class: 'pj-panes' }, panebar, paneEl);
     root = el('div', { class: 'pj-root', style: 'display:contents' }, tabsEl, el('p', { class: 'pj-note', role: 'status', hidden: true }),
       el('div', { class: 'pj-empty', hidden: true }, el('h3', { text: 'No projects open' }), el('p', { class: 'pj-muted', text: 'Press + to open one, or say "open the rental project" in Chatting. Closed tabs keep their jobs running.' })),
-      el('div', { class: 'pj-body' }, chatCol, panesEl));
+      el('div', { class: 'pj-phonebar' }, switchEl, segEl),
+      bodyEl = el('div', { class: 'pj-body', 'data-seg': st.seg }, chatCol, panesEl));
     view.replaceChildren(root);
   }
 
@@ -167,7 +212,7 @@
       if (st.active) window.neon?.dock(chatCol);
       clearInterval(timer); timer = setInterval(refresh, POLL_MS);
     },
-    hide() { visible = false; closePicker(); clearInterval(timer); timer = setInterval(refresh, POLL_MS * 6); },
+    hide() { visible = false; closePicker(); closeSheet(); clearInterval(timer); timer = setInterval(refresh, POLL_MS * 6); },
     open: (id) => { location.hash = `#/projects?p=${encodeURIComponent(id)}`; },
   };
   // web/overlay.js: which project's conversation the chat panel shows (only while the Projects tab is on screen with a project open).

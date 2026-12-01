@@ -466,3 +466,43 @@
 .pj-pick .grow { flex: 1; min-width: 0; }
 .projects-view [hidden] { display: none !important; }
 .pj-pane h3 { margin: 4px 0 0; font-size: 15px; }
+
+/* Phone layout for the Projects tab. */
+/* Bottom sheet and phone bar styles. */
+
+.pj-phonebar { display: none; }
+
+.pj-sheet-wrap { position: fixed; inset: 0; z-index: 40; }
+.pj-sheet-scrim { position: absolute; inset: 0; border: 0; padding: 0; background: rgba(0,0,0,.4); cursor: pointer; }
+.pj-sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 75vh; overflow: auto; background: var(--panel); border-radius: 16px 16px 0 0; padding: 8px 14px calc(16px + var(--sab, 0px)); display: flex; flex-direction: column; gap: 8px; box-shadow: 0 -8px 24px rgba(0,0,0,.2); }
+.pj-sheet-grip { width: 36px; height: 4px; border-radius: 99px; background: var(--line); align-self: center; margin: 4px 0 6px; }
+.pj-sheet h4 { margin: 0; font-size: 12px; color: var(--muted); }
+.pj-sheet-row { display: flex; align-items: center; gap: 4px; background: var(--panel2); border-radius: 10px; padding-right: 4px; }
+.pj-sheet-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 10px 12px; border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.pj-sheet-pick .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.pj-sheet .pj-btn { min-height: 44px; display: flex; align-items: center; justify-content: center; text-decoration: none; }
+.pj-sheet .pj-x { width: 40px; height: 40px; margin-right: 0; }
+
+@media (max-width: 999px) {
+  .pj-tabs { display: none; }
+  .pj-phonebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel2); flex-shrink: 0; }
+  .pj-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; max-width: 60%; padding: 6px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); color: var(--fg); font: inherit; font-weight: 600; cursor: pointer; }
+  .pj-switch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pj-chev { color: var(--muted); font-size: 12px; }
+  .pj-seg { display: flex; gap: 4px; margin-left: auto; }
+  .pj-seg button { min-height: 40px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; cursor: pointer; }
+  .pj-seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .pj-body { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 8px; gap: 8px; grid-template-rows: none; }
+  .pj-chat, .pj-panes { flex: 1; min-height: 0; }
+  .pj-body[data-seg="chat"] .pj-panes { display: none; }
+  .pj-body:not([data-seg="chat"]) .pj-chat { display: none; }
+  .pj-body[data-seg="work"] .pj-panebar, .pj-body[data-seg="repo"] .pj-panebar { display: none; }
+  .pj-body[data-seg="more"] .pj-panebar button[data-k="work"], .pj-body[data-seg="more"] .pj-panebar button[data-k="repo"] { display: none; }
+  .projects-view { overflow: hidden; min-height: 0; }
+}
+
+@media (max-width: 720px) {
+  body.fill .projects-view { flex: 1 1 0; min-height: 0; height: auto; }
+  .pj-picker { left: 12px !important; width: calc(100vw - 24px); }
+  .pj-seg button { padding: 6px 8px; }
+}
