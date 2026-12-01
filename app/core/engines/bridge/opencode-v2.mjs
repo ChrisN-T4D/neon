@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createTranslator, createSseParser } from './opencode-events.mjs';
 
 const send = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -142,7 +143,9 @@ async function main() {
     }
     translator.setSession(sessionID);
     send({ kind: 'started', thread: sessionID, live: !!events });
-    await api('POST', `/session/${sessionID}/prompt`, { text: start.prompt, ...(start.model ? { model: start.model } : {}), delivery: 'steer' });
+    // This turn's images (the runner sends them only on the local model) go to OpenCode as data: URIs; it hands them to the model as image input.
+    const files = (start.attachments ?? []).map((file) => ({ uri: `data:${file.mime};base64,${readFileSync(file.path).toString('base64')}`, name: file.name }));
+    await api('POST', `/session/${sessionID}/prompt`, { text: start.prompt, ...(files.length ? { files } : {}), ...(start.model ? { model: start.model } : {}), delivery: 'steer' });
     readyResolve();
     do {
       await waitIdle();
