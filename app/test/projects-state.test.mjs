@@ -40,10 +40,11 @@ test('One dirty file says "1 uncommitted file"; zero says "no uncommitted change
   const result1 = await state1('rental');
   assert.ok(result1.includes('1 uncommitted file'));
 
-  const devices0 = fakeDevices({ ok: true, code: 0, output: 'main\n0\nabc x (now)' });
+  const devices0 = fakeDevices({ ok: true, code: 0, output: 'main\n0\nabc x (now)\n' });
   const state0 = createProjectState({ registry, devices: devices0, jobs: () => [], goals, now: () => NOW });
   const result0 = await state0('rental');
   assert.ok(result0.includes('no uncommitted changes'));
+  assert.equal(result0.split('\n')[0], 'Repo: mainhost:/home/owner/mre-custom, branch main, no uncommitted changes, last commit abc x (now).'); // real git output ends with a newline
 });
 
 test('A path with a single quote is quoted for sh', async () => {

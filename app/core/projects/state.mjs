@@ -24,7 +24,7 @@ export function createProjectState({ registry, devices, jobs = () => [], goals =
         const res = await devices.runCommand(p.home.device, command, { approved: true, timeout: timeoutMs });
         if (res && res.ok) {
           const stdout = String(res.output ?? '').split('\n[stderr]\n')[0];
-          const parts = stdout.split('\n');
+          const parts = stdout.trim().split('\n').map((l) => l.trim()); // git ends its output with a newline
           const branch = parts[0] ?? '';
           const dirtyRaw = parts[1] ?? '0';
           const lastCommit = parts.slice(2).join('\n') || '';
