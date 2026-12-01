@@ -219,7 +219,7 @@ body.bare .tabs { display: none; }
      column (body.fill, set by shell.js), so there is no height arithmetic and no blank strip. */
   html:has(body.fill) {
     height: 100%;
-    overflow: hidden;
+    overflow: clip;
     overscroll-behavior: none;
   }
   body.fill {
@@ -229,7 +229,7 @@ body.bare .tabs { display: none; }
     height: 100dvh;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow: clip;
     overscroll-behavior: none;
     padding-bottom: calc(var(--bar-h) + var(--sab));
   }

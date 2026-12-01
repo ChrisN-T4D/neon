@@ -498,7 +498,7 @@
   .pj-body:not([data-seg="chat"]) .pj-chat { display: none; }
   .pj-body[data-seg="work"] .pj-panebar, .pj-body[data-seg="repo"] .pj-panebar { display: none; }
   .pj-body[data-seg="more"] .pj-panebar button[data-k="work"], .pj-body[data-seg="more"] .pj-panebar button[data-k="repo"] { display: none; }
-  .projects-view { overflow: hidden; min-height: 0; }
+  .projects-view { overflow: clip; min-height: 0; }
 }
 
 @media (max-width: 720px) {

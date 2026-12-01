@@ -566,7 +566,7 @@
       if (docked) { docked = null; panel.classList.remove('docked'); document.body.append(panel); }
       setOpen(true);
     },
-    dock(container) { docked = container; panel.classList.add('docked'); panel.hidden = false; bubble.hidden = true; container.append(panel); updateDocumentScope(); ta.focus(); markRead(); scrollEnd(); },
+    dock(container) { docked = container; panel.classList.add('docked'); panel.hidden = false; bubble.hidden = true; container.append(panel); updateDocumentScope(); ta.focus({ preventScroll: true }); markRead(); scrollEnd(); },
     undock() { if (!docked) return; docked = null; panel.classList.remove('docked'); document.body.append(panel); panel.hidden = !st.open; bubble.hidden = st.open; if (st.open) place(); },
   };
   panel.hidden = !st.open; bubble.hidden = st.open; if (st.open) place();
