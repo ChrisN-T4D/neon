@@ -86,6 +86,18 @@ export function register({ projectGrants = null, devices, asks, home, credential
       const w = await devices.writeFile(a.device, n, a.content, { by: caller.user, lift: liftOf(caller) }); log(caller, 'write_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
       return { text: `Wrote ${w.bytes} bytes to ${a.device}:${n}. ${w.backedUp ? 'The previous version is backed up.' : 'It is a new file.'} To undo: undo_change with id ${w.undoId}.` };
     });
+  add('edit_file', 'Edit part of an existing text file on a device by replacing an exact snippet (old_text -> new_text), without rewriting the whole file. Keeps a backup (use undo_change with the returned id to restore it). Same path rules and approval cards as write_file.',
+    { device: dev, path: { type: 'string' }, old_text: { type: 'string', description: 'Exact text currently in the file to replace (must be unique unless replace_all is true)' }, new_text: { type: 'string', description: 'Replacement text' }, replace_all: { type: 'boolean', description: 'Replace every occurrence (default false)' }, reason: { type: 'string' } }, ['device', 'path', 'old_text', 'new_text'],
+    async (a, caller) => {
+      if (typeof a.old_text !== 'string' || !a.old_text.length || a.old_text.length > 500_000) bad('old_text must be a non-empty string under 500 KB');
+      if (typeof a.new_text !== 'string' || a.new_text.length > 500_000) bad('new_text must be a string under 500 KB');
+      let n; try { n = pathRules(a.path, caller, a.device); } catch (e) { if (e.studentRule) { if (a.old_text.length + a.new_text.length > 100000) bad('edit must be under 100 KB for an override card'); const r = await approve(caller, 'edit_file', { device: a.device, path: a.path, old_text: a.old_text, new_text: a.new_text, replace_all: !!a.replace_all, reason: a.reason, studentOverride: true }, null); log(caller, 'edit_file', 'student-override', `${a.device}:${a.path}`, 'asked', { askId: r.ev.id }); return { text: `That path matched the student-data rule (only a guess from the name); the user's approval on the card is the override. ${r.text}`, ev: r.ev }; } throw e; }
+      devices.known().includes(a.device) || bad(`unknown device '${a.device}'`);
+      const safe = infoOf(a.device, n).safeWrite;
+      if (!caller.pipeline && ((!safe && !elevation?.active('unattended')) || caller.forceAsk)) { const off = await writeOff(a.device); if (off) bad(off); if (a.old_text.length + a.new_text.length > 100000) bad('that location needs approval and the edit is over 100 KB; make a smaller edit or ask the user'); const r = await approve(caller, 'edit_file', { device: a.device, path: n, old_text: a.old_text, new_text: a.new_text, replace_all: !!a.replace_all, reason: a.reason }, null); log(caller, 'edit_file', 'risky', `${a.device}:${n}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
+      const w = await devices.editFile(a.device, n, a.old_text, a.new_text, { replaceAll: !!a.replace_all, by: caller.user, lift: liftOf(caller) }); log(caller, 'edit_file', 'safe', `${a.device}:${n}`, 'ok', { undoId: w.undoId });
+      return { text: `Edited ${a.device}:${n} (${w.replacements} replacement${w.replacements === 1 ? '' : 's'}, ${w.bytes} bytes). The previous version is backed up. To undo: undo_change with id ${w.undoId}.` };
+    });
   add('undo_change', 'Undo a write_file by its undo id (restores the backup, or removes a file that was new).', { undoId: { type: 'string' } }, ['undoId'],
     async (a, caller) => { const r = await devices.undoWrite(String(a.undoId)); log(caller, 'undo_change', 'safe', String(a.undoId), 'ok'); return { text: `Restored ${r.restored} from ${r.from}.` }; });
 

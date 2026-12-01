@@ -114,10 +114,10 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       const at = { scoping: 0, fixing: 1, fix_checking: 2, fix_reviewing: 2, awaiting_diff_card: 3, shipping: 3, done: 4 }[job.state] ?? 0;
       return ['Size the fix', 'Make the change', 'Checks', 'Your OK'].map((text, i) => ({ text: i === 0 ? `Fix ${short(job.id)}: ${text}` : text, status: i < at ? 'done' : i === at ? 'doing' : 'todo' }));
     }
-    const status = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : 'todo');
+    const status = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing', 'committing'].includes(s.state) ? 'doing' : 'todo');
     const cfg = store.at(job.pipelineVersion) ?? store.get().config;
     return [{ text: `Job ${short(job.id)}`, status: FINAL.includes(job.state) ? 'done' : 'doing' },
-      ...job.steps.map((s) => ({ text: `${s.title} · ${s.state === 'skipped' ? 'skipped' : cfg.roles[s.currentRole]?.name ?? s.currentRole}${s.state === 'reviewing' ? ' (in review)' : s.state === 'checking' ? ' (checks)' : ''}`, status: status(s) })),
+      ...job.steps.map((s) => ({ text: `${s.title} · ${s.state === 'skipped' ? 'skipped' : cfg.roles[s.currentRole]?.name ?? s.currentRole}${s.state === 'reviewing' ? ' (in review)' : s.state === 'checking' ? ' (checks)' : s.state === 'committing' ? ' (committing)' : ''}`, status: status(s) })),
       ...(job.steps.length ? [{ text: 'Final checks and sign-off', status: job.state === 'accepting' ? 'doing' : ['awaiting_ship_card', 'shipping', 'done'].includes(job.state) ? 'done' : 'todo' }] : [])];
   }
   const showRow = (job) => {

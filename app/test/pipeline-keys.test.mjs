@@ -54,7 +54,8 @@ async function world(t) {
   const devices = { known: () => ['neon', 'mainhost'], activeDevice: () => 'neon', homeOf: () => '/home/owner',
     runCommand: async (d, c, o = {}) => { ran.push(`${d}: ${c}`); if (o.lift) lifts.push(['run', o.lift]); return { ok: true, code: 0, output: 'pass 3' }; },
     readFile: async (d, p, o = {}) => { if (o.lift) lifts.push(['read', o.lift]); return `contents of ${p}`; }, listDir: async () => 'a\nb',
-    writeFile: async (d, p, content, o = {}) => { wrote.push(`${d}:${p}`); if (o.lift) lifts.push(['write', o.lift]); return { bytes: content.length, backedUp: false, undoId: 'u1' }; }, undoWrite: async () => ({}) };
+    writeFile: async (d, p, content, o = {}) => { wrote.push(`${d}:${p}`); if (o.lift) lifts.push(['write', o.lift]); return { bytes: content.length, backedUp: false, undoId: 'u1' }; },
+    editFile: async (d, p, oldText, newText, o = {}) => { wrote.push(`edit:${d}:${p}`); if (o.lift) lifts.push(['edit', o.lift]); return { bytes: newText.length, backedUp: true, undoId: 'u2', replacements: 1 }; }, undoWrite: async () => ({}) };
   const asks = new Asks({ dir, executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x' }) });
   const gateway = createGateway({ devices, ha: null, upstreams: {}, asks, home: '/home/owner' });
   const keyring = createKeyring(), runs = [], cards = [];
@@ -107,18 +108,22 @@ test('/mcp/shell with a worker key: the fence holds through the real gateway; a 
   await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const key = w.last('work').key, root = `/home/owner/neon-jobs/${id}`;
   const tools = (await w.rpc(key, 'tools/list')).body.result.tools.map((x) => x.name);
-  assert.ok(['write_file', 'run_command', 'submit_result', 'read_file'].every((x) => tools.includes(x)));
+  assert.ok(['write_file', 'edit_file', 'run_command', 'submit_result', 'read_file'].every((x) => tools.includes(x)));
   assert.ok(!tools.includes('submit_plan') && !tools.includes('sandbox_run') && !tools.includes('undo_change'));
   // A card waiting in the main chat for Codex pauses the main chat's Codex, not this job's Codex worker.
   w.asks.buildQuestion({ question: 'Which colour?' }, { user: 'codex', kind: 'agent', class: 'cloud' });
   assert.match((await w.call('main-codex', 'read_file', { device: 'mainhost', path: '/home/owner/a' })).text, /waiting|paused|answer/i);
   const write = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/src/greet.js`, content: 'export const greet = (n) => `Hello, ${n}!`;\n' });
   assert.equal(write.isError, false, write.text); assert.deepEqual(w.wrote, [`mainhost:${root}/src/greet.js`]);
+  const edit = await w.call(key, 'edit_file', { device: 'mainhost', path: `${root}/src/greet.js`, old_text: 'Hello', new_text: 'Hi' });
+  assert.equal(edit.isError, false, edit.text); assert.ok(w.wrote.includes(`edit:mainhost:${root}/src/greet.js`));
+  const outsideEdit = await w.call(key, 'edit_file', { device: 'mainhost', path: `${root}/package.json`, old_text: 'a', new_text: 'b' });
+  assert.equal(outsideEdit.isError, true); assert.match(outsideEdit.text, /package.json isn't one of this step's files/);
   const outside = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/package.json`, content: '{}' });
   assert.equal(outside.isError, true); assert.match(outside.text, /package.json isn't one of this step's files/);
   const escape = await w.call(key, 'write_file', { device: 'mainhost', path: '/home/owner/.bashrc', content: 'x' });
   assert.match(escape.text, /outside this job's worktree/);
-  assert.equal(w.wrote.length, 1, 'nothing else was written');
+  assert.equal(w.wrote.length, 2, 'nothing else was written');
   const cmd = await w.call(key, 'run_command', { device: 'mainhost', command: 'node --test test/greet.test.js' });
   assert.equal(cmd.isError, false, cmd.text); assert.deepEqual(w.ran, [`mainhost: cd '${root}' && node --test test/greet.test.js`]);
   assert.match((await w.call(key, 'run_command', { device: 'mainhost', command: 'git push origin main' })).text, /only this step's own check commands may run/);

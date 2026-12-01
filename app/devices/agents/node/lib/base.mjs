@@ -55,7 +55,11 @@ export function protectedWhy(text, lift = null, { command = false } = {}) {
 export const protectedText = (why, said) => `${said} (${why === 'name'
   ? 'its name rule: the words token, secret, credential or password in a file name, or anywhere in a command after its last "/". A pipeline job can have it lifted for exact paths on its permissions card'
   : 'keys, .env, .ssh, credential stores and similar: no card lifts this'})`;
-export const redact = (t) => String(t).replace(/(authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[A-Za-z0-9._~+\/=-]{8,}/gi, '$1***').replace(/((?:token|secret|passw(?:or)?d|api[_-]?key|credential)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?)[^\s"',;]{8,}/gi, '$1***').replace(/\b(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, '***');
+const CODE_EXPR = /^\$(?:\{|\(|[A-Za-z_][A-Za-z0-9_]*)|^[A-Za-z_$][A-Za-z0-9_$]*(?:\(|\?\.|\.[A-Za-z_$]|\[)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+!?$|^(?:undefined|null|true|false|boolean|string|number|unknown|Record<|Promise<|Array<)|^\{\{[A-Za-z0-9_.-]+\}\}$|^<[^>\s]+>$/;
+const QUOTED_VAR = /^\$(?:\{[A-Za-z_][A-Za-z0-9_.:-]*\}|[A-Za-z_][A-Za-z0-9_]*)(?:\/[^\s"']*)?$|^\$\(|^\{\{[A-Za-z0-9_.-]+\}\}$/;
+const NON_SECRET_KEY = /(?:_?(?:pattern|regex|regexp|label|placeholder|title|hint|help|message|error|desc|description|header|type|mode|enabled|disabled|set|present|status|count|length|field|column|param|arg|flag|option|name|names|var|env|file|path))$/i;
+const maskAssign = (m, pre, key, q, val) => (NON_SECRET_KEY.test(key) || (q ? QUOTED_VAR.test(val) : CODE_EXPR.test(val)) ? m : `${pre}***`);
+export const redact = (t) => String(t).replace(/(authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[A-Za-z0-9._~+\/=-]{8,}/gi, '$1***').replace(/(((?:token|secret|passw(?:or)?d|api[_-]?key|credential)[A-Za-z0-9_]*)["']?\s*[:=]\s*(["']?))([^\s"',;]{8,})/gi, maskAssign).replace(/\b(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, '***');
 export const cap = (s, raw = false) => { s = raw ? String(s) : redact(s); return s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n… cut at ${MAX_OUT} characters` : s; };
 // The containers run commands with a minimal environment; a paired PC keeps its user's own (its PATH finds the user's tools).
 export const SAFE_ENV = { PATH: '/usr/local/bin:/usr/bin:/bin', HOME, LANG: 'C.UTF-8', USER: process.env.USER || 'neon' };

@@ -343,7 +343,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     return passStep(job, s);
   }
   async function passStep(job, s) {
-    await ports.stepPassed?.({ job: snapshot(job), step: { id: s.id, title: s.title, files: s.files } });
+    s.state = 'committing'; save(job); tell(job, { type: 'step' });
+    try { await ports.stepPassed?.({ job: snapshot(job), step: { id: s.id, title: s.title, files: s.files } }); }
+    catch (e) { return block(job, `Step ${s.id} passed checks and review, but committing failed: ${e.message}`, { resume: 'commit', step: s.id }); }
     s.state = 'passed'; s.guidance = null; event(job, 'passed', { step: s.id }); save(job); tell(job, { type: 'step' });
     return next(job);
   }
@@ -506,7 +508,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       job.counters.adjustGrants = (job.counters.adjustGrants ?? 0) + 1; // the user asked: one more
     }
     stopRun(job);
-    for (const st of job.steps) if (['running', 'checking', 'reviewing'].includes(st.state)) st.state = 'pending'; // nothing is running now; it runs again after the adjustment
+    for (const st of job.steps) if (['running', 'checking', 'reviewing', 'committing'].includes(st.state)) st.state = 'pending'; // nothing is running now; it runs again after the adjustment
     job.counters.adjustments = n + 1; job.counters.adaptRetries = 0; job.adaptTrigger = trigger; job.blocked = null;
     job.grant.scope ??= scopeOf({ steps: job.steps }); job.grant.programs ??= [...programsOfAll(job.grant.commands ?? [])]; // jobs approved before this existed
     to(job, 'adapting', head(triggerText(trigger), 200));
@@ -766,6 +768,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         // raised before 2026-12-01 has resume 'adapt'; its reason says what it was.)
         if (askedBlock(b)) { for (const st of job.steps) if (st.state === 'pending') st.roleAttempts = 0; to(job, 'executing', 'the owner asked to carry on with the plan as it stands'); return next(job); }
         if (b.resume === 'adapt') return adapt(job, job.adaptTrigger ?? { kind: 'user', text: b.reason }, { by: 'owner' });
+        if (b.resume === 'commit') { const s = stepOf(job, b.step); to(job, 'executing', 'the owner asked to retry the commit'); return passStep(job, s); }
         if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', 'the owner asked to try again'); return next(job); }
         if (b.resume === 'accept') { job.state = 'executing'; return accept(job); }
         if (b.resume === 'ship') return ship(job);
@@ -841,7 +844,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     switch (job.state) { // nothing was going: start again from the state the job is in
       case 'planning': return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, promotedFrom: job.promotedFrom } });
       case 'replanning': { const s = stepOf(job, job.replanOf); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, repo: job.repo, replan: { step: { id: s.id, kind: s.kind, title: s.title, spec: s.spec, files: s.files }, defects: s.defects } } }); }
-      case 'executing': { const s = job.steps.find((x) => x.state === 'checking' || x.state === 'reviewing'); if (s) { s.state = 'checking'; save(job); return checkStep(job, s, null); } return next(job); }
+      case 'executing': { const c = job.steps.find((x) => x.state === 'committing'); if (c) return passStep(job, c); const s = job.steps.find((x) => x.state === 'checking' || x.state === 'reviewing'); if (s) { s.state = 'checking'; save(job); return checkStep(job, s, null); } return next(job); }
       case 'accepting': return accept(job);
       case 'adapting': return job.pendingAdjust ? confirmOrApply(job) : adapt(job, job.adaptTrigger ?? { kind: 'user', text: 'Neon restarted while the plan was being adjusted' });
       case 'scoping': return dispatch(job, 'scope', { role: job.fix.role, task: { request: job.request } });
@@ -871,7 +874,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
   function statusOf(job) {
     const cfg = cfgOf(job), r = job.run && job.run.id !== 'interrupted' ? job.run : null, role = r ? cfg.roles[r.role] : null;
-    const cur = job.steps.find((s) => ['running', 'checking', 'reviewing'].includes(s.state));
+    const cur = job.steps.find((s) => ['running', 'checking', 'reviewing', 'committing'].includes(s.state));
     return { id: job.id, lane: job.lane, state: job.state, local: !!job.local, title: head(job.plan?.goal ?? job.request?.text, 160), createdAt: job.createdAt, updatedAt: job.updatedAt,
       run: r ? { purpose: r.purpose, role: role?.name ?? r.role, engine: ENGINES[role?.engine]?.label ?? role?.engine ?? null, local: ENGINES[role?.engine]?.cls === 'local', model: (r.standin ? role?.standin : role?.model) ?? null,
         startedAt: r.startedAt, calls: r.calls ?? 0, lastTool: r.lastTool ?? null, lastAt: r.lastAt ?? null, rejected: r.badSubmits ?? 0, lastRejection: r.lastErrors?.[0] ? head(r.lastErrors[0], 300) : null } : null,

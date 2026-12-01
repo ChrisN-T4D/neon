@@ -59,6 +59,17 @@ test('a job\'s permission lift: only the name rule, only the exact paths approve
     await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: file }), /protected on this device \(its name rule/, 'without the lift the name rule holds, and says it is the name rule');
     assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 1;\n');
     assert.equal((await t.hub.call('lab-node', 'write_file', { path: file, content: 'export default 2;\n', lift })).bytes, 18);
+    // Surgical edit_file honours the same protected-path lift, keeps a backup, and refuses missing/ambiguous targets.
+    const ed = await t.hub.call('lab-node', 'edit_file', { path: file, old_text: 'default 2', new_text: 'default 3', lift });
+    assert.equal(ed.replacements, 1); assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 3;\n');
+    await t.hub.call('lab-node', 'undo', { undoId: ed.undoId });
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 2;\n', 'edit_file undo restores previous content');
+    await assert.rejects(() => t.hub.call('lab-node', 'edit_file', { path: file, old_text: 'not-here', new_text: 'x', lift }), /old_text was not found/);
+    await assert.rejects(() => t.hub.call('lab-node', 'edit_file', { path: file, old_text: 'default 2', new_text: 'x' }), /name rule/, 'edit_file without lift is still refused on protected paths');
+    const dup = join(root, 'dup.txt'); writeFileSync(dup, 'foo\nfoo\n');
+    await assert.rejects(() => t.hub.call('lab-node', 'edit_file', { path: dup, old_text: 'foo', new_text: 'bar' }), /matched 2 places/);
+    assert.equal((await t.hub.call('lab-node', 'edit_file', { path: dup, old_text: 'foo', new_text: 'bar', replace_all: true })).replacements, 2);
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: dup })).text, 'bar\nbar\n');
     await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: join(root, 'webapps', 'src', 'token.js'), lift }), /name rule/, 'a path the card didn\'t name');
     const outside = join(t.agentHome, 'other', 'webapps', 'src', 'ChangePasswordForm.js'); mkdirSync(join(t.agentHome, 'other', 'webapps', 'src'), { recursive: true }); writeFileSync(outside, 'secret');
     await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: outside, lift }), /name rule/, 'the same relative path outside the job copy');

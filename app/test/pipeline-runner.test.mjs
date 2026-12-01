@@ -1057,3 +1057,22 @@ test('ask_user does not consume the job\'s adjustment budget', async (t) => {
   assert.equal(w.job(id).state, 'adapting');
   assert.equal(w.job(id).counters.adjustments, 1);
 });
+
+test('commit failure after checks and review pass: Retry retries only git commit without re-running worker or reviewer (job-b37d458dc6)', async (t) => {
+  let failCommit = true, commits = 0;
+  const w = world({ ports: { stepPassed: async () => { commits += 1; if (failCommit) throw new Error('index.lock exists'); } } }); t.after(w.cleanup);
+  const id = await approved(w);
+  await hand(w, id, w.last('work'), 'submit_result', { summary: 'added greet' });
+  await hand(w, id, w.last('review'), 'submit_review', { verdict: 'pass', defects: [] });
+  assert.equal(w.job(id).state, 'blocked');
+  assert.equal(w.job(id).steps[0].state, 'committing');
+  assert.match(w.card().data.reason, /Step s1 passed checks and review, but committing failed: index\.lock exists/);
+  const worksBefore = w.runs.filter((r) => r.purpose === 'work').length;
+  const reviewsBefore = w.runs.filter((r) => r.purpose === 'review').length;
+  failCommit = false;
+  await answer(w, id, 'retry');
+  assert.equal(commits, 2, 'only the commit was retried');
+  assert.equal(w.runs.filter((r) => r.purpose === 'work' && r.step === 's1').length, worksBefore, 'step s1 was not re-coded');
+  assert.equal(w.runs.filter((r) => r.purpose === 'review').length, reviewsBefore, 'step s1 was not re-reviewed');
+  assert.deepEqual([w.job(id).steps[0].state, w.last('work').step], ['passed', 's2']);
+});

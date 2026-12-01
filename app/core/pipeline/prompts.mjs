@@ -60,7 +60,7 @@ Read the code you need first. Then call submit_plan. If it is rejected, fix the 
       const s = task.step, cmds = s.checks.filter((c) => c.type === 'command').map((c) => c.run);
       const system = `${COMMON}\n\nYou are the ${role.name}. You do one step of a plan.`;
       return { system, prompt: `Step ${s.id}: ${s.title}\n\n${s.spec}\n\n${where}
-Files you may change (write the FULL new contents with write_file, device ${task.device}):
+Files you may change (prefer edit_file for surgical edits to existing files; use write_file for new files or full rewrites, device ${task.device}):
 ${list(s.files.map((f) => `${task.root}/${f}`))}
 Commands you may run with run_command (device ${task.device}; they run from the repo root): ${cmds.length ? cmds.join(' | ') : 'none'}${task.credentials?.length ? `\nService credentials the user approved for this job (run_command with \`credential\`, the exact command, ${'device'} as shown; nothing else runs with them):\n${list(task.credentials.map((c) => `${c.name}${c.device ? ` on ${c.device}` : ''}: ${c.commands.join(' | ')}`))}` : ''}
 Read anything you need with read_file and list_dir. Neon runs the step's checks itself after you hand in: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}.
@@ -71,7 +71,7 @@ When the change is written, call submit_result with a short summary, then end yo
     case 'fix': {
       const system = `${COMMON}\n\nYou are the fixer. You make one small change, limited to the files you declared.`;
       return { system, prompt: `Make this quick fix: ${task.request.text}\n\nYou declared: ${task.scope.change}\n${where}
-Files you may change (write the FULL new contents with write_file, device ${task.device}):
+Files you may change (prefer edit_file for surgical edits to existing files; use write_file for new files or full rewrites, device ${task.device}):
 ${list(task.scope.files.map((f) => `${task.root}/${f}`))}
 Commands you may run: ${task.commands.length ? task.commands.join(' | ') : 'none'} (Neon runs them itself afterwards too).
 Keep it small: going past the declared files or about ${task.scope.est_lines} lines turns the fix into a job.${defectsText(task.defects)}

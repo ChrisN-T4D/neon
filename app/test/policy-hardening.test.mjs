@@ -53,7 +53,8 @@ test('redact masks secrets by shape and by the name beside them, and leaves look
   ];
   for (const [text, secret] of masked) { const r = redact(text); assert.ok(!r.includes(secret), `${text.slice(0, 40)} -> ${r}`); assert.match(r, /\*\*\*/); }
   assert.equal(redact('postgres://shop:s3cretpassw0rd@db.example:5432/shop'), 'postgres://shop:***@db.example:5432/shop', 'the host and database stay readable');
-  for (const same of ['see https://example.com:8080/path@x and git@github.com:u/r.git', 'primary_key = 42', 'monkey: abcdefghijklmnop', 'regex: /-----BEGIN PRIVATE KEY-----/', 'http://host:8080/ok', 'cookie settings: none here', 'deployment 3f2a1b9c-aaaa-bbbb-cccc-1234567890ab is SUCCESS']) assert.equal(redact(same), same, same);
+  for (const same of ['see https://example.com:8080/path@x and git@github.com:u/r.git', 'primary_key = 42', 'monkey: abcdefghijklmnop', 'regex: /-----BEGIN PRIVATE KEY-----/', 'http://host:8080/ok', 'cookie settings: none here', 'deployment 3f2a1b9c-aaaa-bbbb-cccc-1234567890ab is SUCCESS',
+    'ntfyToken: Crypto.encrypt(text(body.ntfyToken, 4000))', 'haToken = process.env.HA_TOKEN', 'secretAccessKey: S3_SECRET_ACCESS_KEY!', 'landlord_password=$(openssl rand -hex 20)', 'export HARNESS_SECRETS_FILE="${TMPDIR}/secrets"', 'AUTHELIA_JWT_SECRET_FILE=/secrets/jwt_secret', 'credential_pattern="(password|secret|token)"', 'ntfyTokenSet: Boolean(realm.ntfyToken)']) assert.equal(redact(same), same, same);
 });
 
 test('redact stays fast on long unbroken input (no quadratic patterns)', () => {

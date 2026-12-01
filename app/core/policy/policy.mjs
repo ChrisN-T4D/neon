@@ -109,14 +109,21 @@ export const pausedText = (kind) => `Paused: waiting for the user to ${kind === 
 // Redact obvious secrets from anything returned to a model. This is the last line of defence, after the path rules: it masks what LOOKS like a secret by
 // shape or by the name next to it. (The credential broker, gateway/credentials.mjs, additionally blanks the exact values it resolved.) Every pattern is
 // anchored on a literal or a word boundary, so a long unbroken run of word characters cannot make it quadratic.
+// Source-code expressions (function calls, property lookups, $VAR / ${VAR} / $(cmd), TS types, and non-secret metadata names like *_pattern or *_file)
+// are left readable so workers reading code through the gateway don't see stars over code they need to edit.
+const CODE_EXPR = /^\$(?:\{|\(|[A-Za-z_][A-Za-z0-9_]*)|^[A-Za-z_$][A-Za-z0-9_$]*(?:\(|\?\.|\.[A-Za-z_$]|\[)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+!?$|^(?:undefined|null|true|false|boolean|string|number|unknown|Record<|Promise<|Array<)|^\{\{[A-Za-z0-9_.-]+\}\}$|^<[^>\s]+>$/;
+const QUOTED_VAR = /^\$(?:\{[A-Za-z_][A-Za-z0-9_.:-]*\}|[A-Za-z_][A-Za-z0-9_]*)(?:\/[^\s"']*)?$|^\$\(|^\{\{[A-Za-z0-9_.-]+\}\}$/;
+const NON_SECRET_KEY = /(?:_?(?:pattern|regex|regexp|label|placeholder|title|hint|help|message|error|desc|description|header|type|mode|enabled|disabled|set|present|status|count|length|field|column|param|arg|flag|option|name|names|var|env|file|path))$/i;
+const maskAssign = (m, pre, key, q, val) => (NON_SECRET_KEY.test(key) || (q ? QUOTED_VAR.test(val) : CODE_EXPR.test(val)) ? m : `${pre}***`);
+
 export function redact(text) {
   return String(text)
     .replace(/(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)\s*[A-Za-z0-9+\/=\r\n]{30,}(?:-----END [A-Z0-9 ]*PRIVATE KEY-----)?/g, '$1 *** (key body removed)')
     .replace(/(authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[A-Za-z0-9._~+\/=-]{8,}/gi, '$1***')
     .replace(/((?:set-)?cookie["']?\s*:\s*)[^\r\n]{8,}/gi, '$1***')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:@\/]*:)[^\s@\/]+(@)/gi, '$1***$2') // scheme://user:PASSWORD@host (database and repo URLs)
-    .replace(/((?:token|secret|passw(?:or)?d|api[_-]?key|bearer|credential)[A-Za-z0-9_]*["']?\s*[:=]\s*["']?)[^\s"',;]{8,}/gi, '$1***')
-    .replace(/(\b[A-Za-z0-9_]{0,60}_(?:key|pwd|pass|auth|dsn|api|secret)["']?\s*[:=]\s*["']?)[^\s"',;]{12,}/gi, '$1***') // MY_KEY=..., SIGNING_SECRET: ... (names that only END in a secret word)
+    .replace(/(((?:token|secret|passw(?:or)?d|api[_-]?key|bearer|credential)[A-Za-z0-9_]*)["']?\s*[:=]\s*(["']?))([^\s"',;]{8,})/gi, maskAssign)
+    .replace(/(\b([A-Za-z0-9_]{0,60}_(?:key|pwd|pass|auth|dsn|api|secret))["']?\s*[:=]\s*(["']?))([^\s"',;]{12,})/gi, maskAssign) // MY_KEY=..., SIGNING_SECRET: ... (names that only END in a secret word)
     .replace(/\b(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, '***');
 }
 

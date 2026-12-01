@@ -130,7 +130,7 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
         log(caller, name, "refused", "", "refused:personal"); bad("refused: " + name + " reads personal data (phone or PC screen), which only the private (local) model may see. Switch to Private mode.");
       }
       if (asks && caller?.user !== 'scheduler' && getExtraRules().toolAsk.includes(name)) {
-        if (['run_command', 'read_file', 'list_dir', 'write_file'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
+        if (['run_command', 'read_file', 'list_dir', 'write_file', 'edit_file'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
         return askFirst(caller, name, args ?? {}, trunc(JSON.stringify(args ?? {}), 160));
       }
       return t.handler(args ?? {}, caller); },
@@ -161,6 +161,7 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
       if (tool === 'read_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const t = await devices.readFile(a.device, n); log(caller, 'read_file', 'approved', `${a.device}:${n}`, 'ok'); return redact(t).slice(0, 6000); }
       if (tool === 'list_dir') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const t = await devices.listDir(a.device, n); log(caller, 'list_dir', 'approved', `${a.device}:${n}`, 'ok'); return redact(t).slice(0, 6000); }
       if (tool === 'write_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const w = await devices.writeFile(a.device, n, a.content, { by: caller.user }); log(caller, 'write_file', 'approved', `${a.device}:${n}`, 'ok', { undoId: w.undoId }); return `Written (${w.bytes} bytes). Undo id: ${w.undoId}`; }
+      if (tool === 'edit_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const w = await devices.editFile(a.device, n, a.old_text, a.new_text, { replaceAll: !!a.replace_all, by: caller.user }); log(caller, 'edit_file', 'approved', `${a.device}:${n}`, 'ok', { undoId: w.undoId }); return `Edited (${w.replacements} replacement${w.replacements === 1 ? '' : 's'}, ${w.bytes} bytes). Undo id: ${w.undoId}`; }
       { const t = tools.get(tool); if (t?.catalog) return t.catalog.runApproved(a ?? {}, caller); }
       { const t = tools.get(tool); if (t?.upstreamCfg && t.approveIf) { if (t.localOnly && caller.class !== 'local') bad('refused: this tool requires Private mode'); const text = await mcpCall({ url: t.upstreamCfg.url, token: await upToken(t.upstreamCfg, tool), name: t.upstreamName, args: a ?? {}, timeoutMs: t.upstreamCfg.timeoutMs ?? 30000, session: !!t.upstreamCfg.session }); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(text).slice(0, 4000)}`; } }
       { const t = tools.get(tool); if (t && getExtraRules().toolAsk.includes(tool)) { const r = await t.handler(a ?? {}, caller); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(r?.text ?? '').slice(0, 4000)}`; } } // a tool the user marked "always ask": run it as asked, now that they approved
@@ -191,6 +192,7 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
       if (tools.get(tool)?.catalog) return { say: tools.get(tool).catalog.say(a) };
       if (tools.get(tool)?.approveIf) return { say: [`Run ${tool} (${trunc(JSON.stringify(a), 200)})`, tools.get(tool).approveNote ?? 'Needs approval because it touches a door, garage or lock.'] };
       if (tool === 'write_file') return { say: [`Write ${Buffer.byteLength(a.content)} bytes to ${a.device}:${a.path}`, ...ov, `Starts with: ${trunc(a.content.split('\n').slice(0, 3).join(' ⏎ '), 200)}`] };
+      if (tool === 'edit_file') return { say: [`Edit ${a.device}:${a.path}`, ...ov, `Replace: ${trunc(a.old_text.split('\n').slice(0, 2).join(' ⏎ '), 160)}`, `With: ${trunc(a.new_text.split('\n').slice(0, 2).join(' ⏎ '), 160)}`] };
       if (tools.has(tool) && getExtraRules().toolAsk.includes(tool)) return { say: [`Run ${tool} (${trunc(JSON.stringify(a ?? {}), 300)})`, 'Needs approval because your gateway rules say this tool always asks first.'] };
       bad('unknown action');
     },

@@ -202,7 +202,7 @@ if (DOCKER) for (const n of ['workspace', 'sandbox', 'sandbox-net']) { const t =
 const pairing = createPairing({ registry: hub.registry, reserved: ['workspace', 'sandbox', 'sandbox-net', 'neon'] });
 const devices = createDevices({ home: HOME, dataDir: DATA, local: DOCKER ? null : 'neon', remotes: config.remotes ?? {}, hub, sandboxNodes: DOCKER ? { offline: 'sandbox', online: 'sandbox-net' } : null });
 let gateway; // approvals created by the gateway are carried out by it, after the owner presses Approve
-const APPROVABLE = ['run_command', 'write_file', 'read_file', 'list_dir', 'nc_ls', 'nc_cat', 'sandbox_run', 'browser_open'];
+const APPROVABLE = ['run_command', 'write_file', 'edit_file', 'read_file', 'list_dir', 'nc_ls', 'nc_cat', 'sandbox_run', 'browser_open'];
 const asks = new Asks({ dir: DATA, executor: createExecutor({ actions, ha: ha ?? noHa, ...(upstreams.board?.tools.length ? { board: boardCall, boardProjects } : {}), extra: { gateway_call: {
   followUp: true,
   check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class } }; },

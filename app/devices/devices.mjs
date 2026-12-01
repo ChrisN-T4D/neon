@@ -199,6 +199,35 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
     undo[id] = { id, device: d, path: p, backup, at: now().toISOString(), by }; saveUndo();
     return { undoId: id, backedUp: !!backup, bytes: Buffer.byteLength(content) };
   }
+  // Surgical search/replace edit with a backup of whatever was there. Returns an undo id and replacement count.
+  async function editFile(d, path, oldText, newText, { replaceAll = false, by = 'neon', lift = null } = {}) {
+    dev(d);
+    if (typeof oldText !== 'string' || !oldText.length) throw bad('old_text must be a non-empty string');
+    if (typeof newText !== 'string') throw bad('new_text must be a string');
+    if (useNode(d)) {
+      const r = await nodeCall(d, 'edit_file', { path, old_text: oldText, new_text: newText, ...(replaceAll ? { replace_all: true } : {}), ...(lift ? { lift } : {}) });
+      const id = `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      undo[id] = { id, device: d, path, node: true, nodeUndo: r.undoId, backedUp: !!r.backedUp, at: now().toISOString(), by }; saveUndo();
+      return { undoId: id, backedUp: r.backedUp, bytes: r.bytes, replacements: r.replacements };
+    }
+    const p = normalize(path);
+    let cur;
+    if (isLocal(d)) {
+      if (!existsSync(p)) throw bad(`file not found: ${p}`);
+      const st = statSync(p); if (!st.isFile()) throw bad('not a file');
+      if (st.size > 1_000_000) throw bad(`file is ${st.size} bytes; the limit is 1000000`);
+      cur = readFileSync(p, 'utf8');
+    } else {
+      const r = await ssh(d, `test -f ${shq(p)} && cat ${shq(p)}`).catch((e) => { throw bad(`could not read ${p} on ${d}: ${String(e.stderr || e.message).slice(0, 120)}`); });
+      cur = r.stdout;
+    }
+    const parts = cur.split(oldText), count = parts.length - 1;
+    if (count === 0) throw bad('old_text was not found in the file (check exact text and whitespace)');
+    if (count > 1 && !replaceAll) throw bad(`old_text matched ${count} places in the file; include more surrounding context to make it unique, or set replace_all: true`);
+    const updated = replaceAll ? parts.join(newText) : cur.slice(0, parts[0].length) + newText + cur.slice(parts[0].length + oldText.length);
+    const w = await writeFile(d, p, updated, { by, lift });
+    return { ...w, replacements: replaceAll ? count : 1 };
+  }
   async function undoWrite(id) {
     const u = undo[id]; if (!u) throw bad('unknown undo id'); if (u.done) throw bad('already undone');
     if (u.node) { await nodeCall(u.device, 'undo', { undoId: u.nodeUndo }); u.done = true; saveUndo(); return { restored: u.path, from: u.backedUp ? 'the backup on the device' : '(it did not exist before, so it was removed)' }; }
@@ -284,5 +313,5 @@ export function createDevices({ home, dataDir, local = 'neon', remotes = {}, hub
     const r = isLocal(d) ? await run('sh', ['-c', probe], { timeout: 10000 }) : await ssh(d, probe, { timeout: 15000 });
     return cap(r.stdout);
   }
-  return { known, canRunUnattended, runCommand, runArgv, readFile, listDir, writeFile, undoWrite, undoInfo: (id) => undo[id] ?? null, sandboxRun, sandboxPut, sandboxGet, sandboxList, sandboxClean, sandboxSweep, nodeProbe, classifyFor, pathInfo, homeOf, via, nodeOf, hasCap, desktop, activeDevice, presenceSummary, nodeOp };
+  return { known, canRunUnattended, runCommand, runArgv, readFile, listDir, writeFile, editFile, undoWrite, undoInfo: (id) => undo[id] ?? null, sandboxRun, sandboxPut, sandboxGet, sandboxList, sandboxClean, sandboxSweep, nodeProbe, classifyFor, pathInfo, homeOf, via, nodeOf, hasCap, desktop, activeDevice, presenceSummary, nodeOp };
 }

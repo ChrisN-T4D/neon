@@ -36,7 +36,7 @@ export function checkFence(name, args, scope) {
     if (name === 'run_command' && cloud && isStudentPath(wt.repo)) refuse(`this job's repo (${wt.repo}) is behind the student-data wall: a cloud model can't run commands in it.`);
   }
   const f = scope.fence;
-  if (name === 'write_file') {
+  if (name === 'write_file' || name === 'edit_file') {
     if (!f) refuse('this run may not write files.');
     if (args.device !== f.device) refuse(`this job's worktree is on ${f.device}, not ${args.device}.`);
     const rel = inside(f.root, args.path);
