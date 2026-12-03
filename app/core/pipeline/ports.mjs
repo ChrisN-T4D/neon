@@ -30,14 +30,24 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
   const sh = (cmd, timeout = 120000, lift = null) => devices.runCommand(device, cmd, { approved: true, timeout, ...(lift ? { lift } : {}) });
   const must = async (cmd, what, timeout, lift = null) => { const r = await sh(cmd, timeout, lift); if (!r.ok) throw new Error(`${what} failed (exit ${r.code}): ${tail(r.output)}`); return stdout(r); };
 
-  const diffOf = async (root) => (await must(`cd ${q(root)} && git add -N . && git diff --numstat --no-renames HEAD`, 'reading the diff'))
-    .split('\n').map((l) => l.match(NUMSTAT)).filter(Boolean).map(([, a, r, path]) => ({ path, added: a === '-' ? 0 : Number(a), removed: r === '-' ? 0 : Number(r) }));
+  const linkedOf = (job) => Array.isArray(job?.worktree?.linked)
+    ? job.worktree.linked
+    : (job?.worktree?.symlinks ?? []).includes('node_modules') ? ['node_modules'] : [];
+  const diffSpecs = (linked) => ['.', ...linked.map((p) => `:!/${p}`)].map(q).join(' ');
+  const stageUntracked = (specs) => `git ls-files --others --exclude-standard -z -- ${specs} | xargs -0 -r git add -N --`;
+  const cleanExcludes = (linked) => linked.map((p) => ` -e ${q(`/${p}`)}`).join('');
+  const diffOf = async (root, linked = []) => {
+    const specs = diffSpecs(linked);
+    return (await must(`cd ${q(root)} && ${stageUntracked(specs)} && git diff --numstat --no-renames HEAD -- ${specs}`, 'reading the diff'))
+      .split('\n').map((l) => l.match(NUMSTAT)).filter(Boolean).map(([, a, r, path]) => ({ path, added: a === '-' ? 0 : Number(a), removed: r === '-' ? 0 : Number(r) }));
+  };
   const allowedOf = (job, step) => (step ? step.files : job.scope?.files ?? []);
   const throughLink = (job, p) => (job.worktree?.symlinks ?? []).some((l) => p === l || p.startsWith(`${l}/`));
   // Commit just these files (the ones changed among them), then put the worktree back to that commit.
   const commitFiles = async (job, files, message) => {
-    const root = job.worktree.root, changed = (await diffOf(root)).map((d) => d.path).filter((p) => files.includes(p));
-    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}${commitCmd(message)} && git reset -q --hard && git clean -fdq`, 'committing', undefined, liftOf(job));
+    const root = job.worktree.root, linked = linkedOf(job);
+    const changed = (await diffOf(root, linked)).map((d) => d.path).filter((p) => files.includes(p));
+    await must(`cd ${q(root)} && ${changed.length ? `git add -A -- ${changed.map(q).join(' ')} && ` : ''}${commitCmd(message)} && git reset -q --hard && git clean -fdq${cleanExcludes(linked)}`, 'committing', undefined, liftOf(job));
   };
 
   let pipeline = null;
@@ -119,12 +129,13 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
         if (top !== repo) throw new Error(`${repo} is not the top folder of a git repository (that is ${top})`);
         const root = `${jobsRoot()}/${job.id}`, branch = `job/${job.id}`;
         await must(`mkdir -p ${q(jobsRoot())} && git -C ${q(repo)} worktree add -q -b ${q(branch)} ${q(root)} HEAD`, 'creating the job\'s worktree');
-        await must(`if [ -d ${q(`${repo}/node_modules`)} ] && [ ! -e ${q(`${root}/node_modules`)} ]; then ln -s ${q(`${repo}/node_modules`)} ${q(`${root}/node_modules`)}; fi; true`, 'linking node_modules');
+        const linked = (await must(`if [ -d ${q(`${repo}/node_modules`)} ] && [ ! -e ${q(`${root}/node_modules`)} ]; then ln -s ${q(`${repo}/node_modules`)} ${q(`${root}/node_modules`)} && echo node_modules; fi; true`, 'linking node_modules'))
+          .split('\n').map((l) => l.trim()).filter(Boolean);
         const base = (await must(`git -C ${q(root)} rev-parse HEAD`, 'reading the base commit')).trim();
         const baseBranch = (await must(`git -C ${q(repo)} branch --show-current`, 'reading the checkout\'s branch')).trim(); // where the work lands when it ships
         const symlinks = (await must(`cd ${q(root)} && find . -path ./.git -prune -o -type l -print`, 'listing symlinks')).split('\n').map((l) => l.trim().replace(/^\.\//, '')).filter(Boolean);
         log(`pipeline ${job.id}: worktree ${root} on ${device} (branch ${branch}, base ${base.slice(0, 7)})`);
-        return { device, repo, root, branch, base, baseBranch, symlinks };
+        return { device, repo, root, branch, base, baseBranch, symlinks, linked };
       },
       async commit(job) {
         if (job.lane === 'fix') await commitFiles(job, job.scope.files, `Neon quick fix ${job.id}: ${job.scope.change}`);
@@ -138,21 +149,28 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
     },
 
     async stepPassed({ job, step }) { await commitFiles(job, step.files, `Neon job ${job.id}, step ${step.id}: ${step.title}`); },
-    async diff({ job }) { return diffOf(job.worktree.root); },
-    async patch({ job }) { return must(`cd ${q(job.worktree.root)} && git add -N . && git diff --no-renames HEAD`, 'reading the diff'); },
+    async diff({ job }) { return diffOf(job.worktree.root, linkedOf(job)); },
+    async patch({ job }) {
+      const specs = diffSpecs(linkedOf(job));
+      return must(`cd ${q(job.worktree.root)} && ${stageUntracked(specs)} && git diff --no-renames HEAD -- ${specs}`, 'reading the diff');
+    },
 
     async apply({ job, step, result }) {
       const root = job.worktree.root, allowed = allowedOf(job, step), who = step ? 'the step\'s' : 'the fix\'s';
-      const ok = (p) => cleanPath(p) && allowed.includes(p) && !throughLink(job, p);
-      for (const f of result.files ?? []) if (!ok(f.path)) throw new Error(`refused: ${f.path} is not one of ${who} files (${allowed.join(', ')})`);
+      for (const f of result.files ?? []) {
+        if (!cleanPath(f.path) || !allowed.includes(f.path)) throw new Error(`refused: ${f.path} is not one of ${who} files (${allowed.join(', ')})`);
+        if (throughLink(job, f.path)) throw new Error(`refused: ${f.path} goes through a symlink in the worktree`);
+      }
       for (const f of result.files ?? []) await devices.writeFile(device, `${root}/${f.path}`, f.content, { by: 'pipeline', lift: liftOf(job) });
       if (result.patch) {
         const pf = `${jobsRoot()}/${job.id}.patch`;
         await devices.writeFile(device, pf, result.patch.endsWith('\n') ? result.patch : `${result.patch}\n`, { by: 'pipeline' });
         try {
           const touched = (await must(`git -C ${q(root)} apply --numstat ${q(pf)}`, 'reading the patch')).split('\n').map((l) => l.match(NUMSTAT)?.[3]).filter(Boolean);
-          const bad = touched.filter((p) => !ok(p));
+          const bad = touched.filter((p) => !cleanPath(p) || !allowed.includes(p));
           if (bad.length) throw new Error(`refused: the patch changes ${bad.join(', ')}, which ${who} list doesn't include`);
+          const links = touched.filter((p) => throughLink(job, p));
+          if (links.length) throw new Error(`refused: the patch touches ${links.join(', ')}, which goes through a symlink in the worktree`);
           // An agent that wrote the files itself sometimes hands in the same change as a patch too: it is already there, so
           // applying it again would fail ("patch does not apply") and count as a failed attempt.
           if ((await sh(`git -C ${q(root)} apply --reverse --check ${q(pf)}`)).ok) log(`pipeline ${job.id}: the patch is already in the working copy; not applied twice`);
