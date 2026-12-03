@@ -36,4 +36,9 @@
 .jobpop .jp-warn{color:#b07a08}
 .jobpop .jp-bad{color:var(--bad);overflow-wrap:anywhere}
 .jobpop .jp-you{color:var(--agent);font-weight:600}
+.jobpop .jp-acts{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
+.jobpop .jp-btn{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:8px;padding:3px 10px;font:500 .76rem/1.4 var(--sans);cursor:pointer}
+.jobpop .jp-btn:hover{border-color:var(--accent)}
+.jobpop .jp-btn.jp-cancel{color:var(--bad)}
+.jobpop .jp-btn:disabled{opacity:.5;cursor:default}
 .jobpop .jp-none{color:var(--muted);margin:8px 0 0}

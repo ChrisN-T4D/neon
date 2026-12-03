@@ -77,7 +77,7 @@
     try { const r = await fetch(TERM, { credentials: 'same-origin', cache: 'no-store' }); ok = r.ok; if (!ok) why = r.status === 404 ? 'The terminal is switched off on this server.' : 'The terminal is not answering.'; } catch { why = 'Could not reach the terminal.'; }
     if (!ok) {
       frame?.remove(); frame = null;
-      body.replaceChildren(el('div', { class: 'stage-empty' }, el('b', { text: 'No terminal yet' }), el('p', { text: why }), el('p', { text: 'The shell service starts it (ttyd and tmux must be installed). Check “journalctl --user -u neon”.' }), el('button', { class: 'btn pri', type: 'button', text: 'Try again', onclick: connect })));
+      body.replaceChildren(el('div', { class: 'stage-empty' }, el('b', { text: 'No terminal yet' }), el('p', { text: why }), el('p', { text: 'Check neon-herdr-term.service on the host (or ttyd in the workspace container).' }), el('button', { class: 'btn pri', type: 'button', text: 'Try again', onclick: connect })));
       status.textContent = 'offline'; return;
     }
     frame = el('iframe', { src: TERM, title: 'Terminal', sandbox: 'allow-scripts allow-same-origin allow-forms', allow: 'clipboard-read; clipboard-write' });
@@ -88,13 +88,13 @@
         input(controlLetter(e.key)); setCtrl(false);
       }, true); } catch { /* The terminal may still be showing an error page. */ }
     };
-    body.replaceChildren(frame); status.textContent = 'tmux session “coding”';
+    body.replaceChildren(frame); status.textContent = 'Herdr session “neon”';
   }
 
   function build(viewEl) {
     chatPane = el('div', { class: 'chatpane' });
     status = el('span', { class: 'term-status', role: 'status' });
-    const reload = el('button', { class: 'btn quiet', type: 'button', text: 'Reconnect', title: 'Reload the terminal; your tmux session keeps running', onclick: connect });
+    const reload = el('button', { class: 'btn quiet', type: 'button', text: 'Reconnect', title: 'Reload the terminal; your Herdr session keeps running', onclick: connect });
     const tab = el('a', { class: 'btn quiet', href: TERM, target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' });
     body = el('div', { class: 'stage-body term-body' });
     termPane = el('aside', { class: 'stage term', 'aria-label': 'Terminal' }, el('div', { class: 'stage-head' }, el('b', { text: 'Terminal' }), status, el('span', { class: 'grow' }), reload, tab), body, navigatorBar());

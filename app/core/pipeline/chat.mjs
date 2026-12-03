@@ -25,8 +25,20 @@ const short = (id) => String(id).replace(/^job-/, '');
 const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
 // The buttons a card shows: its kind's, less any the runner left out (a blocked card whose error came straight back has no
 // Retry), with a quick fix's re-plan named for what it does.
-const labelsFor = (kind, choices, lane, data = {}) => (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'permissions' && data.step && v === 'approve' ? 'Approve and continue' : kind === 'permissions' && data.step && v === 'change' ? 'No, find another way' : kind === 'blocked' && v === 'retry' && data.asked ? 'Carry on as planned' : kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
-const STATE_TEXT = { new: 'starting', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
+const labelsFor = (kind, choices, lane, data = {}) => {
+  if (kind === 'repo') {
+    const repos = Array.isArray(data.repos) ? data.repos : [];
+    const out = repos.map((r) => [r.label && r.label !== r.name ? `${r.label} (${r.name})` : r.name || r.path, r.path]);
+    out.push(['Cancel', 'cancel']);
+    return out;
+  }
+  if (kind === 'ship' && data.backend === 'herdr') {
+    const opts = [['Merge & ship', 'ship'], ['Merge only: no push or deploy', 'skip_ship'], ['Discard', 'cancel']];
+    return opts.filter(([, v]) => !choices || choices.includes(v));
+  }
+  return (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'permissions' && data.step && v === 'approve' ? 'Approve and continue' : kind === 'permissions' && data.step && v === 'change' ? 'No, find another way' : kind === 'blocked' && v === 'retry' && data.asked ? 'Carry on as planned' : kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
+};
+const STATE_TEXT = { new: 'starting', starting: 'starting in Herdr', awaiting_repo_card: 'waiting for you to pick a repo', working: 'working in Herdr', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
   accepting: 'in final checks and sign-off', awaiting_ship_card: 'waiting for your OK to ship', shipping: 'shipping', blocked: 'stuck, waiting on a card', scoping: 'being sized', fixing: 'being made', fix_checking: 'in checks', fix_reviewing: 'in review',
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
 export const stateText = (s) => STATE_TEXT[s] ?? String(s).replace(/_/g, ' ');
@@ -87,7 +99,27 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       case 'delta': return { question: cut(`Job ${j} wants to change its plan: step ${data.replaced} kept failing and is being replaced.`, 400),
         details: [...(data.steps ?? []).map((s) => cut(`New step ${s.id}: ${s.title}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}`, 400)),
           ...(data.files?.length ? [`New files: ${data.files.join(', ')}`] : []), ...(data.commands?.length ? [`New commands: ${data.commands.join(', ')}`] : [])] };
-      case 'ship': return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`, 'Merge only puts the work in the checkout and stops there. Cancel leaves it on the job\'s branch.'] };
+      case 'repo': return {
+        question: cut(`Which repo should job ${j} work in? ${data.goal ?? ''}`, 400),
+        details: [...(data.error ? [cut(`Note: ${data.error}`, 300)] : []), 'Pick a repo below, or type its full path on mainhost (for example /home/owner/neon). Neon will make an isolated git worktree and open it in Herdr.'] };
+      case 'ship':
+        if (data.backend === 'herdr') {
+          const files = (data.files ?? []).slice(0, 12).map((d) => `${d.path}${d.untracked ? ' (new)' : `: +${d.added} −${d.removed}`}`);
+          const more = (data.files?.length ?? 0) > 12 ? [`…and ${data.files.length - 12} more files`] : [];
+          return {
+            question: data.hasChanges ? `Job ${j} finished in Herdr. Review and ship?` : `Job ${j} finished in Herdr with no file changes.`,
+            details: [
+              ...(data.repo ? [`Repo: ${data.repo}${data.branch ? ` (branch ${data.branch})` : ''}`] : []),
+              ...(data.commits?.length ? [`Commits: ${data.commits.slice(0, 5).join(' · ')}`] : []),
+              ...(data.dirtyCount ? [`Uncommitted files in worktree: ${data.dirtyCount} (Neon will commit them on the job branch before merging).`] : []),
+              ...files, ...more,
+              ...(data.summary ? [cut(`Last output: ${data.summary}`, 500)] : []),
+              ...(data.hasChanges ? [`Ship: ${data.shipText ?? data.ship?.profile ?? 'merge'}`] : []),
+              'Type feedback here to send it straight back to the live Herdr planner instead.',
+            ],
+          };
+        }
+        return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`, 'Merge only puts the work in the checkout and stops there. Cancel leaves it on the job\'s branch.'] };
       case 'blocked': {
         const fix = (data.lane ?? job.lane) === 'fix', replan = fix ? 'Make it a job plans it properly, with this error in hand.' : data.whole ? 'Re-plan sends the error to the orchestrator for a new plan; you approve that plan before anything runs.' : 'Adjust the plan gives the orchestrator the error to work around, inside what you approved.';
         return { question: cut(`${fix ? 'Fix' : 'Job'} ${j} is stuck: ${data.reason ?? ''}`, 400),
@@ -142,9 +174,9 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (c.kind === 'handoff') { // the chat engine's hand_off: Start begins it, Not now leaves it
         const pick = CHOICES.handoff.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
         open.delete(askId);
-        publish('main', ev('ask.answer', { askId, text: choice, choice, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: c.local ? 'student' : 'normal' }));
+        publish(c.session ?? 'main', ev('ask.answer', { askId, text: choice, choice, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: c.local ? 'student' : 'normal' }));
         if (pick === 'not_now') { try { onOutcome('declined', { lane: c.lane, local: c.local }); } catch {} return { ok: true, text: choice }; }
-        Promise.resolve().then(() => laneStarter(c.lane, c.text, user, c.local)).then(() => { try { onOutcome('started', { lane: c.lane, local: c.local }); } catch {} })
+        Promise.resolve().then(() => laneStarter(c.lane, c.text, user, c.local, { ...(c.repo ? { repo: c.repo } : {}), ...(c.projectId ? { projectId: c.projectId } : {}) })).then(() => { try { onOutcome('started', { lane: c.lane, local: c.local }); } catch {} })
           .catch((e) => { log(`hand_off: starting ${c.lane} failed: ${e.message}`); say(`That didn't start: ${e.message}`, { local: c.local }); });
         return { ok: true, text: choice };
       }
@@ -161,11 +193,13 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       const opts = c.options ?? CHOICES[c.kind];
       if (choice != null) { pick = opts.find(([label]) => label === choice)?.[1]; if (!pick) throw Object.assign(new Error('That is not one of the choices.'), { status: 400 }); }
       else if ((c.kind === 'plan' || c.kind === 'permissions') && String(text ?? '').trim()) { pick = 'change'; note = String(text).trim().slice(0, 2000); }
+      else if (c.kind === 'repo' && String(text ?? '').trim()) { pick = 'custom'; note = String(text).trim().slice(0, 500); }
+      else if (c.kind === 'ship' && job.backend === 'herdr' && String(text ?? '').trim()) { pick = 'change'; note = String(text).trim().slice(0, 2000); }
       else if (c.kind === 'adjust' && String(text ?? '').trim()) { pick = 'decline'; note = String(text).trim().slice(0, 2000); } // typed words on a change card: not that, this
-      else if (c.kind === 'blocked' && opts.some(([, v]) => v === 'replan') && String(text ?? '').trim()) { pick = 'replan'; note = String(text).trim().slice(0, 2000); } // typed words on a stuck job: re-plan it like this
+      else if (c.kind === 'blocked' && (opts.some(([, v]) => v === 'replan') || job.backend === 'herdr') && String(text ?? '').trim()) { pick = job.backend === 'herdr' ? 'retry' : 'replan'; note = String(text).trim().slice(0, 2000); } // typed words on a stuck job: re-plan or steer
       else throw Object.assign(new Error('Pick one of the buttons.'), { status: 400 });
       open.delete(askId);
-      const label = pick === 'change' && note ? `Change: ${note}` : pick === 'decline' && note ? `Instead: ${note}` : note ? `${c.whole ? 'Re-plan' : 'Adjust'}: ${note}` : choice;
+      const label = pick === 'custom' ? note : pick === 'change' && note ? (job.backend === 'herdr' ? `Follow-up: ${note}` : `Change: ${note}`) : pick === 'decline' && note ? `Instead: ${note}` : note ? `${c.whole ? 'Re-plan' : 'Adjust'}: ${note}` : choice;
       publish(c.session ?? 'main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) }));
       // The runner may take a while (a commit, a ship); the answer is in, so the chat doesn't wait for it.
       control.answer(c.job, askId, pick, { note }).catch((e) => { log(`pipeline ${c.job}: answer failed: ${e.message}`); say(`Job ${short(c.job)}: that answer didn't go through (${e.message}).`, { job: control.get(c.job) }); });
@@ -177,12 +211,12 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     setOutcome: (fn) => { onOutcome = fn; },
     // hand_off (routes/mcp.mjs): the chat engine proposes starting the request as a job, quick fix or brainstorm. This card is the
     // only way it starts: nothing begins without the user's tap.
-    handoffCard({ lane, request, by = 'the chat', local = false }) {
+    handoffCard({ lane, request, repo = null, projectId = null, session = 'main', by = 'the chat', local = false }) {
       const askId = newId('pcard-handoff'), what = { job: 'a job', fix: 'a quick fix', brainstorm: 'a brainstorm' }[lane];
-      const after = { job: 'Neon plans it first; you approve the plan before anything is built.', fix: 'It is sized first; you see the diff before anything changes.', brainstorm: 'Your messages go to the thinker until you send /chat.' }[lane];
-      open.set(askId, { kind: 'handoff', lane, text: request, local });
-      publish('main', ev('ask.question', { askId, kind: 'question', question: `Start this as ${what}?`, options: CHOICES.handoff.map(([label]) => label),
-        details: [cut(`What: ${request}`, 600), `Suggested by ${by}.`, after] }, { id: askId, dataClass: local ? 'student' : 'normal' }));
+      const after = { job: 'Neon opens an isolated worktree in Herdr and lets the builder run; you approve before anything merges or ships.', fix: 'Runs in an isolated worktree in Herdr; you approve before anything merges or ships.', brainstorm: 'Your messages go to the thinker until you send /chat.' }[lane];
+      open.set(askId, { kind: 'handoff', lane, text: request, ...(repo ? { repo } : {}), ...(projectId ? { projectId } : {}), session, local });
+      publish(session, ev('ask.question', { askId, kind: 'question', question: `Start this as ${what}?`, options: CHOICES.handoff.map(([label]) => label),
+        details: [cut(`What: ${request}`, 600), ...(repo ? [`Repo: ${repo}`] : []), `Suggested by ${by}.`, after] }, { id: askId, dataClass: local ? 'student' : 'normal' }));
       return askId;
     },
     // Live intake wasn't sure what a message is: offer the lanes under it. The message was already shown in the chat.
@@ -201,6 +235,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     // ports.progress: a job changed. { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' }.
     progress(job, change) {
       const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local, job }); // a student-data job's lines stay marked; they go where the job's cards go
+      if (change.type === 'herdr-blocked') { say(`Job ${j} needs attention in Herdr (${change.pane?.agent ?? 'agent'} is blocked). Open the project's Terminal pane to answer, or tell me here what to send.${!job.local && change.snippet ? `\n${cut(change.snippet, 360)}` : ''}`); return; }
       if (change.type === 'card-retired') { this.retire(change.card, change.why ?? 'Shown again below (Neon restarted).'); return; }
       if (change.type === 'amended') { showRow(job); say(cut(`Job ${j}, plan v${change.version}: ${change.ops}, because ${change.reason}`, 700)); return; }
       if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
@@ -211,6 +246,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (job.lane === 'brainstorm') { if (FINAL.includes(to)) for (const [askId, c] of open) if (c.job === job.id) this.retire(askId, 'No longer needed: the brainstorm ended.'); return; }
       if (from === 'awaiting_build_card' && to === 'scoping') { say(`Building it as a quick fix (fix ${j}): sizing the change with ${roleText(job, 'fixer')} first. The brainstorm is over, so your messages go to the chat again.`); return; }
       if (from === 'awaiting_build_card' && to === 'planning') { say(`Building it as a job (job ${j}): planning with ${roleText(job, 'orchestrator')}. You'll get the plan to approve. The brainstorm is over, so your messages go to the chat again.`); return; }
+      if (from === 'starting' && to === 'working' && job.backend === 'herdr') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} started in Herdr (${job.repo}, branch ${job.worktree?.branch ?? `job/${j}`}; lead: ${job.herdr?.leadKind ?? 'agent'}${job.local ? ', local only' : ''}). Open the Terminal pane to watch live, or ask me anytime to check on or steer it.`); return; }
       if (from === 'new' && to === 'planning') say(job.from ? `Job ${j} picks up job ${short(job.from.job)}: planning again with ${roleText(job, 'orchestrator')}, with what stopped it. You'll get the new plan to approve.` : `Job ${j}: planning with ${roleText(job, 'orchestrator')}. You'll get the plan to approve.`);
       if (to === 'planning' && job.redo && ['blocked', 'executing'].includes(from)) say(`Job ${j}: re-planning with ${roleText(job, 'orchestrator')} because ${cut(job.redo.why, 300)}${job.redo.by === 'neon' ? ' (Neon did this on its own: retrying would fail the same way)' : ''}. You'll get the new plan to approve.`);
       if (from === 'new' && to === 'scoping') say(`Fix ${j}: sizing the change with ${roleText(job, 'fixer')} before anything is edited.`);
@@ -219,11 +255,11 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (['executing', 'accepting', 'fixing', 'fix_checking', 'fix_reviewing', 'awaiting_diff_card', 'shipping'].includes(to)) showRow(job);
     },
     // `/job <what>` and `/fix <what>` from the chat. The message itself shows in the conversation like any other.
-    async command(lane, text, user) {
+    async command(lane, text, user, { session = 'main', repo = null, projectId = null, local = false } = {}) {
       const what = String(text ?? '').trim();
       if (!what) throw Object.assign(new Error(`Say what to do: /${lane === 'job' ? 'job' : 'fix'} <what you want done>`), { status: 400 });
-      publish('main', ev('message', { role: 'user', text: `/${lane} ${what}` }, { actor: { kind: 'user', id: user } }));
-      const id = await control.start({ lane, request: { text: what, from: user } });
+      publish(session, ev('message', { role: 'user', text: `/${lane} ${what}` }, { actor: { kind: 'user', id: user }, dataClass: local ? 'student' : 'normal' }));
+      const id = await control.start({ lane, request: { text: what, from: user, ...(repo ? { repo } : {}) }, local, ...(projectId ? { projectId } : {}) });
       return id;
     },
   };

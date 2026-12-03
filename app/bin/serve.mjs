@@ -16,6 +16,8 @@ import { createProxy, TERMINAL_CSP } from '../core/proxy/proxy.mjs';
 import { startTerminal } from '../core/proxy/terminal.mjs';
 import { buildChatRunners } from '../core/engines/runners.mjs';
 import { createPipeline } from '../core/pipeline/runner.mjs';
+import { createHerdrClient } from '../core/pipeline/herdr-client.mjs';
+import { createHerdrRunner, createHybridPipelineControl } from '../core/pipeline/herdr-runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
@@ -206,7 +208,7 @@ let gateway; // approvals created by the gateway are carried out by it, after th
 const APPROVABLE = ['run_command', 'write_file', 'edit_file', 'delete_file', 'read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'nc_ls', 'nc_cat', 'sandbox_run', 'browser_open'];
 const asks = new Asks({ dir: DATA, executor: createExecutor({ actions, ha: ha ?? noHa, ...(upstreams.board?.tools.length ? { board: boardCall, boardProjects } : {}), extra: { gateway_call: {
   followUp: true,
-  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class } }; },
+  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class, ...(typeof a.caller.projectSession === 'string' ? { projectSession: a.caller.projectSession } : {}), ...(typeof a.caller.docSession === 'string' ? { docSession: a.caller.docSession } : {}) } }; },
   say: (o) => gateway.describe(o.tool, o.args).say,
   run: (o) => gateway.executeApproved(o.tool, o.args, o.caller),
 } } }) });
@@ -437,12 +439,12 @@ const emailAccounts = createEmailAccounts({ file: `${CFG}/email/accounts.json` }
 const googleSignin = createGoogleSignin({ cfgDir: CFG, accounts: emailAccounts, origin: () => { try { return config.publicUrl ? new URL(config.publicUrl).origin : null; } catch { return null; } },
   client: () => { const id = tokenStore.get('google-client-id'), secret = tokenStore.get('google-client-secret'); return id && secret ? { id, secret } : null; } });
 const emailClient = addon('gmail') ? createGmail({ cfgDir: CFG, accounts: emailAccounts }) : null;
-let projectFence = null, projectGrants = null; // core/projects/fence.mjs and grants.mjs, set once the project registry exists (below)
+let projectFence = null, projectGrants = null, projectsRef = null; // core/projects/registry.mjs, fence.mjs and grants.mjs, set once the project registry exists (below)
 // The research lane (core/research): one card for a whole lookup in one folder; Strata answers from passages Neon's code picks. Its answer goes back to
 // the conversation that asked (server.mjs deliverResult), through the engine that asked.
 const RESEARCH_RUNNER = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', directlocal: 'direct-local' };
 const research = lm ? createResearch({ nextcloud, devices, readPdf: pdfText, llm: () => lm, log: (m) => console.log(m) }) : null;
-gateway = createGateway({ research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+gateway = createGateway({ research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args) => srv?.openProjectFor?.(caller, args), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);
@@ -569,6 +571,15 @@ const pipelineDecider = deciderCfg ? createSystemOneDecider(deciderCfg) : null;
 if (deciderCfg) console.log(`intake: decision model ${deciderCfg.model ?? ''} at ${deciderCfg.url} (${deciderCfg.source})`);
 pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: pipelineStore, keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
 pipelinePorts.bind(pipelineRunner);
+// When Herdr's host Unix socket is mounted (NEON_HERDR_SOCKET), /job, /fix, hand_off and builds from /brainstorm run
+// in Herdr workspaces on mainhost (isolated git worktrees + Neon's Review & Ship card); /brainstorm stays on pipelineRunner.
+let pipelineControl = pipelineRunner;
+if (process.env.NEON_HERDR_SOCKET) {
+  const herdrClient = createHerdrClient({ socketPath: process.env.NEON_HERDR_SOCKET });
+  const herdrRunner = createHerdrRunner({ dir: `${DATA}/pipeline`, herdr: herdrClient, devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', ports: pipelinePorts, store: pipelineStore, log: (m) => console.log(m) });
+  pipelineControl = createHybridPipelineControl({ herdr: herdrRunner, legacy: pipelineRunner });
+  console.log(`pipeline: Herdr build backend enabled (${process.env.NEON_HERDR_SOCKET})`);
+}
 // The operator key: lets a script inside the container drive /pipeline/* (the server refuses it from anywhere else). Kept like the tool tokens.
 { const f = `${CFG}/pipeline-operator.token`; if (!existsSync(f)) writeFileSync(f, randomBytes(24).toString('base64url'), { mode: 0o600 });
   tokens = { ...tokens, [readFileSync(f, 'utf8').trim()]: { user: 'operator', kind: 'operator', scope: 'pipeline' } }; }
@@ -578,6 +589,7 @@ if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 3000
 // after that projects are edited in Neon. Worktrees are re-read from git a minute after start and every 10 minutes.
 const projectsDevice = process.env.NEON_PIPELINE_DEVICE || 'mainhost';
 const projects = createRegistry({ file: `${DATA}/projects.json`, devices, device: projectsDevice, jobsDir: `${devices.homeOf?.(projectsDevice) ?? '/home/owner'}/neon-jobs`, log: (m) => console.log(m) });
+projectsRef = projects;
 { const seedFile = `${DOCKER ? '/run/neon' : CFG}/projects-seed.json`;
   if (existsSync(seedFile)) { try { const r = projects.importSeed(JSON.parse(readFileSync(seedFile, 'utf8'))); if (!r.already) console.log(`projects: seed imported, ${r.added.length} added${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.map((x) => `${x.id}: ${x.why}`).join('; ')})` : ''}`); } catch (e) { console.log(`projects: seed ${seedFile} unreadable: ${e.message}`); } } }
 setTimeout(() => { projects.refreshAllWorktrees(); setInterval(() => projects.refreshAllWorktrees(), 600000).unref(); }, 60000).unref();
@@ -652,7 +664,7 @@ const documentChat = WB ? ({ publish, history, session, user, path, dir, mintTok
 } : null;
 // One project's own conversation (core/projects/sessions.mjs): its own state, working folder, event log, model threads and tool tokens, and a
 // project-state block built from git and Neon's records before every turn (core/projects/state.mjs).
-const projectState = createProjectState({ registry: projects, devices, jobs: () => pipelineRunner?.list() ?? [], goals, grants: { status: (id) => projectGrants?.status(id) ?? { on: false } } });
+const projectState = createProjectState({ registry: projects, devices, jobs: () => pipelineControl?.list() ?? [], goals, grants: { status: (id) => projectGrants?.status(id) ?? { on: false } } });
 const projectChat = ({ publish, history, session, project, dir, mintToken }) => {
   mkdirSync(`${dir}/cwd`, { recursive: true });
   let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
@@ -702,7 +714,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, pipeline: { ...pipelineRunner.mcp, control: pipelineRunner, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, pipeline: { ...pipelineRunner.mcp, control: pipelineControl, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and
@@ -713,5 +725,5 @@ const handler = srv.listeners('request')[0], upgrade = srv.listeners('upgrade')[
 for (const h of (process.env.NEON_HOSTS || '0.0.0.0').split(',')) createServer(handler).on('upgrade', upgrade).listen(PORT, h, () => console.log(`neon listening on ${h}:${PORT}`));
 startLoopWatchdog(); // a frozen event loop is killed after 30 s so the container restarts
 // Unfinished pipeline jobs pick up where they were; budgets that run out while nothing happens are checked every minute.
-pipelineRunner.resumeAll().then(() => { const n = pipelineRunner.list().filter((j) => !['done', 'failed', 'cancelled', 'stopped'].includes(j.state)).length; if (n) console.log(`pipeline: ${n} unfinished job${n > 1 ? 's' : ''} resumed`); }).catch((e) => console.log(`pipeline: resume failed: ${e.message}`));
-setInterval(() => pipelineRunner.tick().catch((e) => console.log(`pipeline: tick failed: ${e.message}`)), 60000).unref();
+pipelineControl.resumeAll().then(() => { const n = pipelineControl.list().filter((j) => !['done', 'failed', 'cancelled', 'stopped'].includes(j.state)).length; if (n) console.log(`pipeline: ${n} unfinished job${n > 1 ? 's' : ''} resumed`); }).catch((e) => console.log(`pipeline: resume failed: ${e.message}`));
+setInterval(() => pipelineControl.tick().catch((e) => console.log(`pipeline: tick failed: ${e.message}`)), 60000).unref();

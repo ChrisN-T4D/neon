@@ -18,13 +18,14 @@ const ATTACHMENT_SEARCH_TOOL = {
 // it puts a card in the chat (core/pipeline/chat.mjs handoffCard), and only the user's tap starts it.
 const HANDOFF_TOOL = {
   name: 'hand_off',
-  description: 'Offer to start the user\'s request in Neon\'s build pipeline: as a job (planned, then built step by step, checked and shipped), a quick fix (one small change, sized first), or a brainstorm (thinking it through with the thinker before building). It does not start anything: it shows the user a card, and only their tap starts it. Use it when the user wants that, for example after you asked and they said yes. Don\'t do that work yourself as well.',
+  description: 'Offer to start the user\'s request in Neon\'s build pipeline (runs in Herdr in an isolated git worktree; you approve before merge/ship): as a job, a quick fix, or a brainstorm. It does not start anything: it shows the user a card, and only their tap starts it. Always pass `repo` (absolute git repo path on mainhost, e.g. /home/owner/neon) when you know it. Don\'t do that work yourself as well.',
   inputSchema: { type: 'object', properties: {
     lane: { type: 'string', enum: ['job', 'fix', 'brainstorm'] },
-    request: { type: 'string', description: 'What to do, standing on its own: the goal, where (repo or app), and what was decided in this conversation. 20 to 4000 characters.' } }, required: ['lane', 'request'] },
+    request: { type: 'string', description: 'What to do, standing on its own: the goal, where (repo or app), and what was decided in this conversation. 20 to 4000 characters.' },
+    repo: { type: 'string', description: 'Optional absolute git repo path on mainhost (for example /home/owner/neon).' } }, required: ['lane', 'request'] },
 };
 
-export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, forSession, publish, json, body, pipeline, pipelineChat, projects, projectPreviews, webDir, mockupsDir }, { req, res, parts, who }) {
+export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, forSession, publish, json, body, pipeline, pipelineChat, projects, projectSessions, projectPreviews, webDir, mockupsDir }, { req, res, parts, who }) {
       if (parts[0] === 'mcp' && parts[1] === 'shell') { // the screen-switching tool for the chat assistants (JSON-RPC over HTTP)
         if (who.kind !== 'agent') return json(res, 403, { error: 'this endpoint is for the assistants' });
         if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
@@ -53,13 +54,15 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         if (rq.method === 'tools/call' && rq.params?.name === 'hand_off') {
           const out = (t, isError) => rpc({ content: [{ type: 'text', text: t }], isError });
           if (!pipelineChat) return out('The build pipeline is not running on this Neon.', true);
-          if (toolSession !== 'main') return out(who.projectSession ? 'hand_off from a project conversation comes with the Projects tab; for now, tell the user to start the job from the main chat.' : 'hand_off works in the main Neon chat only, not in a document chat.', true);
+          if (who.docSession) return out('hand_off works in the main Neon chat and project conversations, not in a document chat.', true);
           const a = rq.params.arguments ?? {}, request = String(a.request ?? '').trim();
           if (!['job', 'fix', 'brainstorm'].includes(a.lane)) return out('lane is job, fix or brainstorm.', true);
+          if (who.projectSession && a.lane === 'brainstorm') return out('Brainstorms run in the main Neon chat; use lane "job" or "fix" from a project conversation.', true);
           if (request.length < 20 || request.length > 4000) return out('request must stand on its own: 20 to 4000 characters saying what to do, where, and what was decided.', true);
-          // A local engine (it may be handling student data) or a chat marked /student: what it starts stays on local models.
-          const local = who.class === 'local' || !!chatMgr?.isStudent;
-          pipelineChat.handoffCard({ lane: a.lane, request, by: `the ${who.user} chat engine`, local });
+          const proj = who.projectSession ? projects?.get?.(projectOfSession(who.projectSession)) : null;
+          const local = who.class === 'local' || !!chatMgr?.isStudent || !!proj?.local;
+          const repo = (typeof a.repo === 'string' && a.repo.trim() ? a.repo.trim().slice(0, 500) : null) || proj?.home?.path || null;
+          pipelineChat.handoffCard({ lane: a.lane, request, repo, projectId: proj?.id ?? null, session: toolSession, by: `the ${who.user} chat engine`, local });
           return out('Shown to the user as a card. Only their tap on Start begins it (or they pick Not now). Tell them in one short line, and don\'t start the work yourself.', false);
         }
         // pipeline_jobs (core/pipeline/jobs-tool.mjs): see the pipeline's jobs, re-plan a stuck one, restart one that ended unfinished. A new
@@ -87,21 +90,31 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
             return rpc({ content: [{ type: 'text', text }], isError: false });
           } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message || e).slice(0, 1000) }], isError: true }); }
         }
-        // A project's own conversation shows things in that project's Preview pane (core/projects/previews.mjs; web/projects.js), never on the main
-        // screens: an outline (show_diagram), or one of its mockups (open_workspace, mockup only), which then joins the project's mockups.
+        // A project's own conversation can show outlines/mockups in its Preview pane (core/projects/previews.mjs; web/projects.js),
+        // or ask to switch the user to another project's tab and chat (with an optional handoff draft) or the main chat.
         if (rq.method === 'tools/call' && who.projectSession && ['open_workspace', 'show_diagram'].includes(rq.params?.name)) {
           const out = (t, isError) => rpc({ content: [{ type: 'text', text: t }], isError });
-          const p = projects?.get(projectOfSession(who.projectSession));
-          if (!p || !projectPreviews) return out('This project has no Preview pane on this Neon. Answer in text here.', true);
+          const curId = projectOfSession(who.projectSession);
+          const p = projects?.get(curId);
           try {
             const a = rq.params.arguments ?? {};
             if (rq.params.name === 'show_diagram') {
+              if (!p || !projectPreviews) return out('This project has no Preview pane on this Neon. Answer in text here.', true);
               const ev = buildDiagram(a, who);
               projectPreviews.setDiagram(p.id, ev.data);
               if (!publishTool(ev)) throw new Error('could not publish');
               return out(`Drew ${ev.data.nodes.length} boxes in ${p.name}'s Preview pane, beside this conversation. Calling show_diagram again replaces it.`, false);
             }
-            if (a.workspace !== 'mockup') return out(`In a project conversation, open_workspace shows a design mockup in ${p.name}'s Preview pane (workspace "mockup", with name); it cannot switch the user's other screens. For an outline, use show_diagram.`, true);
+            if (a.workspace === 'project' || a.workspace === 'chat') {
+              const sourcePrivate = who.class === 'local' || !!p?.local || !!projectSessions?.byId(who.projectSession)?.isStudent;
+              const ev = buildOpen(a, who, new Date(), { projects, currentProjectId: curId, sourcePrivate });
+              if (!publishTool(ev)) throw new Error('could not publish');
+              return out(ev.data.draft
+                ? `Asked the user's screen to open ${ev.data.label} with your handoff note prefilled in its message box. They see a 5-second prompt (which they can cancel) and a handoff card in this chat.`
+                : `Asked the user's screen to open ${ev.data.label}. They see a 5-second prompt and can cancel it.`, false);
+            }
+            if (a.workspace !== 'mockup') return out(`In a project conversation, open_workspace can show a design mockup in ${p?.name ?? 'this project'}'s Preview pane (workspace "mockup", with name), switch to another project (workspace "project", with project and optional message), or go to the main chat (workspace "chat"); it cannot switch the user's other screens. For an outline, use show_diagram.`, true);
+            if (!p || !projectPreviews) return out('This project has no Preview pane on this Neon. Answer in text here.', true);
             const ev = buildOpen(a, who), file = ev.data.link.slice('/mockups/'.length);
             if (!findMockup({ webDir, mockupsDir }, file)) return out(`There is no mockup ${file} yet. Write it first, as one self-contained HTML page, to workspace:/home/neon/workspace/mockups/${file}, then call open_workspace again.`, true);
             const added = !p.mockups.includes(file);
@@ -114,9 +127,10 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         if (rq.method === 'tools/call' && toolSession !== 'main' && ['open_workspace', 'show_diagram'].includes(rq.params?.name)) return rpc({ content: [{ type: 'text', text: 'This tool changes the main Neon screens, so it is not available in a document chat. Answer in text here.' }], isError: true });
         if (rq.method === 'tools/call' && rq.params?.name === 'open_workspace') {
           try {
-            const ev = buildOpen(rq.params.arguments ?? {}, who);
+            const sourcePrivate = who.class === 'local' || !!chatMgr?.isStudent;
+            const ev = buildOpen(rq.params.arguments ?? {}, who, new Date(), { projects, sourcePrivate });
             if (!publishTool(ev)) throw Object.assign(new Error('could not publish'), { tool: true });
-            return rpc({ content: [{ type: 'text', text: `Asked the user's screen to open ${ev.data.label}. They sees a 5-second prompt and can cancel it.` }], isError: false });
+            return rpc({ content: [{ type: 'text', text: ev.data.draft ? `Asked the user's screen to open ${ev.data.label} with your handoff note prefilled in its message box. They see a 5-second prompt (which they can cancel) and a handoff card in this chat.` : `Asked the user's screen to open ${ev.data.label}. They see a 5-second prompt and can cancel it.` }], isError: false });
           } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message) }], isError: true }); }
         }
         if (rq.method === 'tools/call' && rq.params?.name === 'show_diagram') {

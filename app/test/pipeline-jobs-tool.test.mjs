@@ -34,7 +34,7 @@ function world(t) {
 
 test('the tool is offered with list, get, quotas, replan, restart, resend_card and retry', () => {
   assert.equal(JOBS_TOOL.name, 'pipeline_jobs');
-  assert.deepEqual(JOBS_TOOL.inputSchema.properties.action.enum, ['list', 'get', 'quotas', 'replan', 'restart', 'resend_card', 'retry']);
+  assert.deepEqual(JOBS_TOOL.inputSchema.properties.action.enum, ['list', 'get', 'read', 'steer', 'ready', 'cancel', 'quotas', 'replan', 'restart', 'resend_card', 'retry']);
 });
 
 test('list and get: state, why it stopped, and its events with a Retry loop folded into one block', async (t) => {
@@ -94,7 +94,7 @@ test('the private note: jobs that matter now, no student-data text, nothing when
   assert.match(note, /^\[Neon pipeline, private\. Jobs right now:/);
   assert.match(note, new RegExp(`- Job ${id.slice(4)} "Open Neon to the internet behind two-factor": stuck, waiting on a card \\(Neon couldn't make the job's working copy`));
   assert.match(note, /\(touches student data\): being planned/); assert.doesNotMatch(note, /grade the essays/);
-  assert.match(note, /use pipeline_jobs replan or restart/);
+  assert.match(note, /use pipeline_jobs \(steer, ready, replan, restart, or cancel\)/);
   assert.ok(note.length < 2400, 'it fits the engine note');
   await w.control.cancel(id); await w.control.settled(id);
   assert.match(jobsNote(w.control), /: cancelled \(Cancelled\.\)/, 'a job that ended recently is still in the note');

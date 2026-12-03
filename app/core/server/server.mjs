@@ -138,6 +138,19 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   // Or, with a project id, that project's own conversation (core/projects/sessions.mjs): ?project=<id> / `project` in the send body.
   // A finished research job (core/research) reports into the conversation that asked for it (main, a document, or a project), through the same
   // engine that asked, as an internal message: a private engine's answer stays in that private conversation.
+  const isSourcePrivate = (caller) => {
+    if (caller?.class === 'local') return true;
+    const session = caller?.docSession ?? caller?.projectSession ?? 'main';
+    if (isProjectSession(session)) return !!projects?.get(projectOfSession(session))?.local || !!projectSessions?.byId(session)?.isStudent;
+    return session === 'main' ? !!chatMgr?.isStudent : true;
+  };
+  const openProjectFor = (caller, args) => {
+    const session = caller?.docSession ?? caller?.projectSession ?? 'main';
+    if (session !== 'main' && !isProjectSession(session)) return false;
+    const currentProjectId = isProjectSession(session) ? projectOfSession(session) : null;
+    const ev = buildOpen(args, { user: caller?.user ?? 'neon', class: caller?.class ?? 'cloud' }, new Date(), { projects, currentProjectId, sourcePrivate: isSourcePrivate(caller) });
+    return publish(session, forSession(session, ev));
+  };
   const deliverResult = async (session, text, runner = null) => {
     let target = session === 'main' ? chatMgr : documents?.byId(session) ?? null;
     if (!target && isProjectSession(session)) { try { target = projectSessions?.get(projectOfSession(session)) ?? null; } catch { target = null; } }
@@ -214,7 +227,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const brainstorm = pipelineChat && pipeline?.brainstorm ? createBrainstorm({ publish, control: pipeline.control, store: pipeline.store, cards: pipelineChat, ...pipeline.brainstorm, log: (m) => console.log(m) }) : null;
   // Live intake (core/pipeline/intake-router.mjs): shadow until the owner switches it on in Settings > Intake, past the bar.
   const intakeRouter = pipelineChat && pipeline?.intake && pipeline?.intakeModeFile ? createIntakeRouter({ file: pipeline.intakeModeFile, intake: pipeline.intake, decider: pipeline.decider ?? null, labels: pipeline.intakeLabels ?? null, control: pipeline.control, brainstorm, cards: pipelineChat, recent: () => store.recent('main', 400), log: (m) => console.log(m) }) : null;
-  if (intakeRouter) { pipelineChat.setLaneStarter((lane, text, user, local) => intakeRouter.start(lane, text, user, local)); pipelineChat.setOutcome((kind, o) => intakeRouter.outcome(kind, o)); }
+  if (intakeRouter) { pipelineChat.setLaneStarter((lane, text, user, local, opts) => intakeRouter.start(lane, text, user, local, opts)); pipelineChat.setOutcome((kind, o) => intakeRouter.outcome(kind, o)); }
   const ctx = { cadFiles, maintenance, jobs, audit, instructions, memory, phonePair, phoneStatus, phoneNotify, pairing, dir, tokens, home, plans, dismissals, homeTtlMs, oidc, webDir, chat, proxies, actions, asks, gateway, nodes, attachments, onPublish, engineRoles, gatewayRules, persona, autoReview, tokenVault, documentChat, stageBrowser, elevation, adminCode, uiConfig, ssoCheck, engineControl, addonControl, apkStore, pcInstallerStore, moneyMattersSignin, googleSignin, emailAccounts, moduleSetup, mockupsDir, here, ajv, validate, cache, store, layoutStore, chatPick, subs, canSee, send, asPrivate, taps, fan, publish, settleAnswer, chatMgr, scoped, mintToken, revokeTokens, documents, ticker, boardNotices, managerFor, registerDecision, sweepAsks, expirer, json, body, grantFor, tokenFor, pipeline, pipelineChat, brainstorm, intakeRouter, projects, projectSessions, forSession, projectRouting, projectState, projectGrants, projectPreviews };
   const handle = async (req, res) => {
     let url; try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request target' }); } // `//[` and the like: refused before anything else, never an exception (audit F02)
@@ -295,6 +308,8 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     px.upgrade(req, socket, head, url);
   });
   server.deliverResult = deliverResult;
+  server.isSourcePrivate = isSourcePrivate;
+  server.openProjectFor = openProjectFor;
   server.pipelineChat = pipelineChat; server.brainstorm = brainstorm; server.intakeRouter = intakeRouter;
   server.store = store; server.chat = chatMgr; server.nodes = nodes; server.documents = documents; server.sweepAsks = sweepAsks; server.on('close', () => { boardNotices?.stop(); if (ticker) clearInterval(ticker); if (expirer) clearInterval(expirer); documents?.closeAll(); });
   return server;

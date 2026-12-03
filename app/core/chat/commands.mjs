@@ -13,8 +13,8 @@ export const NEON_COMMANDS = [
   { name: 'recover', args: '', about: 'Recover the chat after a run got stuck.' },
   { name: 'student', args: '[on|off]', about: 'Mark this segment as student data (only the private engine may answer it), or unmark it.' },
   { name: 'authorize', args: '[minutes] [code|secrets] <admin code>', about: 'Start admin elevation with your admin code. Main chat only; the code never reaches an engine or the log.' },
-  { name: 'job', args: '<what you want built>', about: 'Plan and build it as a job: a plan to approve, each step to the model that does it best, checks, review, then ship.' },
-  { name: 'fix', args: '<the small change>', about: 'A quick fix: sized first, made in a scratch copy, then one card with the diff to apply.' },
+  { name: 'job', args: '<what you want built>', about: 'Hand off to Herdr in an isolated git worktree; watch live in the Terminal pane, then approve merge & ship.' },
+  { name: 'fix', args: '<the small change>', about: 'Start a focused fix in Herdr in an isolated git worktree, then review and ship.' },
   { name: 'brainstorm', args: '<topic>', about: 'Think it through with the thinker (read-only). Inside: "build it" or /build, /panel, /save; /chat ends it.' },
 ];
 const NEON_NAMES = new Set(NEON_COMMANDS.map((c) => c.name));

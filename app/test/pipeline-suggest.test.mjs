@@ -84,7 +84,7 @@ test('it learns: what you start becomes a labelled example; your own label wins;
   const id = w.chat.handoffCard({ lane: 'job', request: 'Add a CSV export of grades to the Methods Market grades page, with tests.', by: 'the claude chat engine' });
   const card = w.events.find((e) => e.data?.askId === id);
   assert.deepEqual([card.data.question, card.data.options], ['Start this as a job?', ['Start it', 'Not now']]);
-  assert.match(card.data.details.join(' '), /What: Add a CSV export.*Suggested by the claude chat engine\. Neon plans it first; you approve the plan before anything is built\./);
+  assert.match(card.data.details.join(' '), /What: Add a CSV export.*Suggested by the claude chat engine\. Neon opens an isolated worktree in Herdr and lets the builder run; you approve before anything merges or ships\./);
   assert.equal(w.control.list().length, 0, 'nothing started yet');
   await w.chat.answer(id, { choice: 'Start it' }, 'owner');
   await until(() => w.control.list().length === 1);

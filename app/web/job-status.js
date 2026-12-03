@@ -16,9 +16,9 @@
   };
   const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
   const QUIET_S = 300; // no tool call for this long: the dot turns amber (a long think is possible, so it says "quiet", not "stuck")
-  const CARD = { plan: 'plan', delta: 'plan change', adjust: 'plan change', ship: 'ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build' };
-  const STATE = { planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', awaiting_permissions_card: 'Permissions', executing: 'Working', awaiting_delta_card: 'Plan change ready',
-    accepting: 'Final checks', awaiting_ship_card: 'Ready to ship', shipping: 'Shipping', blocked: 'Stuck', scoping: 'Sizing the fix', fixing: 'Fixing', fix_checking: 'Checking the fix',
+  const CARD = { repo: 'repo picker', plan: 'plan', delta: 'plan change', adjust: 'plan change', ship: 'review & ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build', permissions: 'permissions' };
+  const STATE = { starting: 'Starting in Herdr', awaiting_repo_card: 'Pick a repo', working: 'Working in Herdr', planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', awaiting_permissions_card: 'Permissions', executing: 'Working', awaiting_delta_card: 'Plan change ready',
+    accepting: 'Final checks', awaiting_ship_card: 'Ready to ship', shipping: 'Shipping', blocked: 'Needs attention', scoping: 'Sizing the fix', fixing: 'Fixing', fix_checking: 'Checking the fix',
     fix_reviewing: 'Reviewing the fix', awaiting_diff_card: 'Fix ready', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', stopped: 'Stopped' };
 
   const lblS = el('span', { class: 'lbl-s' }), lblL = el('span', { class: 'lbl-l' });
@@ -38,7 +38,13 @@
     const name = STATE[j.state] ?? j.state.replace(/_/g, ' ');
     if (FINAL.includes(j.state)) return { k: j.state === 'done' ? 'done' : 'ended', name, since: j.outcome?.at };
     if (j.state === 'blocked') return { k: 'stuck', name };
-    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : 'Needs you', since: j.updatedAt };
+    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : j.state === 'awaiting_ship_card' ? 'Ready to ship' : j.state === 'awaiting_repo_card' ? 'Pick repo' : 'Needs you', since: j.updatedAt };
+    if (j.backend === 'herdr') {
+      const panes = j.herdr?.panes ?? [];
+      const active = panes.filter((x) => x.status === 'working').length;
+      const label = j.state === 'starting' ? 'Starting' : active > 1 ? `Herdr (${active} active)` : 'Herdr';
+      return { k: 'work', name: label, since: j.run?.startedAt ?? j.createdAt };
+    }
     const r = j.run, quiet = r ? ageS(r.lastAt ?? r.startedAt) : null;
     const step = j.state === 'executing' && j.steps.total ? `Step ${Math.min(j.steps.done + 1, j.steps.total)}/${j.steps.total}` : null;
     return { k: quiet != null && quiet >= QUIET_S ? 'quiet' : 'work', name: step ?? name, since: r?.startedAt ?? j.updatedAt, quiet };
@@ -55,8 +61,8 @@
     chip.dataset.k = p.k;
     const t = p.since ? dur(ageS(p.since)) : '';
     lblS.textContent = `${p.k === 'you' ? 'Needs you' : p.name}${t && p.k !== 'you' && p.k !== 'stuck' ? ` ${t}` : ''}`; // the short label leaves out "+1": the panel lists every job
-    lblL.textContent = [p.k === 'you' ? `${p.name}: waiting on you` : p.name, j.run && !FINAL.includes(j.state) ? j.run.engine : null, t || null,
-      j.run && !FINAL.includes(j.state) ? `${j.run.calls} call${j.run.calls === 1 ? '' : 's'}` : null, p.k === 'quiet' ? `quiet ${dur(p.quiet)}` : null].filter(Boolean).join(' · ') + more;
+    lblL.textContent = [p.k === 'you' ? `${p.name}: waiting on you` : p.name, j.backend === 'herdr' ? (j.herdr?.leadKind ?? 'herdr') : (j.run && !FINAL.includes(j.state) ? j.run.engine : null), t || null,
+      j.backend === 'herdr' && !FINAL.includes(j.state) ? `${(j.herdr?.panes ?? []).length} pane${(j.herdr?.panes ?? []).length === 1 ? '' : 's'}` : (j.run && !FINAL.includes(j.state) ? `${j.run.calls} call${j.run.calls === 1 ? '' : 's'}` : null), p.k === 'quiet' ? `quiet ${dur(p.quiet)}` : null].filter(Boolean).join(' · ') + more;
     chip.title = `${noun(j)} ${shortId(j.id)}${j.title ? `: ${j.title}` : ''}. ${live ? `${live} pipeline job${live > 1 ? 's' : ''} going` : 'Pipeline jobs'}; tap for details`;
     if (!pop.hidden) paintPop();
   }
@@ -67,7 +73,11 @@
       const p = phase(j), r = !FINAL.includes(j.state) ? j.run : null, rows = [];
       rows.push(el('div', { class: 'jp-top' }, el('i', { class: `dot k-${p.k}`, 'aria-hidden': 'true' }), el('b', { text: `${noun(j)} ${shortId(j.id)}` }), el('span', { text: ` ${p.name}${p.since && p.k !== 'you' ? ` · ${dur(ageS(p.since))}` : ''}` }), j.local ? el('span', { class: 'jp-tag', text: 'local only' }) : null));
       if (j.title) rows.push(el('div', { class: 'jp-title', text: j.title }));
-      if (r) {
+      if (j.backend === 'herdr' && j.herdr && !FINAL.includes(j.state)) {
+        const panes = j.herdr.panes ?? [];
+        if (j.repo) rows.push(el('div', { text: `Repo: ${j.repo}` }));
+        if (panes.length) rows.push(el('div', { text: `Herdr panes: ${panes.map((x) => `${x.agent || x.name || x.paneId} (${x.status})`).join(', ')}` }));
+      } else if (r) {
         const what = { plan: 'planning', adapt: 'adjusting the plan', work: 'doing a step', review: 'reviewing', accept: 'signing off', scope: 'sizing', fix: 'fixing' }[r.purpose] ?? r.purpose;
         rows.push(el('div', { text: `${r.role} on ${r.engine ?? '?'}${r.model && r.model !== 'default' ? ` (${r.model})` : ''}, ${what} for ${dur(ageS(r.startedAt))}` }));
         rows.push(el('div', { class: p.k === 'quiet' ? 'jp-warn' : '', text: r.calls ? `${r.calls} tool call${r.calls === 1 ? '' : 's'}; the last, ${r.lastTool}, ${dur(ageS(r.lastAt))} ago${p.k === 'quiet' ? '. Quiet for a while: it may be thinking a long time, or stalled.' : ''}` : `No tool calls yet${p.k === 'quiet' ? `, ${dur(p.quiet)} in: it may be stalled` : ''}.` }));
@@ -79,6 +89,23 @@
       if (j.card) rows.push(el('div', { class: 'jp-you', text: `Waiting on you: the ${CARD[j.card.kind] ?? j.card.kind} card in the chat.` }));
       if (j.state === 'blocked' && j.blocked) rows.push(el('div', { class: 'jp-bad', text: j.blocked }));
       if (FINAL.includes(j.state) && j.outcome?.text) rows.push(el('div', { class: j.state === 'done' ? '' : 'jp-bad', text: j.outcome.text }));
+      if (!FINAL.includes(j.state)) {
+        const acts = [];
+        if (j.backend === 'herdr' && j.herdr?.workspaceId) {
+          acts.push(el('button', { class: 'jp-btn', type: 'button', text: 'Open in Terminal', onclick: async () => {
+            try { await fetch(`/pipeline/jobs/${encodeURIComponent(j.id)}/focus`, { method: 'POST', credentials: 'same-origin' }); } catch {}
+            closePop();
+            if (j.projectId && window.neonProjects?.showTerminal) window.neonProjects.showTerminal(j.projectId);
+            else location.hash = '#/coding';
+          } }));
+        }
+        acts.push(el('button', { class: 'jp-btn jp-cancel', type: 'button', text: 'Cancel job', onclick: async (e) => {
+          const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'Cancelling…';
+          try { await fetch(`/pipeline/jobs/${encodeURIComponent(j.id)}/cancel`, { method: 'POST', credentials: 'same-origin' }); await poll(); }
+          catch { btn.disabled = false; btn.textContent = 'Cancel job'; }
+        } }));
+        rows.push(el('div', { class: 'jp-acts' }, acts));
+      }
       pop.append(el('section', { class: 'jp-job' }, rows));
     }
     if (!jobs.length) pop.append(el('p', { class: 'jp-none', text: 'Nothing is going in the pipeline.' }));

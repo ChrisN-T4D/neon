@@ -59,7 +59,17 @@
     root.querySelector('.pj-empty').hidden = !empty; root.querySelector('.pj-body').hidden = empty;
     paintSwitch(); paintSeg();
   }
-  function select(id) { if (!byId(id)) return; if (!st.open.includes(id)) st.open.push(id); st.closed = st.closed.filter((x) => x !== id); st.active = id; save(); closePicker(); paintTabs(); paintPanebar(); paintPane(); window.neon?.dock(chatCol); }
+  function select(id) {
+    if (!byId(id)) return;
+    if (!st.open.includes(id)) st.open.push(id);
+    st.closed = st.closed.filter((x) => x !== id);
+    st.active = id;
+    const pendingDraft = st.pendingDraft && st.pendingDraft.id === id ? st.pendingDraft : null;
+    if (pendingDraft) { st.pendingDraft = null; if (innerWidth < 1000) st.seg = 'chat'; }
+    save(); closePicker(); paintTabs(); paintPanebar(); paintPane();
+    window.neon?.dock(chatCol);
+    if (pendingDraft) window.neon?.prefillDraft?.(pendingDraft.text, { send: !!pendingDraft.send });
+  }
   function close(id) {
     const i = st.open.indexOf(id); st.open = st.open.filter((x) => x !== id); st.closed = [id, ...st.closed.filter((x) => x !== id)];
     if (st.active === id) st.active = st.open[i] ?? st.open[i - 1] ?? null;
@@ -105,13 +115,29 @@
   function workPane(p) {
     const js = jobsOf(p.id).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     const live = js.filter((j) => !ENDED.includes(j.state)), recent = js.filter((j) => ENDED.includes(j.state)).slice(0, 5);
-    const card = (j) => el('div', { class: `pj-job${j.card && !ENDED.includes(j.state) ? ' needs' : ''}` },
-      el('div', { class: 'pj-head' }, el('h3', { text: `${j.lane === 'fix' ? 'Fix' : 'Job'} ${short(j.id)}` }), el('span', { class: 'pj-badge', text: j.state.replace(/_/g, ' ') })),
-      el('div', { text: j.request?.text?.split('\n')[0]?.slice(0, 200) ?? '' }),
-      j.steps.length ? el('ol', { class: 'pj-steps' }, j.steps.map((s, i) => { const c = stepClass(s); return el('li', { class: c }, el('span', { class: 'pj-mark', 'aria-hidden': 'true', text: c === 'done' ? '✓' : c === 'stuck' ? '!' : '' }), el('span', { class: 'grow', text: `${i + 1}. ${s.title}` }), el('span', { class: 'pj-muted', text: s.state })); })) : null,
-      j.card && !ENDED.includes(j.state) ? el('p', { class: 'pj-muted' }, el('b', { text: 'Waiting on you: ' }), `a ${j.card.kind} card. Answer it in the chat.`) : null,
-      j.blocked?.reason ? el('p', { class: 'pj-muted', text: `Stuck: ${j.blocked.reason}` }) : null,
-      j.outcome?.text && ENDED.includes(j.state) ? el('p', { class: 'pj-muted', text: j.outcome.text }) : null);
+    const card = (j) => {
+      const panes = j.herdr?.panes ?? [];
+      const acts = !ENDED.includes(j.state) ? el('div', { class: 'pj-row' },
+        j.backend === 'herdr' && j.herdr?.workspaceId ? el('button', { class: 'pj-btn', type: 'button', text: 'Open in Terminal', onclick: async () => {
+          try { await fetch(`/pipeline/jobs/${encodeURIComponent(j.id)}/focus`, { method: 'POST', credentials: 'same-origin' }); } catch {}
+          showTerminal(p.id);
+        } }) : null,
+        el('button', { class: 'pj-btn', type: 'button', text: 'Cancel job', onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true; b.textContent = 'Cancelling…';
+          try { await fetch(`/pipeline/jobs/${encodeURIComponent(j.id)}/cancel`, { method: 'POST', credentials: 'same-origin' }); await refresh(); paintPane(); }
+          catch { b.disabled = false; b.textContent = 'Cancel job'; }
+        } })
+      ) : null;
+      return el('div', { class: `pj-job${j.card && !ENDED.includes(j.state) ? ' needs' : ''}` },
+        el('div', { class: 'pj-head' }, el('h3', { text: `${j.lane === 'fix' ? 'Fix' : 'Job'} ${short(j.id)}` }), el('span', { class: 'pj-badge', text: j.state.replace(/_/g, ' ') })),
+        el('div', { text: j.request?.text?.split('\n')[0]?.slice(0, 200) ?? '' }),
+        j.backend === 'herdr' && panes.length ? el('p', { class: 'pj-muted', text: `Herdr: ${panes.map((x) => `${x.agent || x.name || x.paneId} (${x.status})`).join(', ')}` }) : null,
+        j.steps.length ? el('ol', { class: 'pj-steps' }, j.steps.map((s, i) => { const c = stepClass(s); return el('li', { class: c }, el('span', { class: 'pj-mark', 'aria-hidden': 'true', text: c === 'done' ? '✓' : c === 'stuck' ? '!' : '' }), el('span', { class: 'grow', text: `${i + 1}. ${s.title}` }), el('span', { class: 'pj-muted', text: s.state })); })) : null,
+        j.card && !ENDED.includes(j.state) ? el('p', { class: 'pj-muted' }, el('b', { text: 'Waiting on you: ' }), `a ${j.card.kind} card. Answer it in the chat.`) : null,
+        j.blocked?.reason ? el('p', { class: 'pj-muted', text: `Stuck: ${j.blocked.reason}` }) : null,
+        j.outcome?.text && ENDED.includes(j.state) ? el('p', { class: 'pj-muted', text: j.outcome.text }) : null,
+        acts);
+    };
     return [el('div', { class: 'pj-head' }, el('h3', { text: 'Jobs' }), el('span', { class: 'pj-muted', text: 'Type /job <what> in this project\'s chat to start one here.' })),
       ...(live.length ? live.map(card) : [el('p', { class: 'pj-muted', text: 'Nothing running in this project.' })]),
       ...(recent.length ? [el('h3', { text: 'Recently ended' }), ...recent.map(card)] : [])];
@@ -144,7 +170,7 @@
     else if (k === 'repo') repoPane(p, paneEl);
     else if (k === 'preview') previewPane(p);
     else if (k === 'notes') paneEl.replaceChildren(...(BOARD !== '/' && p.board.length ? framePane(`${BOARD}projects/${encodeURIComponent(p.board[0])}`, `${p.name} Board notes`) : [el('p', { class: 'pj-muted', text: 'This project has no Board notes.' })]));
-    else if (k === 'terminal') paneEl.replaceChildren(el('p', { class: 'pj-muted' }, 'The shared terminal (it stays alive when you leave). This project lives in ', el('span', { class: 'pj-mono', text: `${p.home.path}` }), ' on ', p.home.device, '.'), ...framePane('/term/', 'Terminal'));
+    else if (k === 'terminal') paneEl.replaceChildren(el('p', { class: 'pj-muted' }, 'Herdr session “neon” (stays alive when you leave). This project lives in ', el('span', { class: 'pj-mono', text: `${p.home.path}` }), ' on ', p.home.device, '.'), ...framePane('/term/', 'Terminal'));
   }
 
   // ---- Preview: what this project's own conversation put there (core/projects/previews.mjs): the outline it drew (show_diagram) and its mockups
@@ -199,6 +225,14 @@
     if (pick) pv.sel = pick;
     st.pane[id] = 'preview'; if (innerWidth < 1000) st.seg = 'more'; save();
     if (st.active !== id) { select(id); return; }
+    paintSeg(); paintPanebar(); paintPane();
+  }
+  function showTerminal(id) {
+    const target = id || st.active;
+    if (!target) { location.hash = '#/coding'; return; }
+    st.pane[target] = 'terminal'; if (innerWidth < 1000) st.seg = 'more'; save();
+    if (!visible) { window.neonProjects.open(target); return; }
+    if (st.active !== target) { select(target); return; }
     paintSeg(); paintPanebar(); paintPane();
   }
 
@@ -281,8 +315,20 @@
       clearInterval(timer); timer = setInterval(refresh, POLL_MS);
     },
     hide() { visible = false; closePicker(); closeSheet(); clearInterval(timer); timer = setInterval(refresh, POLL_MS * 6); },
-    open: (id) => { location.hash = `#/projects?p=${encodeURIComponent(id)}`; },
+    open(id, { draft = null, send = false } = {}) {
+      if (!id) return;
+      st.pendingOpen = id;
+      if (draft) st.pendingDraft = { id, text: String(draft), send: !!send };
+      const wantHash = `#/projects?p=${encodeURIComponent(id)}`;
+      if (visible) {
+        if (location.hash !== wantHash) history.replaceState(null, '', wantHash);
+        refresh().then(() => { if (st.pendingOpen) { const w = st.pendingOpen; st.pendingOpen = null; select(w); } });
+      } else {
+        location.hash = wantHash;
+      }
+    },
     showPreview, // the Show button on a chat line about an outline or mockup (web/overlay.js)
+    showTerminal, // Open in Terminal from a project's Work pane or the header job chip
   };
   // web/overlay.js: which project's conversation the chat panel shows (only while the Projects tab is on screen with a project open).
   window.neonActiveProject = () => { const p = visible ? byId(st.active) : null; return p ? { id: p.id, name: p.name, home: p.home.path } : null; };

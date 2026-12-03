@@ -929,7 +929,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   // Load unfinished jobs from disk (call once at startup, then resumeAll()).
   for (const id of existsSync(dir) ? readdirSync(dir) : []) {
     const f = `${dir}/${id}/state.json`; if (!existsSync(f)) continue;
-    try { const job = JSON.parse(readFileSync(f, 'utf8')); jobs.set(job.id, job); } catch (e) { log(`pipeline: could not read ${f}: ${e.message}`); }
+    try { const job = JSON.parse(readFileSync(f, 'utf8')); if (job.backend !== 'herdr') jobs.set(job.id, job); } catch (e) { log(`pipeline: could not read ${f}: ${e.message}`); }
   }
 
   const short = (id) => String(id).replace(/^job-/, '');

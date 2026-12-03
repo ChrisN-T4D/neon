@@ -7,10 +7,11 @@ import { CARD_CHOICES } from '../../pipeline/runner.mjs';
 import { ENGINES, ENGINE_MODELS, KIND_LABELS, STEP_KINDS, defaultPipeline, validatePipeline } from '../../pipeline/config.mjs';
 
 const summary = (j) => ({
-  id: j.id, lane: j.lane, state: j.state, createdAt: j.createdAt, updatedAt: j.updatedAt, request: { text: j.request.text }, projectId: j.projectId ?? null, repo: j.repo ?? null,
+  id: j.id, lane: j.lane, ...(j.backend ? { backend: j.backend } : {}), state: j.state, createdAt: j.createdAt, updatedAt: j.updatedAt, request: { text: j.request.text }, projectId: j.projectId ?? null, repo: j.repo ?? null,
   card: j.card ? { id: j.card.id, kind: j.card.kind, choices: j.card.choices ?? CARD_CHOICES[j.card.kind], data: j.card.data } : null,
-  steps: j.steps.map(({ id, kind, title, role, currentRole, state, roleAttempts }) => ({ id, kind, title, role, currentRole, state, roleAttempts })),
+  steps: (j.steps ?? []).map(({ id, kind, title, role, currentRole, state, roleAttempts }) => ({ id, kind, title, role, currentRole, state, roleAttempts })),
   worktree: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
+  ...(j.herdr ? { herdr: { workspaceId: j.herdr.workspaceId, label: j.herdr.label, leadKind: j.herdr.leadKind, panes: j.herdr.panes ?? [] } } : {}),
   blocked: j.blocked ? { reason: j.blocked.reason } : null, outcome: j.outcome, counters: j.counters,
 });
 
@@ -87,7 +88,7 @@ export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, jso
     if (id === 'status' && req.method === 'GET') return json(res, 200, { now: new Date().toISOString(), jobs: ctl.status() });
     if (!id && req.method === 'POST') {
       const b = await body(req, 200000);
-      const jid = await ctl.start({ lane: b.lane ?? 'job', request: { text: String(b.text ?? ''), from: who.user }, local: b.local === true, plan: b.plan ?? null });
+      const jid = await ctl.start({ lane: b.lane ?? 'job', request: { text: String(b.text ?? ''), from: who.user, ...(b.repo ? { repo: String(b.repo) } : {}) }, local: b.local === true, ...(b.projectId ? { projectId: String(b.projectId) } : {}), plan: b.plan ?? null });
       await ctl.settled(jid); // so the reply already shows the plan card (or the first run)
       return json(res, 201, { job: summary(ctl.get(jid)) });
     }
@@ -95,6 +96,9 @@ export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, jso
     if (!job) return json(res, 404, { error: 'no such job' });
     if (!action && req.method === 'GET') return json(res, 200, { job, events: ctl.events(id).slice(-300) });
     if (action === 'answer' && req.method === 'POST') { const b = await body(req, 20000); await ctl.answer(id, String(b.card ?? ''), String(b.choice ?? ''), { note: String(b.note ?? '') }); pipelineChat?.answered(String(b.card), String(b.choice), who.user); await ctl.settled(id); return json(res, 200, { job: summary(ctl.get(id)) }); }
+    if (action === 'focus' && req.method === 'POST') { if (!ctl.focusWorkspace) return json(res, 400, { error: 'Herdr focus is not available.' }); return json(res, 200, await ctl.focusWorkspace(id)); }
+    if (action === 'steer' && req.method === 'POST') { if (!ctl.steer) return json(res, 400, { error: 'Live steering is not available.' }); const b = await body(req, 20000); return json(res, 200, await ctl.steer(id, { text: b.text ?? b.note ?? '', pane: b.pane ?? null, keys: Array.isArray(b.keys) ? b.keys : null })); }
+    if (action === 'ready' && req.method === 'POST') { if (!ctl.markReady) return json(res, 400, { error: 'Manual ship card is not available.' }); return json(res, 200, await ctl.markReady(id)); }
     if (action === 'cancel' && req.method === 'POST') { await ctl.cancel(id, `Cancelled by ${who.user}.`); return json(res, 200, { job: summary(ctl.get(id)) }); }
     return json(res, 405, { error: 'method not allowed' });
   } catch (e) { return json(res, 400, { error: String(e?.message ?? e).slice(0, 2000) }); }

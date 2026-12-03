@@ -32,13 +32,13 @@ async function boot(t) {
   return { projects, mdir, rpc, call, get, shown };
 }
 
-test('a project conversation sees open_workspace as "show a mockup in this project\'s Preview"; the main chat keeps the full tool', async (t) => {
+test('a project conversation sees open_workspace scoped to mockup, project and chat; the main chat keeps the full tool', async (t) => {
   const s = await boot(t);
   const open = (tok) => s.rpc(tok, 'tools/list').then((r) => r.result.tools.find((x) => x.name === 'open_workspace'));
   const p = await open('proj'), m = await open('main');
-  assert.deepEqual(p.inputSchema.properties.workspace.enum, ['mockup']); assert.deepEqual(p.inputSchema.required, ['workspace', 'name']);
+  assert.deepEqual(p.inputSchema.properties.workspace.enum, ['mockup', 'project', 'chat']); assert.deepEqual(p.inputSchema.required, ['workspace']);
   assert.match(p.description, /Preview pane/); assert.match(p.description, /workspace:\/home\/neon\/workspace\/mockups\/<name>\.html/);
-  assert.ok(m.inputSchema.properties.workspace.enum.includes('home')); assert.doesNotMatch(m.description, /Preview pane/);
+  assert.ok(m.inputSchema.properties.workspace.enum.includes('home')); assert.ok(m.inputSchema.properties.workspace.enum.includes('project')); assert.doesNotMatch(m.description, /Preview pane/);
   assert.ok((await s.rpc('proj', 'tools/list')).result.tools.some((x) => x.name === 'show_diagram'));
 });
 

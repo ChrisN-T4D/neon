@@ -316,8 +316,9 @@
         } }));
         add(card); break;
       }
-      case 'workspace.open': // only a project's conversation logs this (a mockup in its Preview pane); the main chat's opens are the toast's (web/toast.js)
+      case 'workspace.open': // project preview mockups, plus project/chat handoff cards (from either main chat or a project chat)
         if (view.project && d.workspace === 'mockup') add(el('div', { class: 'neon-act ok' }, `Showing ${d.label ?? 'a mockup'} in Preview `, el('button', { class: 'neon-link', type: 'button', text: 'Show', onclick: () => window.neonProjects?.showPreview(view.project, { kind: 'mockup', name: String(d.link ?? '').replace(/^\/mockups\//, '') }) })));
+        else if (d.workspace === 'project' || (d.workspace === 'chat' && (view.project || d.draft))) add(handoffView(d));
         break;
       case 'diagram.set': {
         if (view.project) { add(el('div', { class: 'neon-act ok' }, `Drew an outline${d.title ? `: ${d.title}` : ''} (${d.nodes?.length ?? 0} boxes) in Preview `, el('button', { class: 'neon-link', type: 'button', text: 'Show', onclick: () => window.neonProjects?.showPreview(view.project, { kind: 'diagram' }) }))); break; }
@@ -346,6 +347,25 @@
       ? el('a', { href: url(a), target: '_blank', rel: 'noopener', title: a.name }, el('img', { src: url(a), alt: a.name, loading: 'lazy' }))
       : el('a', { class: 'neon-file', href: url(a), target: '_blank', rel: 'noopener', title: `${a.name} (${a.mime})`, text: `${a.kind === 'pdf' ? '📕' : '📄'} ${a.name}` }),
     a.note ? el('div', { class: 'neon-att-note', role: 'note', text: a.note }) : null)));
+
+  // Inline card for switching to another project (or the main chat), with optional handoff draft prefill / send.
+  function handoffView(d) {
+    const label = d.label || (d.workspace === 'chat' ? 'Main chat' : d.project || 'project');
+    const go = (doSend) => {
+      if (d.workspace === 'project' && d.project) window.neonProjects?.open(d.project, { draft: d.draft || null, send: doSend });
+      else if (d.workspace === 'chat') window.neon?.openMainChat(d.draft || '', { send: doSend });
+    };
+    if (!d.draft) {
+      return el('div', { class: 'neon-act ok' }, `Switch to ${label}${d.reason ? ` — ${d.reason}` : ''} `, el('button', { class: 'neon-link', type: 'button', text: 'Open', onclick: () => go(false) }));
+    }
+    return el('div', { class: 'neon-handoff', role: 'group', 'aria-label': `Handoff to ${label}` },
+      el('div', { class: 'neon-handoff-k', text: `Continue in ${label}` }),
+      d.reason ? el('div', { class: 'neon-handoff-r', text: d.reason }) : null,
+      el('pre', { class: 'neon-handoff-pre', text: d.draft }),
+      el('div', { class: 'neon-handoff-a' },
+        el('button', { class: 'btn pri', type: 'button', text: `Open ${label} with draft`, onclick: () => go(false) }),
+        el('button', { class: 'btn', type: 'button', text: 'Open & send', onclick: () => go(true) })));
+  }
 
   // The outcome of an approved action, as one line (what ran, Done or Failed, exit code); the full output opens under it.
   function resultView(r) {
@@ -413,12 +433,15 @@
     for (const t of ['message', 'message.delta', 'tool.call', 'tool.result', 'plan.set', 'thought.delta', 'thought.summary', 'run.started', 'run.finished', 'run.error', 'session.segment', 'read.cursor', 'ask.question', 'ask.answer', 'workspace.open', 'diagram.set']) {
       es.addEventListener(t, (m) => {
         const ev = JSON.parse(m.data);
-        // A project's conversation shows its outline and mockups in that project's own Preview pane (web/projects.js), never on the main screens;
-        // the line in its log says so. A document session never drives any screen.
-        if (v.project && (t === 'workspace.open' || t === 'diagram.set')) document.dispatchEvent(new CustomEvent('neon:project-preview', { detail: { project: v.project, ev } }));
-        else if (!isMain(v) && (t === 'workspace.open' || t === 'diagram.set')) return;
+        // A project's conversation shows its outline and mockups in that project's own Preview pane (web/projects.js);
+        // switching to another project (or back to main chat) shows a 5-second toast when this conversation is on screen AND logs an inline card.
+        // A document session never drives any screen.
+        const isProjectNav = t === 'workspace.open' && (ev.data?.workspace === 'project' || (ev.data?.workspace === 'chat' && (v.project || ev.data?.draft)));
+        if (v.project && ((t === 'workspace.open' && ev.data?.workspace === 'mockup') || t === 'diagram.set')) document.dispatchEvent(new CustomEvent('neon:project-preview', { detail: { project: v.project, ev } }));
+        else if (!isMain(v) && !isProjectNav && (t === 'workspace.open' || t === 'diagram.set')) return;
         if (t === 'read.cursor') { if (isMain(v)) refreshBadge(); return; }
-        if (t === 'workspace.open' && !v.project) { document.dispatchEvent(new CustomEvent('neon:open', { detail: ev })); return; }
+        if (t === 'workspace.open' && !v.project && !isProjectNav) { document.dispatchEvent(new CustomEvent('neon:open', { detail: ev })); return; }
+        if (isProjectNav && v === cur) document.dispatchEvent(new CustomEvent('neon:open', { detail: ev }));
         renderTo(v, ev);
         if (v !== cur || panel.hidden) { if (isMain(v)) refreshBadge(); } else markRead();
       });
@@ -533,8 +556,38 @@
   window.addEventListener('focus', () => syncPick()); ta.addEventListener('focus', () => syncPick());
   setInterval(() => { if (!document.hidden && !panel.hidden) syncPick(); }, 30000);
 
+  let pendingMainDraft = null;
+  function applyDraft(text, { send: doSend = false } = {}) {
+    const clean = typeof text === 'string' ? text.trim() : '';
+    if (!clean) return;
+    if (!ta.value.includes(clean)) {
+      const next = ta.value ? ta.value + (ta.value.endsWith('\n') ? '\n' : '\n\n') + clean : clean;
+      if (next.length > ta.maxLength) return note('Your draft is full. Make room, then open the handoff again.', true);
+      ta.value = next;
+      cur.draft = next;
+    }
+    if (doSend) form.requestSubmit();
+    else { note('Handoff draft ready. Review and press Send.'); ta.focus({ preventScroll: true }); }
+  }
+
   // The Chatting tab docks this same conversation into the page (one stream, one state) and gives it back when you leave.
   window.neon = {
+    prefillDraft(text, opts = {}) {
+      updateDocumentScope();
+      applyDraft(text, opts);
+    },
+    openMainChat(draft = '', opts = {}) {
+      const clean = typeof draft === 'string' ? draft.trim() : '';
+      if (location.hash === '#/chat') {
+        forceMain = true;
+        switchTo(mainView);
+        if (clean) applyDraft(clean, opts);
+        else ta.focus({ preventScroll: true });
+      } else {
+        if (clean) pendingMainDraft = { text: clean, send: !!opts.send };
+        location.hash = '#/chat';
+      }
+    },
     openDocumentChat(context = '') {
       if (typeof context !== 'string' || context.length > 4000) return;
       forceMain = false;
@@ -573,7 +626,7 @@
       if (docked) { docked = null; panel.classList.remove('docked'); document.body.append(panel); }
       setOpen(true);
     },
-    dock(container) { docked = container; panel.classList.add('docked'); panel.hidden = false; bubble.hidden = true; container.append(panel); updateDocumentScope(); ta.focus({ preventScroll: true }); markRead(); scrollEnd(); },
+    dock(container) { docked = container; panel.classList.add('docked'); panel.hidden = false; bubble.hidden = true; container.append(panel); updateDocumentScope(); if (isMain(cur) && pendingMainDraft) { const d = pendingMainDraft; pendingMainDraft = null; applyDraft(d.text, { send: d.send }); } else ta.focus({ preventScroll: true }); markRead(); scrollEnd(); },
     undock() { if (!docked) return; docked = null; panel.classList.remove('docked'); document.body.append(panel); panel.hidden = !st.open; bubble.hidden = st.open; if (st.open) place(); },
   };
   panel.hidden = !st.open; bubble.hidden = st.open; if (st.open) place();

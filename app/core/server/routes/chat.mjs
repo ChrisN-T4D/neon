@@ -55,13 +55,21 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           if (pl && document == null) {
             if (!pipelineChat) return json(res, 404, { error: 'The build pipeline is not running on this Neon.' });
             try {
-              // In a project's conversation the work is in that project's repo: the request says so, and the job's cards follow it there.
-              let what = pl[2];
-              if (inProject) { const p = managerFor(who, null, project).project; if (p && String(what).trim()) what = `${String(what).trim()}\n\n(Project ${p.name}: work in the repo ${p.home.path} on ${p.home.device}.)`; }
-              const id = await pipelineChat.command(pl[1].toLowerCase(), what, who.user);
-              // What the owner starts is how the intake decision model learns (intake-router.mjs outcome); never from a student or private chat.
+              // In a project's conversation the work is in that project's repo: pass projectId + repo directly so the job's cards and Herdr workspace belong there.
+              let what = pl[2], cmdOpts = {};
               const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
-              try { intakeRouter?.outcome('started', { lane: pl[1].toLowerCase(), text: pl[2], local }); } catch (e) { console.log(`intake: ${e.message}`); }
+              if (inProject) {
+                const mgrP = managerFor(who, null, project), p = mgrP.project;
+                if (p) {
+                  if (String(what).trim()) what = `${String(what).trim()}\n\n(Project ${p.name}: work in the repo ${p.home.path} on ${p.home.device}.)`;
+                  cmdOpts = { session: mgrP.session, repo: p.home.path, projectId: p.id, local: local || !!p.local || !!mgrP.isStudent };
+                }
+              } else {
+                cmdOpts = { local };
+              }
+              const id = await pipelineChat.command(pl[1].toLowerCase(), what, who.user, cmdOpts);
+              // What the owner starts is how the intake decision model learns (intake-router.mjs outcome); never from a student or private chat.
+              try { intakeRouter?.outcome('started', { lane: pl[1].toLowerCase(), text: pl[2], local: !!cmdOpts.local }); } catch (e) { console.log(`intake: ${e.message}`); }
               return json(res, 202, { ok: true, handled: 'pipeline', job: id });
             }
             catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }

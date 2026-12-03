@@ -1,0 +1,789 @@
+// Herdr-backed build runner for Neon (/job, /fix, hand_off, and builds from /brainstorm).
+//
+// Each job runs in its own isolated git worktree (~/neon-jobs/<id>, branch job/<id>) inside a dedicated Herdr workspace.
+// Inside the worktree the lead agent (Claude by default; OpenCode/Strata only for student-data repos) has full native CLI
+// tools and Herdr CLI access to spawn, monitor and steer worker panes without cold restarts. Neon watches Herdr's live
+// pane states over the Unix socket, updates Projects + header chip, notifies chat when a pane is blocked or finished, and
+// puts up the Review & Ship card when the work is ready so Neon's existing ship.mjs handles safe merge, push, deploy and rollback.
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { basename } from 'node:path';
+import { DEFAULT_PROFILES } from './ship.mjs';
+import { redact } from '../policy/policy.mjs';
+
+export const HERDR_FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
+const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const stdout = (r) => String(r?.output ?? '').split('\n[stderr]\n')[0];
+const head = (s, n = 160) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const tail = (s, n = 1500) => { const t = String(s ?? '').trim(); return t.length > n ? `…${t.slice(-n)}` : t; };
+const short = (id) => String(id).replace(/^job-/, '');
+const cleanLines = (s, maxLines = 18) => String(s ?? '').split('\n').map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-maxLines).join('\n');
+const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
+
+const LEAD_CONFIG = {
+  claude: { kind: 'claude', args: ['--permission-mode', 'auto'] },
+  codex: { kind: 'codex', args: [] },
+  opencode: { kind: 'opencode', args: [] },
+  agy: { kind: 'agy', args: [] },
+  qwen: { kind: 'qwen', args: [] },
+};
+
+function leadPrompt(job) {
+  const brief = job.request?.brief;
+  const briefLines = brief
+    ? `\n\nSettled in brainstorm:\n- Goal: ${brief.goal ?? ''}${brief.decided?.length ? `\n- Decided:\n${brief.decided.map((d) => `  - ${d}`).join('\n')}` : ''}${brief.open?.length ? `\n- Open:\n${brief.open.map((o) => `  - ${o}`).join('\n')}` : ''}`
+    : '';
+  const localNote = job.local
+    ? '\n- PRIVACY: This repository contains student data. Stay strictly local: do NOT spawn cloud agents (no claude, codex, gemini, or agy panes). Only use local tools or opencode on the local model.'
+    : '\n- You are running inside Herdr (HERDR_ENV=1). For larger or multi-part work, you can run `herdr --skill` and spawn/watch/steer sibling panes (for example `codex`, `opencode`, `claude`, or `agy`) in this workspace instead of doing everything sequentially.';
+  const laneNote = job.lane === 'fix'
+    ? '\n- This was started as a quick fix: keep the change focused and minimal unless a broader fix is clearly needed.'
+    : '';
+  return `You are the lead builder for Neon job ${short(job.id)}.
+
+Request: ${job.request.text}${briefLines}
+
+Working environment:
+- Isolated git worktree: ${job.worktree.root}
+- Git branch: ${job.worktree.branch} (branched from ${job.worktree.baseBranch || 'HEAD'} in ${job.repo})
+- You have full local CLI tools here: read, search, edit, run tests, and build freely inside this worktree.${laneNote}${localNote}
+
+Finishing rules:
+- Run the relevant tests/checks before finishing.
+- Commit all finished changes cleanly on branch ${job.worktree.branch}.
+- Do NOT merge into ${job.worktree.baseBranch || 'main'}, do NOT git push, and do NOT deploy: Neon will show the diff on a Ship card and handle merge, push, deploy, and rollback after approval.
+- End your turn with a short summary of what changed and what checks passed.`;
+}
+
+export function createHerdrRunner({
+  dir,
+  herdr,
+  devices,
+  device = 'mainhost',
+  ports,
+  store = null,
+  profiles = DEFAULT_PROFILES,
+  pollMs = 3000,
+  idleSettlePolls = 2,
+  now = () => Date.now(),
+  newId = (p) => `${p}-${randomBytes(5).toString('hex')}`,
+  log = () => {},
+}) {
+  mkdirSync(dir, { recursive: true });
+  const jobs = new Map();
+  const tails = new Map();
+  let pollTimer = null;
+  let polling = false;
+  let repoCache = { at: 0, list: [] };
+
+  const iso = () => new Date(now()).toISOString();
+  const home = () => devices?.homeOf?.(device) ?? '/home/owner';
+  const jdir = (job) => `${dir}/${job.id}`;
+  const save = (job) => {
+    job.updatedAt = iso();
+    mkdirSync(jdir(job), { recursive: true });
+    writeFileSync(`${jdir(job)}/state.json.tmp`, JSON.stringify(job, null, 1), { mode: 0o600 });
+    renameSync(`${jdir(job)}/state.json.tmp`, `${jdir(job)}/state.json`);
+  };
+  const event = (job, type, data = {}) => {
+    mkdirSync(jdir(job), { recursive: true });
+    appendFileSync(`${jdir(job)}/events.jsonl`, `${JSON.stringify({ at: iso(), lane: job.lane, state: job.state, backend: 'herdr', type, ...data })}\n`, { mode: 0o600 });
+  };
+  const snapshot = (job) => JSON.parse(JSON.stringify(job));
+  const tell = (job, change) => { try { ports.progress?.(snapshot(job), change); } catch (e) { log(`herdr ${job.id}: progress failed: ${e.message}`); } };
+  const to = (job, state, reason, data = {}) => {
+    const from = job.state;
+    job.state = state;
+    event(job, 'state', { from, to: state, reason, ...data });
+    save(job);
+    log(`herdr ${job.id}: ${from} -> ${state} (${reason})`);
+    tell(job, { type: 'state', from, to: state });
+  };
+  const toModel = (text) => Object.assign(new Error(text), { toModel: true });
+
+  const enqueue = (id, fn) => {
+    const job = jobs.get(id);
+    const t = (tails.get(id) ?? Promise.resolve()).then(async () => {
+      try { return await fn(); }
+      catch (e) {
+        if (e?.toModel) throw e;
+        log(`herdr ${id}: ${e.stack ?? e}`);
+        if (job && !HERDR_FINAL.includes(job.state)) {
+          try { await failOrBlock(job, `Herdr hit an error: ${e.message}`); } catch (e2) { log(`herdr ${id}: error handler failed: ${e2.message}`); }
+        }
+      }
+    });
+    tails.set(id, t.catch(() => {}));
+    return t;
+  };
+
+  const sh = (cmd, timeout = 120000) => devices.runCommand(device, cmd, { approved: true, timeout });
+
+  async function discoverRepos() {
+    if (now() - repoCache.at < 60000 && repoCache.list.length) return repoCache.list;
+    const found = new Map();
+    for (const [path, p] of Object.entries(profiles)) {
+      found.set(path, { path, label: p.label ?? basename(path), name: basename(path) });
+    }
+    try {
+      const r = await sh(`for d in ${q(home())}/*/ ; do [ -e "\${d}.git" ] && printf '%s\\n' "\${d%/}"; done; true`, 15000);
+      if (r.ok) {
+        for (const line of stdout(r).split('\n').map((l) => l.trim()).filter(Boolean)) {
+          if (basename(line).startsWith('neon-jobs')) continue;
+          if (!found.has(line)) found.set(line, { path: line, label: basename(line), name: basename(line) });
+        }
+      }
+    } catch {}
+    repoCache = { at: now(), list: [...found.values()] };
+    return repoCache.list;
+  }
+
+  async function resolveRepo(request) {
+    const explicit = String(request?.repo ?? '').trim().replace(/^~\//, `${home()}/`).replace(/\/+$/, '');
+    if (explicit) {
+      const bad = await ports.checkRepo?.(explicit);
+      if (!bad) return { repo: explicit };
+      return { repo: null, error: bad, candidates: await discoverRepos() };
+    }
+    const text = `${request?.text ?? ''} ${request?.brief?.goal ?? ''}`;
+    const pathHit = text.match(/(?:~|\/home\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*/);
+    if (pathHit) {
+      const cand = pathHit[0].replace(/^~\//, `${home()}/`).replace(/\/+$/, '');
+      const bad = await ports.checkRepo?.(cand);
+      if (!bad) return { repo: cand };
+    }
+    const repos = await discoverRepos();
+    const lower = text.toLowerCase();
+    const hits = repos.filter((r) => {
+      const names = [...new Set([r.name.toLowerCase(), r.label.toLowerCase()])].filter((n) => n.length >= 3);
+      return names.some((n) => new RegExp(`(^|[^a-z0-9])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i').test(lower));
+    });
+    if (hits.length === 1) {
+      const bad = await ports.checkRepo?.(hits[0].path);
+      if (!bad) return { repo: hits[0].path };
+    }
+    return { repo: null, candidates: repos };
+  }
+
+  function pickLead(job) {
+    if (job.local) return LEAD_CONFIG.opencode;
+    const eng = store?.get?.()?.config?.roles?.orchestrator?.engine ?? 'claude';
+    return LEAD_CONFIG[eng] ?? LEAD_CONFIG.claude;
+  }
+
+  async function raise(job, kind, data, choices) {
+    const id = await ports.card({ job: snapshot(job), kind, data, choices });
+    job.card = { id, kind, data, choices, at: iso() };
+    event(job, 'card', { kind, card: id });
+    save(job);
+    return id;
+  }
+
+  async function failOrBlock(job, reason) {
+    job.blocked = { reason };
+    to(job, 'blocked', reason);
+    await raise(job, 'blocked', { reason, lane: job.lane, backend: 'herdr', whole: true }, ['retry', 'cancel']);
+  }
+
+  async function closeWorkspace(job) {
+    const ws = job.herdr?.workspaceId;
+    if (!ws) return;
+    try { await herdr.workspaceClose(ws); } catch (e) { log(`herdr ${job.id}: workspaceClose(${ws}) ignored: ${e.message}`); }
+    job.herdr.closedAt = iso();
+  }
+
+  async function inspectWorktree(job) {
+    const root = job.worktree.root;
+    const linked = Array.isArray(job.worktree.linked) ? job.worktree.linked : [];
+    const specs = ['.', ...linked.map((p) => `:!/${p}`)].map(q).join(' ');
+    const st = await sh(`cd ${q(root)} && git status --porcelain -- ${specs}`);
+    const dirty = stdout(st).split('\n').filter((l) => l.trim());
+    const logRes = await sh(`git -C ${q(root)} log --oneline ${q(job.worktree.base)}..HEAD`);
+    const commits = stdout(logRes).split('\n').map((l) => l.trim()).filter(Boolean);
+    const diffRes = await sh(`cd ${q(root)} && git diff --numstat --no-renames ${q(job.worktree.base)} -- ${specs}`);
+    const files = stdout(diffRes).split('\n').map((l) => l.match(/^(\d+|-)\t(\d+|-)\t(.+)$/)).filter(Boolean)
+      .map(([, a, r, path]) => ({ path, added: a === '-' ? 0 : Number(a), removed: r === '-' ? 0 : Number(r) }));
+    const untrackedRes = await sh(`cd ${q(root)} && git ls-files --others --exclude-standard -- ${specs}`);
+    for (const p of stdout(untrackedRes).split('\n').map((l) => l.trim()).filter(Boolean)) {
+      if (!files.some((f) => f.path === p)) files.push({ path: p, added: 0, removed: 0, untracked: true });
+    }
+    return { files, commits, dirtyCount: dirty.length, hasChanges: files.length > 0 || commits.length > 0 || dirty.length > 0 };
+  }
+
+  async function commitPendingInWorktree(job) {
+    const root = job.worktree.root;
+    const linked = Array.isArray(job.worktree.linked) ? job.worktree.linked : [];
+    const specs = ['.', ...linked.map((p) => `:!/${p}`)].map(q).join(' ');
+    const st = await sh(`cd ${q(root)} && git status --porcelain -- ${specs}`);
+    if (!stdout(st).trim()) return false;
+    const msg = `Neon job ${short(job.id)}: ${head(job.request.text, 100)}`;
+    const r = await sh(`cd ${q(root)} && git add -A -- ${specs} && ${commitCmd(msg)}`);
+    if (!r.ok) throw new Error(`committing pending worktree edits failed: ${tail(r.output, 300)}`);
+    return true;
+  }
+
+  async function waitForLeadReady(job, paneId, kind) {
+    let acceptedTrust = false;
+    const deadline = now() + 30000;
+    while (now() < deadline) {
+      const snap = await herdr.snapshot().catch(() => null);
+      const ag = snap?.agents?.find((a) => a.pane_id === paneId) ?? snap?.panes?.find((p) => p.pane_id === paneId);
+      const st = ag?.agent_status ?? 'unknown';
+      if (st === 'idle' || st === 'done') return;
+      if (kind === 'claude' && !acceptedTrust && (st === 'blocked' || st === 'unknown')) {
+        const read = await herdr.paneRead(paneId, { lines: 25 }).catch(() => null);
+        const txt = read?.text ?? '';
+        if (txt.includes('Yes, I trust this folder') && txt.includes('No, exit')) {
+          acceptedTrust = true;
+          await herdr.paneSendKeys(paneId, ['down', 'enter']).catch(() => {});
+        } else if (txt.includes('Yes, I trust this folder')) {
+          acceptedTrust = true;
+          await herdr.paneSendKeys(paneId, ['enter']).catch(() => {});
+        }
+      }
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+  }
+
+  async function launchHerdr(job, repo) {
+    const wall = ports.isWalled?.('', { ...job, repo }) ?? null;
+    if (wall === 'secrets') return finish(job, 'failed', `${repo} is behind the secrets wall.`);
+    if (wall === 'student data' && !job.local) {
+      job.local = true;
+      event(job, 'local', { why: `${repo} is behind the student-data wall` });
+      tell(job, { type: 'went-local', repo });
+    }
+    job.repo = repo;
+    job.projectId = job.projectId || (ports.projectOf?.(repo) ?? null);
+    job.plan = { goal: job.request.text, repo, ship: { profile: basename(repo) }, final_checks: [], version: 1 };
+    to(job, 'starting', `creating worktree and Herdr workspace for ${repo}`);
+
+    if (!job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
+    const lead = pickLead(job);
+    const label = `job-${short(job.id)}`;
+    const leadName = `lead-${short(job.id).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 12)}`;
+    const created = await herdr.workspaceCreate({ cwd: job.worktree.root, label, focus: false });
+    const workspaceId = created.workspace.workspace_id;
+    const paneId = created.root_pane.pane_id;
+    job.herdr = {
+      workspaceId,
+      label,
+      leadPaneId: paneId,
+      leadName,
+      leadKind: lead.kind,
+      panes: [{ paneId, name: leadName, agent: lead.kind, status: 'starting', title: label }],
+      sawWorking: false,
+      idlePolls: 0,
+      lastCompletionSeq: null,
+      blockedSeq: null,
+    };
+    save(job);
+
+    await herdr.agentStart({ name: leadName, kind: lead.kind, paneId, args: lead.args, timeoutMs: 60000 });
+    await waitForLeadReady(job, paneId, lead.kind);
+    await herdr.agentPrompt(leadName, leadPrompt(job));
+    job.herdr.promptedAt = iso();
+    to(job, 'working', `Herdr lead (${lead.kind}) started in ${job.worktree.root}`);
+    ensurePoller();
+  }
+
+  async function presentShipCard(job, { summary = '', manual = false } = {}) {
+    if (job.state === 'awaiting_ship_card' && job.card) return;
+    const wt = await inspectWorktree(job);
+    let note = summary;
+    if (!note && job.herdr?.leadPaneId && !job.local) {
+      try {
+        const read = await herdr.paneRead(job.herdr.leadPaneId, { lines: 60 });
+        note = cleanLines(redact(read?.text ?? ''), 12);
+      } catch {}
+    }
+    job.herdr.lastDiff = wt;
+    to(job, 'awaiting_ship_card', manual ? 'ready for review (requested)' : 'Herdr lead finished');
+    const shipText = ports.shipDescribe?.(snapshot(job)) ?? null;
+    await raise(job, 'ship', {
+      backend: 'herdr',
+      repo: job.repo,
+      branch: job.worktree?.branch,
+      files: wt.files,
+      commits: wt.commits,
+      dirtyCount: wt.dirtyCount,
+      hasChanges: wt.hasChanges,
+      summary: note ? tail(note, 900) : '',
+      ship: job.plan?.ship ?? { profile: basename(job.repo ?? '') },
+      shipText,
+    }, wt.hasChanges ? ['ship', 'skip_ship', 'cancel'] : ['cancel']);
+  }
+
+  async function shipJob(job) {
+    to(job, 'shipping', 'approved');
+    job.op = { name: 'ship' };
+    save(job);
+    let r;
+    try {
+      await commitPendingInWorktree(job);
+      await closeWorkspace(job);
+      r = await ports.ship({ job: snapshot(job) });
+    } catch (e) {
+      job.op = null;
+      return failOrBlock(job, `Shipping stopped before anything changed: ${e.message}`);
+    }
+    if (r.swap) {
+      job.op = { name: 'neon-swap', swap: r.swap, text: r.text };
+      event(job, 'neon-restart', { image: r.swap.image, rollback: r.swap.rollback });
+      save(job);
+      try { await ports.restartNeon(r.swap); }
+      catch (e) { job.op = null; return finish(job, 'failed', `Shipping stopped: ${r.text}; restarting Neon failed (${e.message}).`); }
+      return;
+    }
+    job.op = null;
+    save(job);
+    return r.ok ? finish(job, 'done', r.text ?? 'Shipped.') : finish(job, 'failed', `Shipping failed: ${r.text ?? 'no details'}`);
+  }
+
+  async function finish(job, state, text) {
+    job.op = null;
+    job.card = null;
+    job.blocked = null;
+    job.outcome = { status: state, text, at: iso() };
+    to(job, state, text);
+    try { await ports.report?.(snapshot(job)); } catch (e) { log(`herdr ${job.id}: report failed: ${e.message}`); }
+    maybeStopPoller();
+  }
+
+  const needsPoll = () => [...jobs.values()].some((j) => j.herdr?.workspaceId && ['working', 'blocked', 'awaiting_ship_card'].includes(j.state));
+  function ensurePoller() {
+    if (pollTimer || !pollMs) return;
+    pollTimer = setInterval(() => { pollOnce().catch((e) => log(`herdr poll: ${e.message}`)); }, pollMs);
+    pollTimer.unref?.();
+  }
+  function maybeStopPoller() {
+    if (pollTimer && !needsPoll()) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  async function pollOnce() {
+    if (polling || !needsPoll()) { maybeStopPoller(); return; }
+    polling = true;
+    try {
+      const snap = await herdr.snapshot();
+      const wsById = new Map((snap.workspaces ?? []).map((w) => [w.workspace_id, w]));
+      const panesByWs = new Map();
+      for (const p of snap.panes ?? []) {
+        const list = panesByWs.get(p.workspace_id) ?? [];
+        list.push(p);
+        panesByWs.set(p.workspace_id, list);
+      }
+      const agentByPane = new Map((snap.agents ?? []).map((a) => [a.pane_id, a]));
+
+      for (const job of [...jobs.values()]) {
+        if (!job.herdr?.workspaceId || !['working', 'blocked', 'awaiting_ship_card'].includes(job.state)) continue;
+        await enqueue(job.id, async () => {
+          if (!['working', 'blocked', 'awaiting_ship_card'].includes(job.state)) return;
+          const ws = wsById.get(job.herdr.workspaceId);
+          if (!ws) {
+            if (job.state === 'awaiting_ship_card') { job.herdr.panes = []; return; }
+            const wt = job.worktree ? await inspectWorktree(job).catch(() => ({ hasChanges: false })) : { hasChanges: false };
+            if (wt.hasChanges) return presentShipCard(job, { summary: 'Herdr workspace was closed; changes remain on the job branch.' });
+            return finish(job, 'cancelled', 'Herdr workspace was closed with no changes.');
+          }
+          const rawPanes = panesByWs.get(ws.workspace_id) ?? [];
+          const panes = rawPanes.map((p) => {
+            const ag = agentByPane.get(p.pane_id);
+            return {
+              paneId: p.pane_id,
+              name: ag?.name ?? p.label ?? null,
+              agent: ag?.display_agent ?? ag?.agent ?? p.display_agent ?? p.agent ?? 'shell',
+              status: ag?.agent_status ?? p.agent_status ?? 'unknown',
+              title: p.terminal_title_stripped || p.title || p.label || null,
+              completionSeq: ag?.completion_seq ?? null,
+              stateChangeSeq: ag?.state_change_seq ?? 0,
+            };
+          });
+          job.herdr.panes = panes;
+          job.herdr.lastPollAt = iso();
+
+          const blocked = panes.find((p) => p.status === 'blocked');
+          const working = panes.some((p) => p.status === 'working');
+          const lead = panes.find((p) => p.paneId === job.herdr.leadPaneId || p.name === job.herdr.leadName) ?? panes[0];
+
+          if (working) {
+            job.herdr.sawWorking = true;
+            job.herdr.idlePolls = 0;
+          }
+
+          if (blocked) {
+            const seqKey = `${blocked.paneId}:${blocked.stateChangeSeq}`;
+            if (job.state !== 'blocked' || job.herdr.blockedSeq !== seqKey) {
+              job.herdr.blockedSeq = seqKey;
+              let snippet = '';
+              if (!job.local) {
+                try { snippet = cleanLines(redact((await herdr.paneRead(blocked.paneId, { lines: 30 }))?.text ?? ''), 8); } catch {}
+              }
+              job.blocked = { reason: `${blocked.agent} (${blocked.name ?? blocked.paneId}) is waiting for input in Herdr`, paneId: blocked.paneId, snippet };
+              if (job.state === 'awaiting_ship_card' && job.card) {
+                const oldCard = job.card.id;
+                job.card = null;
+                tell(job, { type: 'card-retired', card: oldCard, why: 'Agent is waiting in Herdr.' });
+              }
+              to(job, 'blocked', job.blocked.reason);
+              tell(job, { type: 'herdr-blocked', pane: blocked, snippet });
+            }
+            return;
+          }
+
+          if (job.state === 'blocked') {
+            job.blocked = null;
+            job.herdr.blockedSeq = null;
+            to(job, 'working', 'Herdr pane unblocked');
+            return;
+          }
+
+          if (job.state === 'working' && lead) {
+            const leadDone = lead.status === 'done' || (lead.status === 'idle' && job.herdr.sawWorking);
+            const newCompletion = lead.completionSeq != null && lead.completionSeq !== job.herdr.lastCompletionSeq;
+            if (leadDone && !working) {
+              job.herdr.idlePolls = (job.herdr.idlePolls ?? 0) + 1;
+              if ((lead.status === 'done' && newCompletion) || job.herdr.idlePolls >= idleSettlePolls) {
+                job.herdr.lastCompletionSeq = lead.completionSeq ?? job.herdr.lastCompletionSeq;
+                job.herdr.idlePolls = 0;
+                return presentShipCard(job);
+              }
+            } else {
+              job.herdr.idlePolls = 0;
+            }
+          }
+        });
+      }
+    } finally {
+      polling = false;
+      maybeStopPoller();
+    }
+  }
+
+  for (const id of existsSync(dir) ? readdirSync(dir) : []) {
+    const f = `${dir}/${id}/state.json`;
+    if (!existsSync(f)) continue;
+    try {
+      const job = JSON.parse(readFileSync(f, 'utf8'));
+      if (job.backend === 'herdr') jobs.set(job.id, job);
+    } catch (e) { log(`herdr: could not read ${f}: ${e.message}`); }
+  }
+
+  function statusOf(job) {
+    const panes = job.herdr?.panes ?? [];
+    const blockedPane = panes.find((p) => p.status === 'blocked') ?? null;
+    const activeCount = panes.filter((p) => p.status === 'working').length;
+    return {
+      id: job.id,
+      lane: job.lane,
+      backend: 'herdr',
+      projectId: job.projectId ?? null,
+      state: job.state,
+      local: !!job.local,
+      title: head(job.plan?.goal ?? job.request?.text, 160),
+      repo: job.repo ?? null,
+      createdAt: job.createdAt,
+      updatedAt: job.updatedAt,
+      run: ['working', 'starting', 'blocked'].includes(job.state)
+        ? { purpose: 'herdr', role: 'Lead', engine: job.herdr?.leadKind ?? 'herdr', local: !!job.local, model: null, startedAt: job.herdr?.promptedAt ?? job.createdAt, calls: panes.length, lastTool: blockedPane ? `${blockedPane.agent} blocked` : activeCount ? `${activeCount} working` : 'idle', lastAt: job.herdr?.lastPollAt ?? job.updatedAt }
+        : null,
+      herdr: job.herdr ? { workspaceId: job.herdr.workspaceId, label: job.herdr.label, leadKind: job.herdr.leadKind, panes } : null,
+      steps: { done: 0, total: 0, current: null },
+      planTries: 0,
+      op: job.op?.name ?? null,
+      card: job.card ? { kind: job.card.kind } : null,
+      blocked: job.blocked?.reason ?? null,
+      outcome: job.outcome ?? null,
+      plan: null,
+      canCancel: !HERDR_FINAL.includes(job.state),
+    };
+  }
+
+  async function doSteer(job, { text = '', pane = null, keys = null } = {}) {
+    if (HERDR_FINAL.includes(job.state)) throw toModel(`Job ${short(job.id)} has already ended (${job.state}).`);
+    const target = pane || job.blocked?.paneId || job.herdr?.leadName || job.herdr?.leadPaneId;
+    if (!target) throw toModel(`Job ${short(job.id)} has no Herdr pane yet.`);
+
+    if (Array.isArray(keys) && keys.length) {
+      await herdr.paneSendKeys(pane || job.blocked?.paneId || job.herdr.leadPaneId, keys);
+      event(job, 'steer-keys', { target, keys });
+    } else {
+      const msg = String(text ?? '').trim();
+      if (!msg) throw toModel('Provide text or keys to send to Herdr.');
+      const isBlocked = (job.herdr?.panes ?? []).some((p) => (p.paneId === target || p.name === target) && p.status === 'blocked');
+      if (isBlocked) {
+        const pid = (job.herdr?.panes ?? []).find((p) => p.paneId === target || p.name === target)?.paneId ?? job.herdr.leadPaneId;
+        await herdr.paneSendText(pid, msg);
+        await herdr.paneSendKeys(pid, ['enter']);
+      } else {
+        await herdr.agentPrompt(target, msg);
+      }
+      event(job, 'steer', { target, text: head(msg, 300) });
+    }
+    if (job.card) {
+      const oldCard = job.card.id;
+      job.card = null;
+      tell(job, { type: 'card-retired', card: oldCard, why: 'Sent follow-up to Herdr.' });
+    }
+    job.blocked = null;
+    if (job.herdr) { job.herdr.sawWorking = false; job.herdr.idlePolls = 0; job.herdr.blockedSeq = null; }
+    to(job, 'working', 'steered from chat');
+    ensurePoller();
+    return { state: job.state, target };
+  }
+
+  return {
+    owns: (jobId) => jobs.has(jobId),
+    async start({ lane = 'job', request, local = false, projectId = null }) {
+      const job = {
+        id: newId('job'),
+        backend: 'herdr',
+        lane: lane === 'fix' ? 'fix' : 'job',
+        state: 'new',
+        createdAt: iso(),
+        local: !!local,
+        projectId: projectId ?? null,
+        request: {
+          text: String(request?.text ?? ''),
+          from: request?.from ?? 'owner',
+          ...(request?.repo ? { repo: String(request.repo) } : {}),
+          ...(request?.brief ? { brief: request.brief } : {}),
+        },
+        repo: null,
+        plan: null,
+        steps: [],
+        worktree: null,
+        herdr: null,
+        card: null,
+        blocked: null,
+        op: null,
+        outcome: null,
+      };
+      jobs.set(job.id, job);
+      event(job, 'created', { lane: job.lane });
+      save(job);
+
+      await enqueue(job.id, async () => {
+        const res = await resolveRepo(job.request);
+        if (res.repo) return launchHerdr(job, res.repo);
+        to(job, 'awaiting_repo_card', res.error ? `repo check failed: ${res.error}` : 'repo not specified');
+        const top = (res.candidates ?? []).slice(0, 6);
+        await raise(job, 'repo', {
+          goal: job.request.text,
+          error: res.error ?? null,
+          repos: top,
+        }, [...top.map((r) => r.path), 'cancel']);
+      });
+      return job.id;
+    },
+
+    async answer(jobId, cardId, choice, { note = '' } = {}) {
+      return enqueue(jobId, async () => {
+        const job = jobs.get(jobId);
+        if (!job || !job.card || job.card.id !== cardId) throw toModel('That card is no longer current.');
+        const kind = job.card.kind;
+        job.card = null;
+        event(job, 'answer', { kind, choice, note: note ? tail(note, 500) : undefined });
+        save(job);
+
+        if (kind === 'repo') {
+          if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled before starting.');
+          const picked = String(choice === 'custom' ? note : choice).trim().replace(/^~\//, `${home()}/`).replace(/\/+$/, '');
+          const bad = await ports.checkRepo?.(picked);
+          if (bad) {
+            const cands = (await discoverRepos()).slice(0, 6);
+            await raise(job, 'repo', { goal: job.request.text, error: bad, repos: cands }, [...cands.map((r) => r.path), 'cancel']);
+            return;
+          }
+          return launchHerdr(job, picked);
+        }
+
+        if (kind === 'ship') {
+          if (choice === 'cancel') {
+            await closeWorkspace(job);
+            if (job.worktree) await ports.worktree.discard(snapshot(job));
+            return finish(job, 'cancelled', 'Discarded; Herdr workspace closed and worktree removed.');
+          }
+          if (choice === 'change') {
+            const msg = String(note ?? '').trim();
+            if (!msg) throw toModel('Say what should change.');
+            await doSteer(job, { text: msg });
+            return;
+          }
+          job.landOnly = choice === 'skip_ship';
+          return shipJob(job);
+        }
+
+        if (kind === 'blocked') {
+          if (choice === 'cancel') {
+            await closeWorkspace(job);
+            if (job.worktree) await ports.worktree.discard(snapshot(job));
+            return finish(job, 'cancelled', `Cancelled while blocked: ${job.blocked?.reason ?? ''}`);
+          }
+          if (note && job.herdr?.leadPaneId) {
+            await doSteer(job, { text: note, pane: job.blocked?.paneId });
+            return;
+          }
+          if (job.repo && !job.herdr?.workspaceId) return launchHerdr(job, job.repo);
+          if (job.state === 'blocked' && job.worktree) return presentShipCard(job, { manual: true });
+        }
+      });
+    },
+
+    async resendCard(jobId) {
+      return enqueue(jobId, async () => {
+        const job = jobs.get(jobId);
+        if (!job || !job.card) throw toModel(`Job ${short(jobId)} has no open card.`);
+        const c = job.card;
+        job.card = null;
+        tell(job, { type: 'card-retired', card: c.id, why: 'Re-sent below.' });
+        await raise(job, c.kind, c.data ?? {}, c.choices);
+        return { kind: c.kind };
+      });
+    },
+
+    async readPane(jobId, { pane = null, lines = 100 } = {}) {
+      const job = jobs.get(jobId);
+      if (!job) throw toModel(`There is no job ${short(jobId)}.`);
+      const target = pane || job.blocked?.paneId || job.herdr?.leadPaneId;
+      if (!target) throw toModel(`Job ${short(jobId)} has no active Herdr pane.`);
+      const read = await herdr.paneRead(target, { lines: Math.max(10, Math.min(400, Number(lines) || 100)) });
+      return { paneId: read.pane_id, text: redact(read.text ?? ''), truncated: !!read.truncated, panes: job.herdr?.panes ?? [] };
+    },
+
+    async steer(jobId, opts = {}) {
+      return enqueue(jobId, async () => {
+        const job = jobs.get(jobId);
+        if (!job) throw toModel(`There is no job ${short(jobId)}.`);
+        return doSteer(job, opts);
+      });
+    },
+
+    async markReady(jobId) {
+      return enqueue(jobId, async () => {
+        const job = jobs.get(jobId);
+        if (!job) throw toModel(`There is no job ${short(jobId)}.`);
+        if (HERDR_FINAL.includes(job.state)) throw toModel(`Job ${short(jobId)} has already ended (${job.state}).`);
+        if (!job.worktree) throw toModel(`Job ${short(jobId)} has no worktree yet.`);
+        await presentShipCard(job, { manual: true });
+        return { state: job.state };
+      });
+    },
+
+    async focusWorkspace(jobId) {
+      const job = jobs.get(jobId);
+      if (!job?.herdr?.workspaceId) throw toModel(`Job ${short(jobId)} has no active Herdr workspace.`);
+      await herdr.workspaceFocus(job.herdr.workspaceId);
+      return { ok: true, workspaceId: job.herdr.workspaceId, projectId: job.projectId ?? null };
+    },
+
+    async cancel(jobId, why = 'Cancelled.') {
+      return enqueue(jobId, async () => {
+        const job = jobs.get(jobId);
+        if (!job || HERDR_FINAL.includes(job.state)) return;
+        await closeWorkspace(job);
+        if (job.worktree) await ports.worktree.discard(snapshot(job));
+        return finish(job, 'cancelled', why);
+      });
+    },
+
+    async resumeAll() {
+      for (const job of jobs.values()) {
+        if (HERDR_FINAL.includes(job.state)) continue;
+        await enqueue(job.id, async () => {
+          event(job, 'resumed', {});
+          if (job.op?.name === 'neon-swap') {
+            const { swap, text } = job.op;
+            const v = await ports.verifyNeon(swap);
+            job.op = null;
+            return v.ok ? finish(job, 'done', `Shipped: ${text}; Neon restarted on the new image and is running.`) : finish(job, 'failed', `Shipping failed: ${text}; ${v.text}.`);
+          }
+          if (job.op?.name === 'ship' || job.state === 'shipping') {
+            return failOrBlock(job, 'Neon restarted while shipping. Check the target before retrying.');
+          }
+          if (job.card) {
+            const c = job.card;
+            job.card = null;
+            tell(job, { type: 'card-retired', card: c.id });
+            return raise(job, c.kind, c.data ?? {}, c.choices);
+          }
+          if (job.herdr?.workspaceId && ['working', 'blocked'].includes(job.state)) ensurePoller();
+        });
+      }
+      if (needsPoll()) ensurePoller();
+    },
+
+    pollOnce,
+    stopPoller: () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } },
+    get: (id) => (jobs.has(id) ? snapshot(jobs.get(id)) : null),
+    list: () => [...jobs.values()].map(snapshot),
+    status: ({ endedWithinMs = 15 * 60000 } = {}) => [...jobs.values()]
+      .filter((j) => j.state !== 'new' && (!HERDR_FINAL.includes(j.state) || now() - Date.parse(j.outcome?.at ?? j.updatedAt ?? 0) < endedWithinMs))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .map(statusOf),
+    events: (id) => { const f = `${dir}/${id}/events.jsonl`; return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; },
+    async settled(id) { let t; do { t = tails.get(id); await t; await new Promise((r) => setImmediate(r)); } while (t !== tails.get(id)); },
+  };
+}
+
+// Unified pipeline controller: /job, /fix, hand_off, and builds from /brainstorm run on Herdr;
+// /brainstorm threads and any legacy (non-Herdr) jobs stay on the existing pipelineRunner.
+export function createHybridPipelineControl({ herdr, legacy }) {
+  const byId = (id) => (herdr.owns(id) ? herdr : legacy);
+  return {
+    herdr,
+    legacy,
+    async start(opts = {}) {
+      const lane = opts.lane ?? 'job';
+      if (lane === 'brainstorm' || opts.plan) return legacy.start(opts);
+      return herdr.start(opts);
+    },
+    async answer(jobId, cardId, choice, opts = {}) {
+      if (herdr.owns(jobId)) return herdr.answer(jobId, cardId, choice, opts);
+      const job = legacy.get(jobId);
+      if (job?.lane === 'brainstorm' && job.state === 'awaiting_build_card' && (choice === 'build' || choice === 'job')) {
+        const brief = job.brief;
+        await legacy.endBrainstorm(jobId, 'Moved to Herdr.');
+        await herdr.start({
+          lane: choice === 'build' ? 'fix' : 'job',
+          request: { text: brief?.goal ?? job.request?.text ?? '', brief, from: job.request?.from ?? 'owner' },
+          local: !!job.local,
+        });
+        return;
+      }
+      return legacy.answer(jobId, cardId, choice, opts);
+    },
+    replan: (jobId, opts = {}) => (herdr.owns(jobId) ? herdr.steer(jobId, { text: opts.note ?? '' }) : legacy.replan(jobId, opts)),
+    restart: async (jobId, opts = {}) => {
+      if (!herdr.owns(jobId)) return legacy.restart(jobId, opts);
+      const old = herdr.get(jobId);
+      if (!old) throw Object.assign(new Error(`There is no job ${short(jobId)}.`), { toModel: true });
+      const text = opts.note ? `${old.request.text}\n\nNote for retry: ${opts.note}` : old.request.text;
+      return herdr.start({ lane: old.lane, request: { ...old.request, text, ...(old.repo ? { repo: old.repo } : {}) }, local: !!old.local, projectId: old.projectId ?? null });
+    },
+    resendCard: (jobId, opts) => byId(jobId).resendCard(jobId, opts),
+    retry: (jobId, opts) => (herdr.owns(jobId) ? herdr.steer(jobId, { text: opts?.note ?? 'continue' }) : legacy.retry(jobId, opts)),
+    quotas: (...a) => legacy.quotas?.(...a),
+    readPane: (jobId, opts) => herdr.readPane(jobId, opts),
+    steer: (jobId, opts) => herdr.steer(jobId, opts),
+    markReady: (jobId) => herdr.markReady(jobId),
+    focusWorkspace: (jobId) => herdr.focusWorkspace(jobId),
+    cancel: (jobId, why) => byId(jobId).cancel(jobId, why),
+    get: (jobId) => byId(jobId).get(jobId),
+    events: (jobId) => byId(jobId).events(jobId),
+    settled: (jobId) => byId(jobId).settled(jobId),
+    list: () => [...herdr.list(), ...legacy.list()],
+    status: (opts) => [...herdr.status(opts), ...legacy.status(opts)].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    resumeAll: () => Promise.all([herdr.resumeAll(), legacy.resumeAll()]),
+    tick: () => legacy.tick(),
+    activity: (...a) => legacy.activity(...a),
+    submit: (...a) => legacy.submit(...a),
+    thinkerKey: (...a) => legacy.thinkerKey(...a),
+    thinkTurn: (...a) => legacy.thinkTurn(...a),
+    thinkEnded: (...a) => legacy.thinkEnded(...a),
+    consultKey: (...a) => legacy.consultKey(...a),
+    revokeRun: (...a) => legacy.revokeRun(...a),
+    markLocal: (...a) => legacy.markLocal(...a),
+    endBrainstorm: (...a) => legacy.endBrainstorm(...a),
+    mcp: legacy.mcp,
+  };
+}
