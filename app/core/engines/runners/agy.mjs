@@ -92,21 +92,35 @@ export class AgyRunner {
     this.klass = 'cloud'; // an Antigravity account is a Google cloud account; there is no local-model path here
   }
 
-  start({ prompt, cwd = process.cwd(), session, workspace, dataClass = 'normal', systemPrompt, resume, model, spawnImpl = spawn }) {
+  start({ prompt, cwd = process.cwd(), session, workspace, dataClass = 'normal', systemPrompt, resume, model, attachments = [], spawnImpl = spawn }) {
     checkPolicy(this, { dataClass });
     const chosen = model || this.model;
     const emit = makeEmitter({ runnerId: this.id, klass: this.klass, session, workspace, dataClass });
+    const files = attachments.map((a) => a.path).filter(Boolean);
+    const images = attachments.filter((a) => a.kind === 'image' && a.path);
+    // agy has no -i image flag in print mode, so attached files are shipped into the container and agy inspects images via its
+    // built-in read_file tool (which natively views images and PDFs).
+    const imageNote = images.length
+      ? `\n\n[Attached ${images.length === 1 ? 'image file' : 'image files'} on disk — call read_file on ${images.length === 1 ? 'this path' : 'these paths'} to inspect ${images.length === 1 ? 'it' : 'them'} before answering:\n${images.map((a) => `- ${a.name ? `"${a.name}": ` : ''}${a.path}`).join('\n')}]`
+      : '';
     // agy has no system-prompt flag, so the instructions travel in front of the message (same rule as Codex/OpenCode), and only on a
     // fresh conversation: a resumed one already carries what it was given.
-    const text = resume ? prompt : withInstructions(systemPrompt, prompt);
+    const body = `${prompt}${imageNote}`;
+    const text = resume ? body : withInstructions(systemPrompt, body);
     const args = ['-p', text, '--output-format', 'stream-json', ...modelArgs('--model', chosen),
       ...(resume ? ['--conversation', resume] : []), ...this.extraArgs];
-    const L = this.launch ? this.launch(this.bin, args) : { bin: this.bin, args };
+    const L = this.launch ? this.launch(this.bin, args, { files }) : { bin: this.bin, args };
     const child = spawnImpl(L.bin, L.args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...((L.env ?? this.env) ? { env: L.env ?? this.env } : {}) });
     const q = new EventQueue(); const state = { started: false, model: chosen, tokens: null, answers: {} };
     let buf = '', finished = false, cancelled = false, stderr = '', sawTerminal = false; const plain = [];
     const finish = (ev) => { if (!finished) { finished = true; if (ev) q.push(ev); q.end(); } };
+    const finishCancelled = () => {
+      if (finished) return;
+      for (const ev of flushAnswers(state, emit)) q.push(ev);
+      finish(emit('run.finished', { reason: 'cancelled' }));
+    };
     child.stdout.on('data', (d) => {
+      if (cancelled || finished) return;
       buf += d; let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
@@ -119,7 +133,7 @@ export class AgyRunner {
     child.on('error', (e) => finish(emit('run.error', { message: `cannot start ${this.bin}: ${e.message}` })));
     child.on('close', (code, signal) => {
       if (buf.trim()) keepPlain(plain, buf);
-      if (cancelled) { q.push(...flushAnswers(state, emit)); finish(emit('run.finished', { reason: 'cancelled' })); }
+      if (cancelled) finishCancelled();
       else if (sawTerminal) finish();
       else if (code) finish(emit('run.error', errorData(exitMessage(code, stderr, plain), { source: 'runner', exitCode: code })));
       else finish(emit('run.error', errorData(code == null ? exitMessage(null, stderr, plain, { signal }) : 'agy exited without finishing its answer (exit 0)', { source: 'runner' })));
@@ -127,7 +141,7 @@ export class AgyRunner {
     return {
       id: `${this.id}-${Date.now().toString(36)}`, events: q,
       steer: () => { throw new Error('agy runner cannot be steered mid-run; cancel and restart with --conversation'); },
-      cancel: () => { cancelled = true; stopChild(child, { onForced: () => { q.push(...flushAnswers(state, emit)); finish(emit('run.finished', { reason: 'cancelled' })) } }); },
+      cancel: () => { cancelled = true; stopChild(child, { onForced: finishCancelled }); },
     };
   }
 }
