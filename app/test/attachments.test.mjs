@@ -190,7 +190,7 @@ test('the Codex launcher in runners.mjs maps just the upload files read-only', a
   const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data');
   mkdirSync(join(home, '.config/opencode'), { recursive: true }); writeFileSync(join(home, '.config/opencode/opencode.json'), '{"provider":{}}');
   const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } }, toolNames: [] });
-  assert.deepEqual(r.info.map((i) => [i.id, i.attach]), [['claude-code', 'native'], ['codex', 'path'], ['opencode', 'text'], ['qwen', 'text'], ['agy', 'text'], ['direct-local', 'text']]);
+  assert.deepEqual(r.info.map((i) => [i.id, i.attach]), [['claude-code', 'native'], ['codex', 'path'], ['opencode', 'text'], ['qwen', 'text'], ['agy', 'path'], ['direct-local', 'text']]);
   const runner = r.factories.codex(); let argv; const child = fakeChild(); child.stdout.end();
   runner.start({ prompt: 'p', attachments: [{ kind: 'pdf', path: '/up/main/x.pdf' }], spawnImpl: (b, a) => { argv = a; return child; } });
   const i = argv.indexOf('/up/main/x.pdf'); assert.equal(argv[i - 1], '--ro'); assert.ok(!argv.includes('/up/main'), 'the folder is not mounted, only the file');
@@ -241,4 +241,30 @@ test('the engines-container OpenCode gets image paths as plain files on the loca
   r.factories.opencode().start({ prompt: 'p', model: 'openrouter/some-cloud-model', attachments: atts });
   const cloud = spawned[1];
   assert.ok(!cloud.opts.files.some((f) => f.path.startsWith('/up/')), 'a cloud model gets no image file'); assert.equal(JSON.parse(cloud.sent().trim()).attachments, undefined);
+});
+
+test('the engines-container Antigravity (agy) ships attachment files, allows read_file on uploads, and points agy at image paths', async () => {
+  const { buildChatRunners } = await import('../core/engines/runners.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data'), spawned = [];
+  const engines = { status: { agy: { installed: true, loggedIn: true } }, spawn: (bin, args, opts) => { const c = fakeChild(); c.stdout.end(); spawned.push({ bin, args, opts }); return c; } };
+  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, engines, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c', qwen: 'd', agy: 'e' } }, toolNames: [] });
+  assert.equal(r.info.find((i) => i.id === 'agy').attach, 'path');
+  const imgPath = `${data}/uploads/main/a.png`, pdfPath = `${data}/uploads/main/b.pdf`;
+  r.factories.agy().start({ prompt: 'what is this?', attachments: [{ kind: 'image', name: 'a.png', mime: 'image/png', path: imgPath }, { kind: 'pdf', name: 'b.pdf', mime: 'application/pdf', path: pdfPath }] });
+  const first = spawned[0];
+  assert.equal(first.bin, 'agy');
+  const files = first.opts.files.map((f) => f.path);
+  assert.ok(files.includes(imgPath) && files.includes(pdfPath), 'attached files are copied into the container for the run');
+  assert.equal(first.opts.files.find((f) => f.path === imgPath).keep, undefined, 'attachments are temporary, not kept');
+  const settings = JSON.parse(Buffer.from(first.opts.files.find((f) => f.path.endsWith('/settings.json')).b64, 'base64').toString());
+  assert.ok(settings.permissions.allow.includes(`read_file(${data}/uploads)`), 'agy is allowed to read_file uploaded attachments');
+  const promptArg = first.args[first.args.indexOf('-p') + 1];
+  assert.match(promptArg, /read_file/);
+  assert.ok(promptArg.includes(imgPath), 'image path is named in the prompt so agy inspects it');
+  assert.ok(!promptArg.includes(pdfPath), 'non-image path is not duplicated in the image note');
+  // Resumed turn with an image also includes the image path; a turn with no attachments leaves prompt unchanged.
+  r.factories.agy().start({ prompt: 'and this?', resume: 'conv-1', attachments: [{ kind: 'image', name: 'a.png', mime: 'image/png', path: imgPath }] });
+  assert.ok(spawned[1].args[spawned[1].args.indexOf('-p') + 1].includes(imgPath));
+  r.factories.agy().start({ prompt: 'plain text' });
+  assert.equal(spawned[2].args[spawned[2].args.indexOf('-p') + 1], 'plain text');
 });

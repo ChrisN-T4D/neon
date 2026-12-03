@@ -22,7 +22,7 @@ export const RUNNER_INFO = {
   codex: { label: 'Codex', klass: 'cloud', attach: 'path', note: 'Cloud. Same tools and access as the others; cannot touch private data. Sees images, reads other files.' },
   opencode: { label: 'OpenCode', klass: 'local', attach: 'vision', note: 'On the local model it is private; with a cloud model picked in Engine roles it counts as cloud. Reads text and PDF text; sees images only on the local model.' },
   qwen: { label: 'Qwen', klass: 'cloud', attach: 'text', note: 'Cloud, or private on a local/ model (it then counts as local, like OpenCode). Runs in the engines container with the same tools and access as the others. Reads text and PDF text; cannot see images.' },
-  agy: { label: 'Antigravity', klass: 'cloud', attach: 'text', note: "Google's Antigravity CLI. Cloud only. Runs in the engines container with the same tools and access as the others; its own run_command shows as the shell chip. Reads text and PDF text; cannot see images." },
+  agy: { label: 'Antigravity', klass: 'cloud', attach: 'path', note: "Google's Antigravity CLI. Cloud only. Runs in the engines container with the same tools and access as the others; its own run_command shows as the shell chip. Sees images, reads other files." },
 };
 
 // Every assistant gets exactly ONE MCP server: the shell's gateway (shellMcp = { url, tokens: { claude, codex, opencode } }, one tool-scoped
@@ -106,10 +106,11 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
     // name (mcp(shell/*)); every one of them still goes through Neon's own approval cards. agy's built-in tools keep its print-mode default
     // (edits and safe commands inside the engines container, which holds no user files; risky ones refused). Neon owns this settings file.
     const agyMcp = { mcpServers: { shell: { disabled: false, serverUrl: shellMcp.url, headers: shellHeaders('agy'), timeoutSeconds: 900 } } };
-    const agySettings = { permissions: { allow: ['mcp(shell/*)'] } };
-    const agyLaunch = (_bin, args) => ({ bin: 'agy', args, env: { LANG: 'C.UTF-8' },
+    const agySettings = { permissions: { allow: ['mcp(shell/*)', `read_file(${dataDir}/uploads)`] } };
+    const agyLaunch = (_bin, args, { files = [] } = {}) => ({ bin: 'agy', args, env: { LANG: 'C.UTF-8' },
       files: [{ path: `${home}/.gemini/config/mcp_config.json`, b64: b64(JSON.stringify(agyMcp)) },
-        { path: `${home}/.gemini/antigravity-cli/settings.json`, b64: b64(JSON.stringify(agySettings)), keep: true }] });
+        { path: `${home}/.gemini/antigravity-cli/settings.json`, b64: b64(JSON.stringify(agySettings)), keep: true },
+        ...files.map((f) => ({ path: f }))] });
 
     const directThreads = localModel ? createThreadStore(`${dataDir}/direct-local-threads${suffix}`) : null;
     const direct = () => new DirectLocalRunner({ baseUrl: localModel.baseUrl, model: localModel.model, apiKey: localModel.apiKey, gatewayUrl: shellMcp.url, gatewayToken: tokens.directlocal, threads: directThreads });

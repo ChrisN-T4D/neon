@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { translate as qwen, toolName as qwenTool } from '../core/engines/runners/qwen.mjs';
-import { translate as agy, toolName as agyTool } from '../core/engines/runners/agy.mjs';
+import { AgyRunner, translate as agy, toolName as agyTool } from '../core/engines/runners/agy.mjs';
 import * as events from 'node:events';
 import * as stream from 'node:stream';
 const require_events = () => events, require_stream = () => stream;
@@ -145,4 +145,63 @@ test('qwen runs on its own sign-in, with the gateway added as its system setting
   assert.equal(spec.opts.env.QWEN_RUNTIME_DIR, `${data}/qwen-home/runtime`);
   const sys = JSON.parse(Buffer.from(spec.opts.files.find((f) => f.path === spec.opts.env.QWEN_CODE_SYSTEM_SETTINGS_PATH).b64, 'base64').toString());
   assert.deepEqual(sys.mcpServers.shell, { httpUrl: 'http://neon:8791/mcp/shell', headers: { Authorization: 'Bearer QWEN-TOKEN' }, trust: true, timeout: 900000 });
+});
+
+test('agy: cancel suppresses post-cancel run.error lines and does not push undefined when no answers are buffered', async () => {
+  const { EventEmitter } = require_events();
+  const { PassThrough } = require_stream();
+  let child;
+  const runner = new AgyRunner();
+  const run = runner.start({
+    prompt: 'hi',
+    spawnImpl: () => {
+      child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => {
+        // Simulate agy printing an ERROR result after SIGTERM, then exiting.
+        child.stdout.write(`${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'context canceled' } })}\n`);
+        child.stdout.end();
+        child.emit('close', 1, null);
+      };
+      return child;
+    },
+  });
+  child.stdout.write(`${JSON.stringify({ event: 'init', conversation_id: 'c-cancel', init: { model: 'gemini-3.6-flash' } })}\n`);
+  run.cancel();
+  const seen = [];
+  for await (const ev of run.events) seen.push(ev);
+  assert.ok(seen.every((ev) => ev && typeof ev.type === 'string'), 'every queued event is a real event object');
+  assert.deepEqual(types(seen), ['run.started', 'run.finished']);
+  assert.equal(seen[1].data.reason, 'cancelled');
+});
+
+test('agy: cancel flushes all buffered partial answers without dropping entries or emitting run.error', async () => {
+  const { EventEmitter } = require_events();
+  const { PassThrough } = require_stream();
+  let child;
+  const runner = new AgyRunner();
+  const run = runner.start({
+    prompt: 'hi',
+    spawnImpl: () => {
+      child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => {
+        child.stdout.write(`${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'interrupted' } })}\n`);
+        child.stdout.end();
+        child.emit('close', 1, null);
+      };
+      return child;
+    },
+  });
+  child.stdout.write(`${JSON.stringify({ event: 'init', conversation_id: 'c-flush', init: {} })}\n`);
+  child.stdout.write(`${JSON.stringify({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'First part' } })}\n`);
+  child.stdout.write(`${JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Second part' } })}\n`);
+  run.cancel();
+  const seen = [];
+  for await (const ev of run.events) seen.push(ev);
+  assert.deepEqual(types(seen), ['run.started', 'message', 'message', 'run.finished']);
+  assert.deepEqual(seen.filter((e) => e.type === 'message').map((e) => e.data.text), ['First part', 'Second part']);
+  assert.equal(seen.at(-1).data.reason, 'cancelled');
 });
