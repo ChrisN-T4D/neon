@@ -17,12 +17,14 @@ test('the card id comes from the field or from the card link', () => {
   assert.equal(cardIdFrom({ card: 'x; rm -rf /' }), null, 'only an id shape is passed on');
 });
 
-test('the notice asks Neon to read the card output and report, and not to touch the card', () => {
+test('the notice passes the news on with the link, and names no Board tool (chats have none)', () => {
   const t = noticeText(card);
   assert.match(t, /^\[Board notification\] review: card "Add retry to uploader"/);
-  assert.match(t, /board_card_events \(card: 1f28efd1-aaaa-bbbb-cccc-111122223333\)/);
-  assert.match(t, /report to the user/); assert.match(t, /Do not move, restart or edit the card/);
-  assert.match(noticeText({ ...card, event: 'failed', url: undefined }), /board_list_cards.*what went wrong/s);
+  assert.ok(t.includes(card.url));
+  assert.match(t, /Tell the user in a sentence or two, with the link/); assert.match(t, /do not try to read or change the card/);
+  assert.doesNotMatch(t, /board_/);
+  const failed = noticeText({ ...card, event: 'failed', url: undefined });
+  assert.match(failed, /its agent failed/); assert.doesNotMatch(failed, /board_|with the link/);
   assert.doesNotMatch(noticeText({ ...card, title: 'a\nb\u0000c' }), /[\u0000-\u001f]/, 'control characters are stripped');
 });
 

@@ -22,6 +22,6 @@ test('the Board hook queues a report turn, waits for an idle chat, and refuses a
   assert.equal((await (await post('hook', card)).json()).duplicate, true, 'the same card and state is one report');
   running = false; await new Promise((r2) => { const i = setInterval(() => { if (sent.length) { clearInterval(i); r2(); } }, 100); setTimeout(() => { clearInterval(i); r2(); }, 8000); });
   assert.equal(sent.length, 1, 'delivered once Neon was idle'); assert.equal(sent[0].opts.user, 'board');
-  assert.match(sent[0].text, /^\[Board notification\] review: card "Add retry to uploader"/); assert.match(sent[0].text, /board_card_events \(card: 1f28efd1-aaaa-bbbb-cccc-111122223333\)/);
+  assert.match(sent[0].text, /^\[Board notification\] review: card "Add retry to uploader"/); assert.match(sent[0].text, /1f28efd1-aaaa-bbbb-cccc-111122223333/); assert.doesNotMatch(sent[0].text, /board_card_events/);
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'board-notices.json'), 'utf8')), [], 'cleared after delivery');
 });
