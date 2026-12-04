@@ -93,10 +93,10 @@
   // ---- Money Matters (module): the finance app on its own address, in a frame. Money Matters signs people in itself, through Authelia, and Authelia's client for it needs
   // the SECOND factor. Authelia refuses to show its own pages inside a frame, so when this browser's Authelia session has no second factor yet the frame can only fail.
   // Neon asks (/sso-status?app=money) so that coming back to this window after signing in can reload the frame.
-  // Once Money Matters has its own session (it keeps one) the frame needs none of this, and Neon cannot see into the frame to know which it is. So the note is
-  // the same plain advice either way, never an error: a missing second factor here does not mean the frame has failed.
-  const MONEY_NOTE = 'Asked to sign in? Click “Sign in with Authelia”. If that shows a blank or refused page, press “Open in a tab ↗”, sign in there once, and come back: this reloads by itself.';
-  let moneyFrame = null, moneyNote = null, moneyOpen = null, moneyCovered = null; // moneyCovered: does this browser's Authelia session cover Money Matters? true / false / null (cannot tell)
+  // Once Money Matters has its own session (it keeps one) the frame needs none of this, and Neon cannot see into the frame to know which it is. So the bar shows
+  // no message: a missing second factor here does not mean the frame has failed. The advice is a tooltip on "Open in a tab".
+  const MONEY_HELP = 'Asked to sign in, or blank here? Open Money Matters in a tab, sign in there once, and come back: this reloads by itself.';
+  let moneyFrame = null, moneyCovered = null; // moneyCovered: does this browser's Authelia session cover Money Matters? true / false / null (cannot tell)
   async function checkMoney() {
     if (!moneyFrame) return;
     const ok = await window.neonSso?.status('money'), was = moneyCovered; moneyCovered = ok === true || ok === false ? ok : null;
@@ -107,9 +107,8 @@
     const url = window.NEON_UI.moneyMattersUrl.replace(/\/?$/, '/');
     const reloadMoney = mk('button', { class: 'btn', type: 'button', text: 'Reload' }); reloadMoney.addEventListener('click', () => { moneyFrame.src = url; });
     moneyFrame = mk('iframe', { src: url, 'data-url': url, title: 'Money Matters', referrerpolicy: 'origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads' });
-    moneyNote = mk('small', { class: 'stage-note', role: 'status', text: MONEY_NOTE });
-    moneyOpen = mk('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' });
-    views.money.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Money Matters' }), moneyNote, mk('span', { class: 'frame-acts' }, reloadMoney, moneyOpen)), moneyFrame);
+    const moneyOpen = mk('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', title: MONEY_HELP, text: 'Open in a tab ↗' });
+    views.money.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Money Matters' }), mk('span', { class: 'frame-acts' }, reloadMoney, moneyOpen)), moneyFrame);
     checkMoney();
   }
   window.addEventListener('focus', () => { if (route().name === 'money' && moneyFrame) checkMoney(); }); // coming back from the sign-in tab
