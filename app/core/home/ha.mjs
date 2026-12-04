@@ -127,6 +127,32 @@ export class HomeAssistant {
     return { items, problems, overdue: items.filter((i) => i.dueMs != null && i.dueMs < now.getTime() && !i.allDay && i.kind === 'todo').length };
   }
 
+  // One command over the WebSocket API, for what Home Assistant has no REST call for.
+  #command(message, what) {
+    const url = new URL(`${this.base}/api/websocket`); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    return new Promise((resolve, reject) => {
+      const ws = new this.WebSocketImpl(url.href); let done = false;
+      const finish = (error, value) => {
+        if (done) return; done = true; clearTimeout(timer);
+        try { ws.close(); } catch { /* a failed handshake may already be closed */ }
+        if (error) reject(new Error(error)); else resolve(value);
+      };
+      const timer = setTimeout(() => finish(`Home Assistant ${what} timed out; check whether it happened before trying again`), 15000);
+      ws.addEventListener('error', () => finish('Home Assistant WebSocket connection failed'));
+      ws.addEventListener('close', () => finish('Home Assistant WebSocket closed before replying'));
+      ws.addEventListener('message', (event) => {
+        if (done) return;
+        try {
+          const m = JSON.parse(String(event.data));
+          if (m.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: typeof this.#token === 'function' ? this.#token() : this.#token }));
+          else if (m.type === 'auth_invalid') finish('Home Assistant refused the token');
+          else if (m.type === 'auth_ok') ws.send(JSON.stringify({ id: 1, ...message }));
+          else if (m.type === 'result' && m.id === 1) { if (m.success) finish(null, m.result ?? null); else finish(`Home Assistant ${what} failed: ${String(m.error?.message ?? m.error?.code ?? 'unknown error').slice(0, 200)}`); }
+        } catch { finish(`Home Assistant ${what} received an invalid reply`); }
+      });
+    });
+  }
+
   // ---- writes (explicit; actor required; audited first)
   async editorAutomation(id) {
     validateAutomationId(id);
@@ -197,6 +223,17 @@ export class HomeAssistant {
   }
   todoPark(actor, entity, item, dueDate) { // postpone: move the due date (YYYY-MM-DD)
     return this.#write('todo.park', actor, `${entity}:${item}->${dueDate}`, '/api/services/todo/update_item', { entity_id: entity, item, due_date: dueDate });
+  }
+  // recurrenceId: only that occurrence of a repeating event; without it the whole event (or series).
+  async calendarDelete(actor, entity, { uid, recurrenceId }) {
+    if (!actor || typeof actor !== 'string') throw new Error('Home Assistant writes need a named actor');
+    this.audit({ at: new Date().toISOString(), actor, op: 'calendar.delete_event', target: entity });
+    return this.#command({ type: 'calendar/event/delete', entity_id: entity, uid, ...(recurrenceId ? { recurrence_id: recurrenceId } : {}) }, 'calendar delete');
+  }
+  async calendarUpdate(actor, entity, { uid, recurrenceId, summary, start, end, description, location }) {
+    if (!actor || typeof actor !== 'string') throw new Error('Home Assistant writes need a named actor');
+    this.audit({ at: new Date().toISOString(), actor, op: 'calendar.update_event', target: entity });
+    return this.#command({ type: 'calendar/event/update', entity_id: entity, uid, ...(recurrenceId ? { recurrence_id: recurrenceId } : {}), event: { summary, dtstart: start, dtend: end, ...(description ? { description } : {}), ...(location ? { location } : {}) } }, 'calendar change');
   }
   calendarCreate(actor, entity, { summary, start, end, description }) {
     const allDay = /^\d{4}-\d{2}-\d{2}$/.test(start);

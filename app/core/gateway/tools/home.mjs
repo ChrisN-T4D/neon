@@ -20,11 +20,54 @@ export function register(ctx) {
       const description = String(a.description ?? '').trim().slice(0, 1000);
       return { calendar, title, start, end, ...(description ? { description } : {}) };
     };
-    add('calendar_add', `Put an event on a calendar (${ha.calendars.join(', ')}), shown on an approval card first. Events cannot be changed or deleted from here.`,
+    add('calendar_add', `Put an event on a calendar (${ha.calendars.join(', ')}), shown on an approval card first. To change or remove one: calendar_change, calendar_delete.`,
       { calendar: { type: 'string' }, title: { type: 'string' }, start: { type: 'string', description: 'YYYY-MM-DD HH:MM local time, or YYYY-MM-DD for all day' }, end: { type: 'string', description: 'Same form (default: one hour, or one day)' }, description: { type: 'string' } }, ['title', 'start'],
       async (a, caller) => { const clean = check(a); const r = await approve(caller, 'calendar_add', clean, null); log(caller, 'calendar_add', 'asked', `${clean.calendar} ${clean.start}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; });
     tools.get('calendar_add').say = (a) => ({ say: [`Add to ${a.calendar}: ${a.title}`, `${a.start.replace('T', ' ')} to ${a.end.replace('T', ' ')}`, ...(a.description ? [a.description] : [])] });
     tools.get('calendar_add').approved = async (a, caller) => { const c = check(a); await ha.calendarCreate(caller.user, c.calendar, { summary: c.title, start: c.start, end: c.end, description: c.description }); log(caller, 'calendar_add', 'approved', `${c.calendar} ${c.start}`, 'ok'); return `Added "${c.title}" to ${c.calendar}.`; };
+
+    // ---- changing and removing events. The event is read from Home Assistant, the card shows it as it is now, and approval checks it is still that.
+    const when = (x) => String(x?.dateTime ?? x?.date ?? '').slice(0, 19); // local time, as Home Assistant gives it
+    const shown = (s) => s.replace('T', ' ');
+    const found = async (a) => {
+      const calendar = a.calendar ?? (ha.calendars.length === 1 ? ha.calendars[0] : null);
+      if (!ha.calendars.includes(calendar)) bad(`calendar must be one of ${ha.calendars.join(', ')}`);
+      const uid = String(a.uid ?? '').trim(); if (!uid || uid.length > 300) bad('give the event id from calendar_events');
+      const t = now().getTime(), all = await ha.calendarEvents(calendar, new Date(t - 60 * 864e5).toISOString(), new Date(t + 400 * 864e5).toISOString()).catch((e) => bad(`calendar: ${e.message}`));
+      const rid = a.recurrence_id ? String(a.recurrence_id) : null;
+      const hits = all.filter((e) => e.uid === uid && (!rid || e.recurrence_id === rid));
+      if (!hits.length) bad(`no event with that id on ${calendar} (looked from two months back to a year ahead); list them with calendar_events`);
+      const e = hits[0], repeats = !!(e.recurrence_id || e.rrule);
+      return { calendar, uid, rid, repeats, count: hits.length, now: { title: String(e.summary ?? ''), start: when(e.start), end: when(e.end), description: String(e.description ?? ''), location: String(e.location ?? '') } };
+    };
+    const same = (x, y) => ['title', 'start', 'end', 'description', 'location'].every((k) => x[k] === y[k]);
+    const still = async (a) => { const f = await found({ calendar: a.calendar, uid: a.uid, recurrence_id: a.rid }); if (!same(f.now, a.was)) bad('that event changed after the card was made; ask again'); return f; };
+    const ids = { calendar: { type: 'string' }, uid: { type: 'string', description: 'The event id shown by calendar_events' }, recurrence_id: { type: 'string', description: 'For one occurrence of a repeating event (shown by calendar_events)' } };
+    add('calendar_delete', 'Remove a calendar event, shown on an approval card first. For a repeating event, give recurrence_id to remove just that occurrence; without it the whole series goes.', ids, ['uid'],
+      async (a, caller) => { const f = await found(a); const p = { calendar: f.calendar, uid: f.uid, ...(f.rid ? { rid: f.rid } : {}), was: f.now, ...(f.repeats && !f.rid ? { series: true } : {}) }; const r = await approve(caller, 'calendar_delete', p, null); log(caller, 'calendar_delete', 'asked', `${p.calendar} ${p.was.start}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; });
+    tools.get('calendar_delete').say = (a) => ({ say: [`Remove from ${a.calendar}: ${a.was.title}`, `${shown(a.was.start)} to ${shown(a.was.end)}`, ...(a.series ? ['THIS IS A REPEATING EVENT: the whole series is removed.'] : a.rid ? ['Only this occurrence of a repeating event.'] : [])] });
+    tools.get('calendar_delete').approved = async (a, caller) => { await still(a); await ha.calendarDelete(caller.user, a.calendar, { uid: a.uid, recurrenceId: a.rid }).catch((e) => bad(e.message)); log(caller, 'calendar_delete', 'approved', `${a.calendar} ${a.was.start}`, 'ok'); return `Removed "${a.was.title}" from ${a.calendar}.`; };
+    add('calendar_change', 'Change a calendar event (title, start, end or description), shown on an approval card with the old and new values. Moving the start keeps the length unless end is given. For a repeating event give recurrence_id: one occurrence changes at a time.',
+      { ...ids, title: { type: 'string' }, start: { type: 'string', description: 'YYYY-MM-DD HH:MM local time, or YYYY-MM-DD for all day' }, end: { type: 'string' }, description: { type: 'string' } }, ['uid'],
+      async (a, caller) => {
+        const f = await found(a);
+        if (f.repeats && !f.rid) bad('that is a repeating event: give recurrence_id for the occurrence to change');
+        if (![a.title, a.start, a.end, a.description].some((x) => x !== undefined && x !== '')) bad('say what to change: title, start, end or description');
+        let end = a.end || undefined;
+        if (!end && a.start) { // keep the length
+          const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(a.start).trim()), wasAllDay = f.now.start.length === 10, at = (s) => Date.parse(s.length === 10 ? `${s}T00:00:00Z` : `${s.replace(' ', 'T').slice(0, 19)}${s.length === 16 ? ':00' : ''}Z`);
+          if (allDay === wasAllDay && !Number.isNaN(at(String(a.start).trim()))) end = new Date(at(String(a.start).trim()) + (at(f.now.end) - at(f.now.start))).toISOString().slice(0, allDay ? 10 : 19);
+        }
+        const next = check({ calendar: f.calendar, title: a.title || f.now.title, start: a.start || f.now.start, end: end ?? (a.start ? undefined : f.now.end), description: a.description ?? f.now.description });
+        const p = { calendar: f.calendar, uid: f.uid, ...(f.rid ? { rid: f.rid } : {}), was: f.now, next: { title: next.title, start: next.start, end: next.end, description: next.description ?? '' } };
+        const r = await approve(caller, 'calendar_change', p, null); log(caller, 'calendar_change', 'asked', `${p.calendar} ${p.was.start}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev };
+      });
+    tools.get('calendar_change').say = (a) => ({ say: [`Change on ${a.calendar}: ${a.was.title}`, `Now: ${a.was.title}, ${shown(a.was.start)} to ${shown(a.was.end)}`, `New: ${a.next.title}, ${shown(a.next.start)} to ${shown(a.next.end)}`, ...(a.next.description !== a.was.description ? [`Description: ${a.next.description || '(cleared)'}`] : []), ...(a.rid ? ['Only this occurrence of a repeating event.'] : [])] });
+    tools.get('calendar_change').approved = async (a, caller) => {
+      await still(a);
+      await ha.calendarUpdate(caller.user, a.calendar, { uid: a.uid, recurrenceId: a.rid, summary: a.next.title, start: a.next.start, end: a.next.end, description: a.next.description, location: a.was.location }).catch((e) => bad(e.message));
+      log(caller, 'calendar_change', 'approved', `${a.calendar} ${a.next.start}`, 'ok'); return `Changed "${a.next.title}" on ${a.calendar}.`;
+    };
   };
   homeWrites(ctx);
   // ---- home (to-dos and calendar), native
@@ -61,7 +104,7 @@ export function register(ctx) {
         });
     }
     if (ha.calendars?.length) calendarAdd();
-    add('calendar_events', 'List calendar events for the next N days (default 7).', { days: { type: 'number' } }, [], async (a) => { const days = Math.min(Math.max(Number(a.days) || 7, 1), 31), from = now(), to = new Date(from.getTime() + days * 864e5); const out = []; for (const c of ha.calendars) for (const ev of await ha.calendarEvents(c, from.toISOString(), to.toISOString())) out.push(`${ev.start?.dateTime ?? ev.start?.date} | ${ev.summary} (${c})`); return { text: out.sort().join('\n') || 'Nothing in that window.' }; });
+    add('calendar_events', 'List calendar events for the next N days (default 7).', { days: { type: 'number' } }, [], async (a) => { const days = Math.min(Math.max(Number(a.days) || 7, 1), 31), from = now(), to = new Date(from.getTime() + days * 864e5); const out = []; for (const c of ha.calendars) for (const ev of await ha.calendarEvents(c, from.toISOString(), to.toISOString())) out.push(`${ev.start?.dateTime ?? ev.start?.date} | ${ev.summary} (${c})${ev.uid ? ` [id ${ev.uid}${ev.recurrence_id ? ` recurrence_id ${ev.recurrence_id}` : ''}]` : ''}`); return { text: out.sort().join('\n') || 'Nothing in that window.' }; });
     add('ha_automations', "List all Home Assistant automations: name, on/off, and when each last ran. Read-only; no Assist exposure needed. Use ha_automation to inspect triggers, conditions and actions. Optional filter: text the name or id must contain.",
       { filter: { type: 'string', description: 'Only automations whose name or id contains this text (case-insensitive)' } }, [],
       async (a, caller) => {
