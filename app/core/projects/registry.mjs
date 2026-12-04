@@ -86,6 +86,12 @@ export function createRegistry({ file, devices = null, device = 'mainhost', jobs
       state.projects[cur.id] = next; persist(); return next;
     },
 
+    // Takes a project off the list. Its folder, files and saved conversation are not touched.
+    remove(id) {
+      const cur = api.get(id); if (!cur) throw new Error(`no project ${id}`);
+      delete state.projects[cur.id]; persist(); return cur;
+    },
+
     // A seed adds the projects it has that the registry doesn't (by id); it never changes or removes one. Each seed version
     // is imported once, so deleting a project in Neon doesn't bring it back on the next start.
     importSeed(seed) {

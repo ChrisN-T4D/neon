@@ -8,7 +8,8 @@
 //   PUT   /projects/_mode               set it: { mode } (owner only)
 //   GET   /projects/ID                  one project
 //   POST  /projects                     add one
-//   PATCH /projects/ID                  edit one (only the fields below)
+//   PATCH /projects/ID                  edit one (only the fields below). local: false is the owner's "not private" switch: refused for
+//                                       grading records; a home the private-data rules match is remembered as an exception
 //   POST  /projects/ID/worktrees        re-read its worktrees from git
 //   GET   /projects/ID/state            the project-state text a model gets each turn (git, jobs, plans), for the Projects tab
 //   GET   /projects/ID/grant            its repo grant (core/projects/grants.mjs): { on, until }
@@ -23,6 +24,8 @@
 //   POST  /projects/ID/next             change it (owner only): { action: add|tick|edit|move|remove|now|build, ref, text, list, to, done }
 import { NEXT } from './next.mjs';
 import { findMockup } from '../mockups.mjs';
+import { isStudentPath } from '../../policy/policy.mjs';
+import { exceptionLine, mayRemember } from '../../policy/overrides.mjs';
 import { addItem, editItem, moveItem, removeItem, sameText, setDone, setNow, cleanText } from '../../projects/checklist.mjs';
 
 const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'otherRepos', 'board', 'goals', 'mockups', 'note'];
@@ -105,7 +108,19 @@ export async function projectsRoutes(ctx, { req, res, parts, who }) {
     if (!p) return json(res, 404, { error: `no project ${parts[1]}` });
     if (!parts[2]) {
       if (read) return json(res, 200, p);
-      if (req.method === 'PATCH') return json(res, 200, projects.update(p.id, pick(await body(req, 50000))));
+      if (req.method === 'PATCH') {
+        const patch = pick(await body(req, 50000));
+        if (patch.local === false && p.local) {
+          const home = String(patch.home?.path ?? patch.home ?? p.home.path);
+          if (!mayRemember(home)) return json(res, 409, { error: `${home} holds grading records or Neon's own data, so this switch won't open it.` });
+          if (isStudentPath(home)) {
+            const line = exceptionLine(home), store = ctx.gatewayRules?.store;
+            if (!line || !store?.addException) return json(res, 409, { error: `${home} matches your private-data rules. Change it in Settings > Gateway rules.` });
+            store.addException(line, who.user);
+          }
+        }
+        return json(res, 200, projects.update(p.id, patch));
+      }
       return json(res, 405, { error: 'method not allowed' });
     }
     if (parts[2] === 'worktrees' && req.method === 'POST') return json(res, 200, await projects.refreshWorktrees(p.id));

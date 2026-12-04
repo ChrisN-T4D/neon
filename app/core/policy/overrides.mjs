@@ -9,6 +9,9 @@ import { isStudentPath } from './policy.mjs';
 // can't be opened to cloud engines by one tap. (The owner can still edit the rules themselves in Settings > Gateway rules.)
 const GRADING = /(^|[\\/])(grading|grader-engine|batch-grader[^\\/]*|student datasets|submissions?|gradebooks?)([\\/]|$)|\.record\.json$|assistant-workbench[\\/](shell[\\/])?data([\\/]|$)/i;
 export const isGradingRecords = (p) => GRADING.test(String(p ?? ''));
+// Neon's own data folder (every conversation, private ones too) never gets "always" either; one uploaded file inside it may.
+const OWN_STORE = /\.local[\\/]share[\\/]neon(?![\\/]uploads[\\/][^\\/]+[\\/][^\\/]+$)([\\/]|$)/i;
+export const mayRemember = (p) => !isGradingRecords(p) && !OWN_STORE.test(String(p ?? ''));
 
 // A path as one line of the exceptions list, or null when it can't be one: not absolute, holds pattern characters, or so wide it would switch the
 // private-data rules off for a whole home folder or disk.

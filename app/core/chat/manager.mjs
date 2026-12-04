@@ -44,7 +44,8 @@ export class ChatManager {
     this.file = join(dir, 'chat-state.json'); this.diagnosticDir = join(dir, 'diagnostics'); this.run = null; this.runner = null; this.commands = new CommandCache({ file: join(dir, 'engine-commands.json'), now: () => this.now() });
     const st = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : {};
     this.seg = st.seg ?? null; this.lastClosed = st.lastClosed ?? null; this.lastSpokeAt = st.lastSpokeAt ?? null;
-    if (this.project?.local && this.seg && !this.seg.student) this.seg.student = true; // a project marked local after its segment began is student from now on
+    if (this.project?.local && this.seg && !this.seg.student) { this.seg.student = true; this.seg.byProject = true; } // a project marked local after its segment began is student from now on
+    if (this.seg?.byProject && !this.project?.local) { delete this.seg.student; delete this.seg.byProject; } // switched off again: new turns are open; what was already said keeps its private tag
     this.lastRun = st.lastRun ?? null; this.runMeta = null; // who answered: { role, engine, model, runner, klass }, for the chat header
     // active: the turn in progress, saved while it runs and cleared when it ends. Found on disk at start-up it means Neon was restarted mid-turn
     // (a restart kills every run, and its stream never reports an end): it becomes `interrupted`, which the server turns into a "you were restarted,
@@ -139,7 +140,7 @@ export class ChatManager {
   #startSegment(reason) {
     const stale = this.lastClosed && this.now() - (this.lastClosed.at ?? this.lastSpokeAt ?? this.now()) > this.briefKeepMs; // a brief older than 30 days is not carried forward (it would be a stale memory)
     const prev = stale ? null : this.lastClosed, gap = this.lastSpokeAt ? Math.max(0, Math.round((this.now() - this.lastSpokeAt) / 1000)) : undefined;
-    this.seg = { id: `seg-${this.now().toString(36)}-${randomUUID().slice(0,8)}`, startedAt: this.now(), lastAt: this.now(), turns: 0, brief: prev?.brief ?? null, ...(prev?.privateBrief ? { privateBrief: prev.privateBrief } : {}), previous: prev?.id ?? null, threads: {}, seen: {}, ...(this.project?.local ? { student: true } : {}) };
+    this.seg = { id: `seg-${this.now().toString(36)}-${randomUUID().slice(0,8)}`, startedAt: this.now(), lastAt: this.now(), turns: 0, brief: prev?.brief ?? null, ...(prev?.privateBrief ? { privateBrief: prev.privateBrief } : {}), previous: prev?.id ?? null, threads: {}, seen: {}, ...(this.project?.local ? { student: true, byProject: true } : {}) };
     this.publish(this.session, this.#ev('session.segment', { action: 'start', segmentId: this.seg.id, ...(prev ? { previous: prev.id } : {}), reason, ...(gap != null ? { gapSeconds: gap } : {}), ...(prev?.brief ? { brief: prev.brief } : {}) }, { kind: 'system', id: 'shell' }));
     this.#save();
   }
@@ -436,6 +437,7 @@ export class ChatManager {
     if (!this.seg) this.#startSegment(this.lastClosed ? 'idle' : 'manual');
     if (!on && this.project?.local) throw Object.assign(new Error(`${this.project.name} holds student data, so its conversation stays on the private engine; /student can't be turned off here.`), { status: 409, code: 'student-data' });
     if (on) this.seg.student = true; else delete this.seg.student;
+    delete this.seg.byProject; // the user's own mark
     this.publish(this.session, this.#ev('session.segment', { action: 'student', segmentId: this.seg.id, student: on }, { kind: 'system', id: 'shell' }));
     this.#save();
     return { steered: false, command: 'student', student: on, segment: this.seg.id };

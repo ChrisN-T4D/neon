@@ -83,7 +83,7 @@ test('a cloud engine is refused a file that may be student data; marking it "not
   const ok = await t.call('ui-1', 'POST', '/chat/send', { text: 'what is this?', runner: 'claude-code', attachments: [png.id] }); assert.equal(ok.status, 202); await t.settle();
   const msg = (await t.tail()).find((e) => e.type === 'message' && e.data.role === 'user');
   assert.equal(msg.dataClass, 'normal'); assert.equal(msg.data.attachments.length, 1);
-  assert.deepEqual(Object.keys(msg.data.attachments[0]).sort(), ['id', 'kind', 'mime', 'name', 'size', 'student']);
+  assert.deepEqual(Object.keys(msg.data.attachments[0]).sort(), ['decided', 'id', 'kind', 'mime', 'name', 'size', 'student']);
   assert.ok(!JSON.stringify(msg).includes('fake-but-sniffable'), 'no file bytes in the stream');
   const run = t.log[0]; assert.equal(run.attachments.length, 1); assert.equal(run.attachments[0].kind, 'image'); assert.ok(existsSync(run.attachments[0].path));
   assert.match(run.prompt, /^what is this\?\n\n\[The user attached a file/); assert.match(run.prompt, /"shot\.png" \(image\/png/);
@@ -267,4 +267,16 @@ test('the engines-container Antigravity (agy) ships attachment files, allows rea
   assert.ok(spawned[1].args[spawned[1].args.indexOf('-p') + 1].includes(imgPath));
   r.factories.agy().start({ prompt: 'plain text' });
   assert.equal(spawned[2].args[spawned[2].args.indexOf('-p') + 1], 'plain text');
+});
+
+test('a screen that can ask is asked about an unanswered document instead of being refused', async () => {
+  const t = await boot();
+  const txt = (await t.upload('ui-1', 'irb-plan.txt', Buffer.from('Research plan, no records.'))).body;
+  const asked = await t.call('ui-1', 'POST', '/chat/send', { text: 'read this', runner: 'claude-code', attachments: [txt.id], canAsk: true });
+  assert.equal(asked.status, 409); assert.equal(asked.body.needsAnswer, 'files'); assert.match(asked.body.error, /irb-plan\.txt/);
+  assert.equal(t.log.length, 0);
+  const sent = await t.call('ui-1', 'POST', '/chat/send', { text: 'read this', runner: 'claude-code', attachments: [txt.id], canAsk: true, studentAnswer: 'no' });
+  assert.equal(sent.status, 202, JSON.stringify(sent.body)); await t.settle();
+  assert.equal(t.log.length, 1);
+  t.close();
 });

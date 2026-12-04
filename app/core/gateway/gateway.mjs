@@ -1,7 +1,7 @@
 import { TZ } from '../config/index.mjs';
 import { mcpCall } from '../home/mcp.mjs';
 import { isNcStudent, isNcListable, ncSafeProblem, markNcSafe, markNcListable } from './nextcloud-policy.mjs';
-import { exceptionLine, isGradingRecords } from '../policy/overrides.mjs';
+import { exceptionLine, isGradingRecords, mayRemember } from '../policy/overrides.mjs';
 import { createCatalog } from './catalog.mjs';
 import { errorData, makeDiagnostic, saveDiagnostic } from '../engines/runners/diagnostics.mjs';
 import { classify, policyHits, tokenize } from '../policy/classify.mjs';
@@ -124,7 +124,7 @@ export function createGateway({ rules = null, ncFiles = {}, checklists = null, b
     }
     if (!rules?.addException) return null;
     const line = exceptionLine(tool === 'run_command' ? a.studentTarget : tool === 'git_info' ? a.repo : a.path);
-    return line && !isGradingRecords(line) ? { kind: 'path', path: line, label: 'Always: not student data' } : null;
+    return line && mayRemember(line) ? { kind: 'path', path: line, label: 'Always: not student data' } : null;
   };
   const remember = (tool, a, caller) => {
     const r = rememberable(tool, a); if (!r) bad('this card can only allow the one call');

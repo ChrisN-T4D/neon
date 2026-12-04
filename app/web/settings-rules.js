@@ -19,6 +19,23 @@
     return j;
   };
   const send = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
+  // Gateway rules section: which Nextcloud folders are private at all.
+  function ncPrivateBox() {
+    const sec = el('section'), list = el('div'), status = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
+    const say = (msg, bad) => { status.textContent = msg; status.className = bad ? 'roles-status bad' : 'roles-status'; };
+    const path = el('input', { type: 'text', required: true, placeholder: '/School Work/Gradebooks' });
+    const draw = (folders) => fill(list, folders.length ? folders.map((f) => el('div', {}, el('code', { text: f.path }), f.fixed
+      ? el('span', { class: 'sub', text: ' grading records: stays private' })
+      : el('button', { class: 'btn', type: 'button', text: 'Not private', 'aria-label': 'Stop treating ' + f.path + ' as private', onclick: async () => {
+        if (!confirm('Open ' + f.path + ' to cloud assistants? Everything in it can then be read without a card.')) return;
+        try { draw((await api('/settings/nextcloud-private?path=' + encodeURIComponent(f.path), { method: 'DELETE' })).folders); say('Opened.'); } catch (e) { say('Could not do that: ' + e.message, true); }
+      } }))) : el('p', { class: 'sub', text: 'No Nextcloud folder is private.' }));
+    const form = el('form', { onsubmit: async (ev) => { ev.preventDefault(); try { draw((await api('/settings/nextcloud-private', send('POST', { path: path.value }))).folders); path.value = ''; say('Added.'); } catch (e) { say('Could not do that: ' + e.message, true); } } },
+      el('label', {}, 'Folder ', path), el('button', { class: 'btn', text: 'Make private' }));
+    sec.append(el('h3', { class: 'rules-h', text: 'Private Nextcloud folders' }), el('p', { class: 'sub', text: 'Only your own GPU reads these without a card. If only part of a folder holds student work, open the folder and list just that part.' }), list, form, status);
+    api('/settings/nextcloud-private').then((r) => draw(r.folders)).catch((e) => say('Could not do that: ' + e.message, true));
+    return sec;
+  }
   // Gateway rules section: files/folders the owner marked as not student data.
   // Shows the list, lets the owner remove or add entries, and reports status/errors.
   function ncSafeBox() {
@@ -53,7 +70,7 @@
       items.forEach((item) => {
         const row = el('div');
         row.appendChild(el('code', { text: item.path }));
-        row.appendChild(el('span', { class: 'sub', text: (item.why || '') + ' · marked ' + String(item.at).slice(0, 10) }));
+        row.appendChild(el('span', { class: 'sub', text: (item.listOnly ? 'names only: ' : '') + (item.why || '') + ' · marked ' + String(item.at).slice(0, 10) }));
         row.appendChild(el('button', { class: 'btn', text: 'Remove', 'aria-label': 'Remove ' + item.path, onclick: async () => {
           if (!confirm('Make ' + item.path + ' student data again? Cloud assistants will need a card to read it.')) return;
           try {
@@ -190,7 +207,7 @@
         view.problem ? el('div', { class: 'warnbar', role: 'alert', text: view.problem }) : null,
         el('h3', { class: 'rules-h', text: 'Check a path' }),
         el('p', { class: 'sub', text: 'Type a path to see what the walls say about it: secret, student data, and whether a write needs a card. It uses your SAVED walls, so save first to test an edit.' }),
-        checkBox(), ncSafeBox(), ...sections,
+        checkBox(), ncPrivateBox(), ncSafeBox(), ...sections,
         el('div', { class: 'rules-bar' }, el('div', { class: 'roles-actions' }, save, revert, resetAll, el('span', { class: 'sp' }), el('span', { class: 'chip', text: view.source === 'local' ? 'you have edited the walls' : 'all built-in' })), st.node),
         el('h3', { class: 'rules-h', text: 'Logic in the code (read-only)' }),
         el('p', { class: 'sub', text: 'What the lists above cannot express: how a command is judged, the per-flag checks, and the layers that stay on. To change one of these, ask for a code change.' }),

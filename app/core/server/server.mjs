@@ -144,11 +144,12 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
     if (isProjectSession(session)) return !!projects?.get(projectOfSession(session))?.local || !!projectSessions?.byId(session)?.isStudent;
     return session === 'main' ? !!chatMgr?.isStudent : true;
   };
-  const openProjectFor = (caller, args) => {
+  // opts.cleared: the user saw the whole text on a card and chose to open it to every assistant (gateway/tools/projects.mjs). Never from an engine's arguments.
+  const openProjectFor = (caller, args, opts = {}) => {
     const session = caller?.docSession ?? caller?.projectSession ?? 'main';
     if (session !== 'main' && !isProjectSession(session)) return false;
     const currentProjectId = isProjectSession(session) ? projectOfSession(session) : null;
-    const ev = buildOpen(args, { user: caller?.user ?? 'neon', class: caller?.class ?? 'cloud' }, new Date(), { projects, currentProjectId, sourcePrivate: isSourcePrivate(caller) });
+    const ev = buildOpen(args, { user: caller?.user ?? 'neon', class: caller?.class ?? 'cloud' }, new Date(), { projects, currentProjectId, sourcePrivate: !opts.cleared && isSourcePrivate(caller) });
     return publish(session, forSession(session, ev));
   };
   const deliverResult = async (session, text, runner = null) => {

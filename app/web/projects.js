@@ -268,6 +268,18 @@
     };
     try { paint(await get(`/projects/${encodeURIComponent(p.id)}/grant`)); } catch { box.remove(); }
   }
+  // "Private model only": the owner's switch (PATCH /projects/ID). Opening a project to cloud assistants asks once.
+  function privacyBox(p) {
+    return el('div', { class: 'pj-row pj-grant' },
+      el('span', { class: 'grow' }, el('b', { text: p.local ? 'Private model only ' : 'Open to every assistant ' }), el('span', { class: 'pj-muted', text: p.local ? 'only your own GPU works in this project.' : 'cloud assistants may work in this project.' })),
+      el('button', { class: 'pj-btn', type: 'button', text: p.local ? 'Not student data: allow cloud' : 'Make private', onclick: async (e) => {
+        if (p.local && !confirm(`Open ${p.name} to cloud assistants? Do this only if it holds no student data. What was already said in its conversation stays private.`)) return;
+        e.currentTarget.disabled = true;
+        const r = await fetch(`/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ local: !p.local }) });
+        if (!r.ok) alert((await r.json().catch(() => ({}))).error || `Could not change it (${r.status})`);
+        await refresh(); paintPane();
+      } }));
+  }
   async function repoPane(p, box) {
     const pre = el('pre', { class: 'pj-state', text: 'Reading git…' });
     const rows = (label, items) => (items.length ? [el('h3', { text: label }), el('div', { class: 'pj-list' }, items.map((t) => el('div', { class: 'pj-row' }, el('span', { class: 'grow pj-mono', text: t }))))] : []);
@@ -283,7 +295,7 @@
     const p = byId(st.active); if (!p) { paneEl.replaceChildren(); return; }
     const k = paneOf(p.id);
     if (k === 'next') nextPane(p);
-    else if (k === 'work') { const g = el('div', { class: 'pj-row pj-grant' }, el('span', { class: 'grow pj-muted', text: 'Repo grant…' })); paneEl.replaceChildren(g, ...workPane(p)); grantBox(p, g); }
+    else if (k === 'work') { const g = el('div', { class: 'pj-row pj-grant' }, el('span', { class: 'grow pj-muted', text: 'Repo grant…' })); paneEl.replaceChildren(privacyBox(p), g, ...workPane(p)); grantBox(p, g); }
     else if (k === 'repo') repoPane(p, paneEl);
     else if (k === 'preview') previewPane(p);
     else if (k === 'terminal') paneEl.replaceChildren(el('p', { class: 'pj-muted' }, 'Herdr session “neon” (stays alive when you leave). This project lives in ', el('span', { class: 'pj-mono', text: `${p.home.path}` }), ' on ', p.home.device, '.'), ...framePane('/term/', 'Terminal'));

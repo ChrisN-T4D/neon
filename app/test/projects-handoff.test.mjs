@@ -9,6 +9,8 @@ import { createRegistry } from '../core/projects/registry.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { createRulesStore } from '../core/policy/rules-store.mjs';
+import { setExtraRules, isStudentPath } from '../core/policy/policy.mjs';
 
 const TEACH = { id: 'teaching', name: 'Teaching', aliases: ['courses'], home: { device: 'mainhost', path: '/home/owner/teaching' } };
 const MM = { id: 'methods-market', name: 'Methods Market', aliases: ['mm', 'statassignments'], home: { device: 'mainhost', path: '/home/owner/statassignments' } };
@@ -21,12 +23,14 @@ const ENG_LOCAL = { user: 'opencode', kind: 'agent', class: 'local', scope: 'mcp
 
 async function boot(t) {
   const dir = mkdtempSync(join(tmpdir(), 'projho-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => { setExtraRules(null); rmSync(dir, { recursive: true, force: true }); });
+  const rules = createRulesStore({ file: join(dir, 'gateway-rules.json'), home: '/home/owner' }); rules.read();
   const projects = createRegistry({ file: join(dir, 'projects.json') });
   projects.importSeed({ v: 1, projects: [TEACH, MM, GRADE, GRADE2, OLD] });
 
-  const ranCommands = [];
+  const ranCommands = [], wrote = [];
   const devices = {
+    writeFile: async (device, path, content) => { wrote.push({ device, path, content }); return { undoId: 'u', bytes: content.length }; },
     known: () => ['mainhost'],
     homeOf: () => '/home/owner',
     runCommand: async (device, command, opts) => {
@@ -59,20 +63,22 @@ async function boot(t) {
             };
           },
           say: (o) => gateway.describe(o.tool, o.args).say,
-          run: (o) => gateway.executeApproved(o.tool, o.args, o.caller),
+          alt: (o) => gateway.describe(o.tool, o.args).alt,
+          run: (o, _who, opts) => gateway.executeApproved(o.tool, o.args, o.caller, opts),
         },
       },
     }),
   });
 
   gateway = createGateway({
+    rules,
     devices,
     ha: { todos: [] },
     upstreams: {},
     asks,
     home: '/home/owner',
     projects: () => projects,
-    openProject: (caller, args) => srv?.openProjectFor?.(caller, args),
+    openProject: (caller, args, opts) => srv?.openProjectFor?.(caller, args, opts),
     isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false,
   });
 
@@ -106,7 +112,7 @@ async function boot(t) {
     headers: { authorization: 'Bearer ui', 'content-type': 'application/json' },
     body: JSON.stringify({ askId, choice }),
   }).then(async (r) => ({ status: r.status, body: await r.json() }));
-  return { projects, asks, ranCommands, rpc, call, tail, answer };
+  return { projects, asks, ranCommands, wrote, rules, rpc, call, tail, answer };
 }
 
 test('a project chat can switch to another project by name or alias and carry a handoff draft', async (t) => {
@@ -259,8 +265,78 @@ test('project_create enforces walls: secret paths, student-data paths without lo
   const fromDoc = await s.call('doc', 'project_create', { name: 'DocProj', home: '~/docproj' });
   assert.equal(fromDoc.isError, true); assert.match(fromDoc.content[0].text, /document chat/);
 
-  const leak = await s.call('grade', 'project_create', { name: 'CloudNew', home: '~/cloudnew', message: 'Student data here' });
-  assert.equal(leak.isError, true); assert.match(leak.content[0].text, /student or private data/i);
-
   assert.equal(s.asks.open().length, 0, 'no approval card raised for any refused call');
+
+  // Material leaving a private conversation: private unless the user, who sees all of it, says otherwise.
+  const long = `Plan: ${'x'.repeat(600)} END`;
+  const r = await s.call('grade', 'project_create', { name: 'CloudNew', home: '~/cloudnew', message: long });
+  assert.equal(r.isError, false, r.content[0].text);
+  const card = (await s.tail('proj-grading')).find((e) => e.type === 'ask.question');
+  assert.deepEqual(card.data.options, ['Approve', 'Not private: cloud allowed', 'Deny']);
+  assert.ok(card.data.details.some((d) => d.includes(long)), 'the whole text is on the card');
+  assert.ok(card.data.details.some((d) => /PRIVATE MODEL ONLY/.test(d)));
+});
+
+const cardIn = async (s, session) => (await s.tail(session)).filter((e) => e.type === 'ask.question').at(-1);
+
+test('a model saying "local" decides nothing: the IRB project is open unless the user picks private, and its plan is saved', async (t) => {
+  const s = await boot(t);
+  await s.call('main', 'project_create', { name: 'School IRB', home: '~/school-irb', local: true, create_dir: true, files: [{ path: 'docs/plan.md', content: '# IRB plan\n' }] });
+  const card = await cardIn(s, 'main');
+  assert.deepEqual(card.data.options, ['Approve', 'Private model only', 'Deny']);
+  assert.ok(card.data.details.some((d) => /assistant suggested keeping it private/.test(d)));
+  const done = await s.answer(card.data.askId, 'Approve');
+  assert.equal(done.body.outcome, 'done', JSON.stringify(done.body));
+  assert.equal(s.projects.get('school-irb').local, false);
+  assert.deepEqual(s.wrote.map((w) => w.path), ['/home/owner/school-irb/docs/plan.md']);
+  assert.ok(s.ranCommands.some((c) => /commit -qm 'Initial project files'/.test(c.command)));
+});
+
+test('the second button flips it: private on request', async (t) => {
+  const s = await boot(t);
+  await s.call('main', 'project_create', { name: 'Notes', home: '~/notes-x' });
+  await s.answer((await cardIn(s, 'main')).data.askId, 'Alt');
+  assert.equal(s.projects.get('notes').local, true);
+});
+
+test('a folder the name rules call private starts private; "cloud allowed" remembers it; grading records get no such button', async (t) => {
+  const s = await boot(t);
+  await s.call('main', 'project_create', { name: 'Method', home: '~/students/method-course' });
+  const card = await cardIn(s, 'main');
+  assert.deepEqual(card.data.options, ['Approve', 'Not private: cloud allowed', 'Deny']);
+  const done = await s.answer(card.data.askId, 'Alt');
+  assert.equal(done.body.outcome, 'done', JSON.stringify(done.body));
+  assert.equal(s.projects.get('method').local, false);
+  assert.equal(isStudentPath('/home/owner/students/method-course/a.md'), false);
+  assert.equal(isStudentPath('/home/owner/students/other/a.md'), true);
+  await s.call('teach', 'project_create', { name: 'Marks', home: '~/marks/grading' });
+  assert.deepEqual((await cardIn(s, 'proj-teaching')).data.options, ['Approve', 'Deny']);
+});
+
+test('handoff out of a private conversation: opening it to cloud assistants carries the text the user read', async (t) => {
+  const s = await boot(t);
+  await s.call('grade', 'project_create', { name: 'Syllabus', home: '~/syllabus-x', message: 'Draft the syllabus from the textbook outline.' });
+  const done = await s.answer((await cardIn(s, 'proj-grading')).data.askId, 'Alt');
+  assert.equal(done.body.outcome, 'done', JSON.stringify(done.body));
+  const open = (await s.tail('proj-grading')).filter((e) => e.type === 'workspace.open').at(-1);
+  assert.equal(open.data.draft, 'Draft the syllabus from the textbook outline.');
+  assert.notEqual(open.dataClass, 'student');
+});
+
+test('project_update switches private off on a card, and project_remove only unlists', async (t) => {
+  const s = await boot(t);
+  const grading = await s.call('main', 'project_update', { project: 'grading', private: false });
+  assert.equal(grading.isError, true); assert.match(grading.content[0].text, /grading records/);
+  await s.call('main', 'project_create', { name: 'Notes', home: '~/notes-y' });
+  await s.answer((await cardIn(s, 'main')).data.askId, 'Alt');
+  const r = await s.call('main', 'project_update', { project: 'notes', private: false, name: 'IRB Notes' });
+  assert.equal(r.isError, false, r.content[0].text);
+  assert.equal(s.projects.get('notes').local, true, 'nothing before approval');
+  const card = await cardIn(s, 'main');
+  assert.ok(card.data.details.some((d) => /ON → OFF/.test(d)));
+  await s.answer(card.data.askId, 'Approve');
+  assert.equal(s.projects.get('notes').local, false); assert.equal(s.projects.get('notes').name, 'IRB Notes');
+  await s.call('main', 'project_remove', { project: 'notes' });
+  await s.answer((await cardIn(s, 'main')).data.askId, 'Approve');
+  assert.equal(s.projects.get('notes'), null);
 });

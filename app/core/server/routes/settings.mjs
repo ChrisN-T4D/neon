@@ -1,7 +1,8 @@
 // Routes: settings. Returns NEXT when the request is not one of these, so the next group is tried.
 import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineStatus } from '../../engines/engine-roles.mjs';
 import { explainPath } from '../../policy/policy.mjs';
-import { ncSafePaths, markNcSafe, unmarkNcSafe } from '../../gateway/nextcloud-policy.mjs';
+import { ncSafePaths, markNcSafe, unmarkNcSafe, ncStudentFolders, setNcPrivate } from '../../gateway/nextcloud-policy.mjs';
+import { isGradingRecords } from '../../policy/overrides.mjs';
 import { NEXT } from './next.mjs';
 import { KEY as ACCOUNT_KEY } from '../../email/accounts.mjs';
 import { ADDONS, config } from '../../config/index.mjs';
@@ -149,6 +150,21 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
           if (req.method === 'GET') return json(res, 200, { items: ncSafePaths() });
           if (req.method === 'POST') { const b = await body(req, 4000); markNcSafe(String(b?.path ?? ''), { why: b?.why, by: who.user }); return json(res, 200, { items: ncSafePaths() }); }
           if (req.method === 'DELETE') { const path = String(new URL(req.url, 'http://neon').searchParams.get('path') ?? ''); const removed = unmarkNcSafe(path); return json(res, removed ? 200 : 404, { removed, items: ncSafePaths() }); }
+          return json(res, 405, { error: 'method not allowed' });
+        } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
+      }
+      // Settings > Gateway rules: which Nextcloud folders are private (local model only). Signed-in owner only; grading records stay listed.
+      if (parts[0] === 'settings' && parts[1] === 'nextcloud-private') {
+        if (who.kind !== 'ui') return json(res, 403, { error: 'for the signed-in user only' });
+        const view = () => ({ folders: ncStudentFolders().map((path) => ({ path, fixed: isGradingRecords(path) })) });
+        try {
+          if (req.method === 'GET') return json(res, 200, view());
+          if (req.method === 'POST') { const b = await body(req, 4000); setNcPrivate(b?.path, true); return json(res, 200, view()); }
+          if (req.method === 'DELETE') {
+            const path = String(new URL(req.url, 'http://neon').searchParams.get('path') ?? '');
+            if (isGradingRecords(path)) return json(res, 409, { error: `${path} holds grading records, so this screen won't open it.` });
+            setNcPrivate(path, false); return json(res, 200, view());
+          }
           return json(res, 405, { error: 'method not allowed' });
         } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
       }
