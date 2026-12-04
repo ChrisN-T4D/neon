@@ -200,6 +200,8 @@ Add an account with `./neon user add NAME`, and change a password with `./neon u
 - **Phones:** Android never installs an app silently. On the phone, **⚙ > Neon settings > Devices > Update this app** downloads the update and opens Android's installer (tap Install; Android asks once whether Neon may install apps). From a computer, **Ask the phone to update** sends it a notification.
 - Neon's own containers and a bundled phone gateway update with Neon (`./neon up`).
 
+**A side-by-side install** (the `compose.side-*.yaml` files, next to another stack) is put live with `node tools/side-deploy.mjs` from the commit to deploy, never with `docker build` and `docker compose up` by hand, and never with `compose.yaml` added. It refuses a build that would lose anything the running Neon has (an out-of-date checkout, or uncommitted work that is live) or compose files that differ from the commit, restarts only the `neon` service, tags a rollback, and goes back by itself if the new one does not come up. `--check` only looks.
+
 **Making a release** (one number for every part): `node tools/version.mjs set X.Y.Z` writes the version into `VERSION`, both `package.json` files and their locks, the node, the phone gateway and the Android build (`node tools/version.mjs check` lists anything that differs, and the test suite runs it). Then build the APK with `modules/phone/android/release.sh` (it takes no version and refuses to build when the parts differ) and the PC installer with `npm ci && npm run dist:win` in `app/devices/agents/tray` (on Windows, or on Linux in the `electronuserland/builder:wine` container), commit, and publish one GitHub Release `vX.Y.Z` with both files.
 
 ## Troubleshooting
