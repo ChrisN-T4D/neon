@@ -60,7 +60,7 @@ import { createHistory } from '../core/quotas/history.mjs';
 import { CLI_DEFS, createDetector, serverPlace, statusPlace, nodePlace } from '../core/quotas/detect.mjs';
 import { claudeReader, codexReader } from '../core/quotas/readers.mjs';
 import { createDismissals } from '../core/home/dismissed.mjs';
-import { upcomingSource, chatSource, boardSource, moneySource } from '../core/home/sources.mjs';
+import { upcomingSource, chatSource, moneySource } from '../core/home/sources.mjs';
 import { HomeAssistant, loadHaConfig } from '../core/home/ha.mjs';
 import { createActions } from '../core/home/actions.mjs';
 import { createGoalsStore, goalsSource } from '../core/home/goals-store.mjs';
@@ -514,7 +514,7 @@ const sources = {
     glance: (() => { try { const u = new URL(config.modules?.moneyMatters?.glanceUrl); return /^https?:$/.test(u.protocol) ? (name, args) => mcpCall({ url: u.href, token: null, name, args, session: true, timeoutMs: 20000 }) : null; } catch { return null; } })(),
     bills: catalogs.moneymatter?.cfg ? async () => { const c = catalogs.moneymatter.cfg; return mcpCall({ url: c.url, token: await c.token(), name: 'get_upcoming_subscription_payments', args: { limit: 40 }, session: true, timeoutMs: 30000 }); } : null }) } : {}),
   goals: goalsSource({ store: goals, ha, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null }),
-  ...(upstreams.board?.tools.length ? { board: boardSource({ call: (name, args) => boardMcp(name, args, 20000) }) } : {}),
+  // No `board` source: Home no longer lists Job Board cards (per-project checklists replaced the Board, 2026-12-04).
   chat: chatSource(() => ({ ...(srv?.chat?.status ?? {}), label: (srv?.chat?.status?.runners ?? []).find((r) => r.id === srv?.chat?.status?.runner)?.label })),
   asks: async () => asks.open(), watches: async () => scheduler.list(),
   addons: async () => Object.entries(ADDONS).map(([id, a]) => ({ id, label: a.label, on: addon(id), note: a.note })),
@@ -544,7 +544,8 @@ const boardCard = upstreams.board?.tools.length ? async (project, card) => {
   const v = typeof raw === 'string' ? JSON.parse(raw) : raw, one = Array.isArray(v) ? v.find((c) => String(c.id ?? '').startsWith(card)) ?? null : v;
   return one && typeof one === 'object' ? { agentStatus: one.agentStatus ?? null, columnId: one.columnId ?? null } : null;
 } : null;
-const pipelineRecords = createRecords({ goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 30000) : null, file: `${DATA}/pipeline/records.json`, log: (m) => console.log(m) });
+// board: null — an unfinished job leaves no card on the Job Board; its project's checklist logs it (core/projects/checklist-keeper.mjs).
+const pipelineRecords = createRecords({ goals, board: null, file: `${DATA}/pipeline/records.json`, log: (m) => console.log(m) });
 // Shipping (core/pipeline/ship.mjs): land when safe, push, deploy by the repo's profile. Deploying Neon itself waits until the chat
 // has been idle for 5 minutes (checked every 30 s, for up to 3 hours).
 // Quiet = the chat isn't answering and no other pipeline job has a model run going (a restart would cut both off).
