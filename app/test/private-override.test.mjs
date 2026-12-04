@@ -13,6 +13,9 @@ import { dropPrivate, exceptionLine, isGradingRecords, overrideSaid } from '../c
 import { isNcListable, isNcStudent, ncSafePaths, ncStudentFolders } from '../core/gateway/nextcloud-policy.mjs';
 import { studentQuestion } from '../core/chat/student-ask.mjs';
 import { resolveRole } from '../core/engines/engine-roles.mjs';
+import { createSessionServer } from '../core/server/server.mjs';
+import { ChatManager } from '../core/chat/manager.mjs';
+import { EventQueue, makeEmitter } from '../core/engines/runners/types.mjs';
 
 const cloud = { user: 'codex', class: 'cloud' };
 
@@ -131,4 +134,34 @@ test('a guess is asked about; the user\'s own mark is not', () => {
   assert.equal(resolveRole({ text: 'does FERPA apply?' }).source, 'student');
   assert.notEqual(resolveRole({ text: 'does FERPA apply?', cleared: true }).source, 'student');
   assert.equal(resolveRole({ text: '#student does FERPA apply?', cleared: true }).source, 'student');
+});
+
+test('"override" typed in the chat or said to the phone settles the waiting read card; a command card is not approved by voice', async (t) => {
+  const s = boot(t);
+  const prompts = [], CLAUDE = { user: 'claude', class: 'cloud' };
+  const runner = () => ({ id: 'claude-code', klass: 'cloud', supportsSteer: true, start(o) { prompts.push(o.prompt); const q = new EventQueue(), e = makeEmitter({ runnerId: 'claude-code', klass: 'cloud', session: o.session, workspace: 'chat' }); q.push(e('run.started', { runner: 'claude-code', thread: 't' })); q.push(e('message', { role: 'assistant', text: 'got it' })); q.push(e('run.finished', { reason: 'done' })); q.end(); return { events: q, steer() {}, cancel() {} }; } });
+  const dir = mkdtempSync(join(tmpdir(), 'override-srv-'));
+  const srv = createSessionServer({ dir, asks: s.asks, gateway: s.gateway, tokens: { ui: { user: 'owner', kind: 'ui' }, ph: { user: 'owner', kind: 'phone' } },
+    chat: ({ publish, history }) => new ChatManager({ publish, history, runnerFactories: { 'claude-code': runner }, runnerInfo: [{ id: 'claude-code', label: 'Claude', klass: 'cloud', ok: true }], persona: 'P', dir, cwd: dir }) });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections(); srv.close(); rmSync(dir, { recursive: true, force: true }); });
+  const post = (tok, path, body) => fetch(`http://127.0.0.1:${srv.address().port}${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, text: await r.text() }));
+
+  await s.gateway.call('read_file', { device: 'mainhost', path: '/home/owner/students/a.txt' }, CLAUDE);
+  const typed = await post('ui', '/chat/send', { text: "override, it doesn't have student data" });
+  assert.equal(typed.status, 202, typed.text); assert.match(typed.text, /allowed this once/);
+  assert.deepEqual(s.reads, ['/home/owner/students/a.txt']);
+  await new Promise((r) => setTimeout(r, 60));
+
+  s.asks.release('claude');
+  await s.gateway.call('read_file', { device: 'mainhost', path: '/home/owner/students/b.txt' }, CLAUDE);
+  const said = await post('ph', '/phone/ask', { text: 'Override.' });
+  assert.equal(said.status, 200, said.text); assert.match(said.text, /allowed once: Read mainhost:.*b\.txt/); assert.match(said.text, /got it/);
+  assert.equal(s.reads.length, 2);
+
+  s.asks.release('claude');
+  await s.gateway.call('delete_file', { device: 'mainhost', path: '/home/owner/students/c.txt' }, CLAUDE);
+  const no = await post('ph', '/phone/ask', { text: 'override' });
+  assert.match(no.text, /approve it on the screen/);
+  assert.equal(s.asks.open().length, 1);
 });

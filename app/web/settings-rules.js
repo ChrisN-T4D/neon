@@ -24,7 +24,7 @@
     const sec = el('section'), list = el('div'), status = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
     const say = (msg, bad) => { status.textContent = msg; status.className = bad ? 'roles-status bad' : 'roles-status'; };
     const path = el('input', { type: 'text', required: true, placeholder: '/School Work/Gradebooks' });
-    const draw = (folders) => fill(list, folders.length ? folders.map((f) => el('div', {}, el('code', { text: f.path }), f.fixed
+    const draw = (folders) => fill(list, folders.length ? folders.map((f) => el('div', { style: 'display:flex;gap:10px;align-items:center;margin:4px 0' }, el('code', { text: f.path }), f.fixed
       ? el('span', { class: 'sub', text: ' grading records: stays private' })
       : el('button', { class: 'btn', type: 'button', text: 'Not private', 'aria-label': 'Stop treating ' + f.path + ' as private', onclick: async () => {
         if (!confirm('Open ' + f.path + ' to cloud assistants? Everything in it can then be read without a card.')) return;

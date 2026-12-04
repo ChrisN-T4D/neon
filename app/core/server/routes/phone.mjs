@@ -2,6 +2,9 @@
 // and forwards the owner's taps on approval cards (/phone/answer). Only the phone gateway's own token (kind 'phone') reaches these.
 import { NEXT } from './next.mjs';
 import { savedRunner } from '../../chat/chat-pick.mjs';
+import { overrideSaid } from '../../policy/overrides.mjs';
+
+const READS = new Set(['read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'nc_ls', 'nc_cat']);
 
 export async function phoneRoutes({ asks, json, body, chatMgr, chatPick, taps, settleAnswer, registerDecision }, { req, res, parts, who }) {
       if (parts[0] === 'phone') { // the phone assistant's questions: same Neon, same conversation; the reply streams back as lines of JSON
@@ -30,6 +33,11 @@ export async function phoneRoutes({ asks, json, body, chatMgr, chatPick, taps, s
         if (!chatMgr) return json(res, 404, { error: 'for the phone assistant only' });
         if (parts[1] === 'ask' && req.method === 'POST') {
           const { text, runner } = await body(req);
+          // "Override", said aloud, allows ONCE the newest waiting private-data card that only reads. A command, a change or "always" is answered on
+          // a screen, where it can be seen. The reply names what was allowed.
+          const over = overrideSaid(text) ? asks?.privateCard?.(chatMgr.session) ?? null : null;
+          const say = (words) => { res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' }); res.end(`${JSON.stringify({ type: 'text', text: words })}\n${JSON.stringify({ type: 'done' })}\n`); };
+          if (over && !READS.has(over.tool)) return say('That one runs or changes something, so approve it on the screen.');
           let finish; const done = new Promise((r) => { finish = r; }); const out = [];
           const tap = (sess, ev) => {
             if (sess !== chatMgr.session) return;
@@ -39,7 +47,14 @@ export async function phoneRoutes({ asks, json, body, chatMgr, chatPick, taps, s
           };
           taps.add(tap);
           // No runner from the gateway: the talk sheet answers with the same assistant the chat picker shows on every device (chat/chat-pick.mjs).
-          let sent; try { sent = await chatMgr.send(text, { user: who.user, runner: runner ?? savedRunner(chatPick, who.user, chatMgr.runnerInfo), voice: true, clientContext: { surface: 'phone-app', os: 'android' } }); } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: e.message }); }
+          let sent = {};
+          if (over) {
+            try {
+              const r = await asks.answer(over.id, { choice: 'Approve' }, who.user, registerDecision(res));
+              out.push({ type: 'text', text: `Override, allowed once: ${over.question}` });
+              if ((await settleAnswer(r, who.user)) !== true) { out.push({ type: 'done' }); finish(); }
+            } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 200) }); }
+          } else try { sent = await chatMgr.send(text, { user: who.user, runner: runner ?? savedRunner(chatPick, who.user, chatMgr.runnerInfo), voice: true, clientContext: { surface: 'phone-app', os: 'android' } }); } catch (e) { taps.delete(tap); return json(res, e.status ?? 500, { error: e.message }); }
           res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
           if (sent.steered) { taps.delete(tap); res.write(JSON.stringify({ type: 'text', text: 'Neon is already working on something, so I passed that on to it.' }) + '\n' + JSON.stringify({ type: 'done', steered: true }) + '\n'); return res.end(); }
           const timer = setTimeout(() => { out.push({ type: 'error', message: 'Neon took too long' }); finish(); }, 180000);

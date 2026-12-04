@@ -82,7 +82,7 @@ export class Asks {
   // The newest card of one conversation that waits on a private-data override, for an "override" the user TYPES (server/routes/chat.mjs).
   privateCard(session = 'main') {
     const hit = Object.entries(this.items).filter(([, a]) => a.status === 'open' && a.kind === 'approval' && !this.#expired(a) && (a.session ?? 'main') === session && a.args?.args?.studentOverride).sort((x, y) => y[1].at - x[1].at)[0];
-    return hit ? { id: hit[0], alt: hit[1].alt ?? null } : null;
+    return hit ? { id: hit[0], alt: hit[1].alt ?? null, tool: hit[1].args.tool, question: hit[1].question } : null;
   }
   // How a card was settled ("Approved", "Denied", "Expired, denied", ...), for the Auto Review shadow log. null = no such card or still open.
   answerOf(id) { const a = this.items[id]; return a && a.status === 'answered' ? String(a.answer ?? '') : null; }
