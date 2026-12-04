@@ -21,9 +21,9 @@ const answer = (pChat, choice = pChat >= 0.5 ? 'chat' : 'job', yes = 1 - pChat) 
 test('the decision model client: one request, two questions, the context as text; work = 1 - P(chat)', async () => {
   const sent = [];
   const fetchImpl = async (url, init) => { sent.push([url, JSON.parse(init.body)]); return { ok: true, json: async () => answer(0.2, 'fix', 0.7) }; };
-  const d = createSystemOneDecider({ url: 'http://192.168.1.10:8160/', fetchImpl });
+  const d = createSystemOneDecider({ url: 'http://10.0.0.19:8160/', fetchImpl });
   const r = await d.decide('the save button is misaligned on phones', { context: { you: 'deploy the editor', neon: 'Deployed.', gapMin: 40 } });
-  assert.equal(sent[0][0], 'http://192.168.1.10:8160/v1/systemone');
+  assert.equal(sent[0][0], 'http://10.0.0.19:8160/v1/systemone');
   assert.deepEqual(Object.keys(sent[0][1].questions), ['route', 'work']);
   assert.equal(sent[0][1].questions.route.type, 'choice'); assert.equal(sent[0][1].questions.work.type, 'noul');
   assert.equal(sent[0][1].state, 'The user\'s newest message:\nthe save button is misaligned on phones\n\nJust before, for context only:\nThe user: deploy the editor\nNeon: Deployed.');
@@ -45,7 +45,7 @@ function world(t, { pChat = 0.2, delay = 0 } = {}) {
   const publish = (s, ev) => { events.push(ev); return ev; };
   chat = createPipelineChat({ publish, control, store });
   let p = pChat;
-  const decider = { url: 'http://192.168.1.10:8160', model: 'Kev-4B', decide: async () => { if (delay) await new Promise((r) => setTimeout(r, delay)); return { ok: true, ms: 800, decision: { lane: p >= 0.5 ? 'chat' : 'job', work: 1 - p, workYes: 1 - p } }; } };
+  const decider = { url: 'http://10.0.0.19:8160', model: 'Kev-4B', decide: async () => { if (delay) await new Promise((r) => setTimeout(r, delay)); return { ok: true, ms: 800, decision: { lane: p >= 0.5 ? 'chat' : 'job', work: 1 - p, workYes: 1 - p } }; } };
   const intake = { shadow() {}, decide: async () => ({ ok: false }), record: (text, d, o) => recorded.push(o.acted) };
   const labels = createIntakeLabels({ chatLog: join(dir, 'main.jsonl'), file: join(dir, 'labels.json'), decide: decider.decide });
   let events2 = [];
@@ -103,8 +103,8 @@ test('it learns: what you start becomes a labelled example; your own label wins;
   w.labels.label(w.labels.get().items.find((i) => i.text === 'the header overflows on phones').id, 'chat');
   w.router.outcome('started', { lane: 'job', text: 'the header overflows on phones' });
   assert.equal(w.labels.get().items.find((i) => i.text === 'the header overflows on phones').label, 'chat', 'the owner\'s label wins');
-  w.router.outcome('started', { lane: 'job', text: 'grade Maya\'s essay with the rubric', local: true });
-  assert.equal(w.labels.get().items.some((i) => i.text.includes('Maya')), false, 'never from a student or private chat');
+  w.router.outcome('started', { lane: 'job', text: 'grade Alex\'s essay with the rubric', local: true });
+  assert.equal(w.labels.get().items.some((i) => i.text.includes('Alex')), false, 'never from a student or private chat');
   assert.equal(w.router.outcome('started', { lane: 'chat', text: 'x' }), null);
   // learned examples survive a re-pick, even mid-conversation
   await w.labels.sample({ size: 10 });

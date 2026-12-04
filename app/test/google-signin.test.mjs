@@ -27,7 +27,7 @@ const answer = (url, extra = {}) => { const u = new URL(url); const state = u.se
 test('begin: needs the saved client, an https origin and a sane label', async () => {
   const none = rig({ client: null }); await assert.rejects(none.signin.begin({ origin: ORIGIN }), { status: 409 });
   const r = rig();
-  await assert.rejects(r.signin.begin({ origin: 'http://192.168.1.20:8898' }), { status: 400 }, 'Google refuses plain-http redirects');
+  await assert.rejects(r.signin.begin({ origin: 'http://10.0.0.11:8898' }), { status: 400 }, 'Google refuses plain-http redirects');
   await assert.rejects(r.signin.begin({ origin: ORIGIN, label: 'x'.repeat(41) }), { status: 400 });
 });
 

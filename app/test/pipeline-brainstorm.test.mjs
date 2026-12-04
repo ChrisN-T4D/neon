@@ -154,7 +154,7 @@ test('other models only when asked: a named model alone, /panel to every member,
 test('student data: a local thread runs on Strata, cloud models are refused, nothing goes to the vault; /student mid-thread switches it', async (t) => {
   const w = world(t);
   w.setDecision((text) => ({ consult: /Claude/.test(text) ? 'claude' : null }));
-  const id = await w.bs.start('grading rubric for Maya\'s paper', 'owner', { local: true });
+  const id = await w.bs.start('grading rubric for Alex\'s paper', 'owner', { local: true });
   assert.match(w.msgs()[1], /^Brainstorming with Strata \(local only: this touches student data\)/);
   await w.idle();
   // the thinker's stand-in is the first local role: OpenCode on Strata, which can still read files
