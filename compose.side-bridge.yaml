@@ -1,15 +1,13 @@
 # Opt-in only. Start the private host relay before applying this override.
-# Credentials are provisioned separately and are not included here (the Board token is read from ./secrets/board/mcp_token).
+# Credentials are provisioned separately and are not included here. The Job Board was shut down on 2026-12-04, so Neon is no longer
+# given its address or token (with no token, Neon leaves everything about the Board out).
 services:
   neon:
     environment:
       NEON_RELAY_DIR: /run/neon-relay
-      NEON_BOARD_MCP_URL: http://127.0.0.1:18952/mcp
-      NEON_BOARD_URL: https://board.lab.example.com
       NEON_TERM_SOCKET: /run/neon-herdr-term/term.sock
       NEON_HERDR_SOCKET: /run/neon-herdr/herdr.sock
     volumes:
-      - ./secrets/board:/run/secrets/board:ro   # the Board MCP token (mcp_token), copied from the lab's Board by the migration
       # Scripts that a credential pins or shows on an approval card are checked HERE, so these folders are visible at the host's own paths, read-only.
       # The commands themselves run on the host node (mainhost), not here. Only these two folders: the rest of ~/horde-store holds db.env and tokens.
       - { type: bind, source: /home/owner/horde-store/tools, target: /home/owner/horde-store/tools, read_only: true, bind: { create_host_path: false } }
