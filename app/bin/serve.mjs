@@ -47,7 +47,7 @@ import { createPersonaStore } from '../core/chat/persona-store.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
 import { createElevation } from '../core/policy/elevation.mjs';
 import { createAdminCode } from '../core/policy/admin-code.mjs';
-import { setElevationCheck, redact, isSecretPath, isStudentPath } from '../core/policy/policy.mjs';
+import { setElevationCheck, redact, isSecretPath, isStudentPath, setPrivateSites } from '../core/policy/policy.mjs';
 import { describeLogic, describeTools } from '../core/policy/rules-describe.mjs';
 import { AttachmentStore } from '../core/chat/attachments.mjs';
 import { buildHome } from '../core/home/home.mjs';
@@ -375,8 +375,9 @@ const rolesStore = createRolesStore({ file: `${DATA}/engine-roles.json` });
 // Credentials the assistants may USE but never read (gateway/credentials.mjs): pointers only, in credentials.json; values come from Settings > Tokens (`store:NAME`).
 const credentials = createCredentials({ file: `${CFG}/credentials.json`, home: HOME, devices, tokenStore });
 const browserWs = DOCKER && readSecret('/run/secrets/browser/token') ? `${process.env.NEON_BROWSER_URL || 'ws://browser:3000'}/${readSecret('/run/secrets/browser/token')}` : null;
-const hostsOf = (...urls) => urls.flatMap((u) => { try { return u ? [new URL(u).host] : []; } catch { return []; } });
-const browser = addon('browser') ? createBrowser({ launch: () => launchChromium({ home: HOME, wsEndpoint: browserWs }), ownHosts: hostsOf(config.nextcloud?.url) }) : null; // ONE browser: the `browser` tool and the Stage's Website tab share it
+// The user's Nextcloud site is private as a whole: cloud engines get no web page of it (the nc_ tools, with their per-folder cards, are the way in).
+setPrivateSites([config.nextcloud?.url].flatMap((u) => { try { return u ? [new URL(u).host] : []; } catch { return []; } }));
+const browser = addon('browser') ? createBrowser({ launch: () => launchChromium({ home: HOME, wsEndpoint: browserWs }) }) : null; // ONE browser: the `browser` tool and the Stage's Website tab share it
 const skills = createSkills({ home: HOME, settingsFile: `${DATA}/skills.json`, isSecretPath, isStudentPath,
   // your own skills first (~/workspace/skills wins on a name clash), then the ones Neon ships (the coding-practices pack), then the CLIs' own
   sources: [[`${WORKSPACE}/skills`, 'shared'], [new URL('../skills', import.meta.url).pathname, 'built-in'], ...(addon('roomOrganizer') ? [[new URL('../../modules/roomorg/skills', import.meta.url).pathname, 'built-in']] : []), [`${HOME}/.claude/skills`, 'claude'], [`${HOME}/.codex/skills`, 'codex']] });

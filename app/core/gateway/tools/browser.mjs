@@ -25,7 +25,7 @@ export function register({ vision, web, browser, workbench, add, approve, dev, l
             const reach = browser.reach ? await browser.reach(a.url) : kind, grading = isGradingUrl(a.url);
             if (reach === 'own' || (reach !== 'public' && grading)) {
               log(caller, 'browser', 'refused', a.url, 'refused:student');
-              bad(reach === 'own' ? 'refused: that is the user\'s own Nextcloud, where grading folders sit beside everything else, so this student-data page has no browser override. Use nc_ls / nc_cat instead: they ask the user per folder or file.'
+              bad(reach === 'own' ? 'refused: that is the user\'s own Nextcloud, which is private as a whole (student-data sits beside everything else there), so it has no browser override. Use nc_ls / nc_cat instead: they ask the user per folder or file.'
                 : 'refused: that is a grading page on the user\'s own machines, student-data that only the private (local) model may open.');
             }
             const r = await approve(caller, 'browser_open', { url: a.url, session: ses, reason: a.reason, studentOverride: true, lab: kind === 'lab', ...(grading ? { once: true } : reach === 'public' ? { alwaysSite: true } : {}) }, null);

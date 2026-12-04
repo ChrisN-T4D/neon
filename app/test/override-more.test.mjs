@@ -10,7 +10,9 @@ import { createBrowser } from '../core/gateway/browser.mjs';
 import { createSkills } from '../core/gateway/skills.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
-import { setExtraRules, looksStudentUrl, isGradingUrl, isSecretPath, isStudentPath } from '../core/policy/policy.mjs';
+import { setExtraRules, setPrivateSites, looksStudentUrl, isGradingUrl, isSecretPath, isStudentPath } from '../core/policy/policy.mjs';
+import { createWeb } from '../core/gateway/web.mjs';
+import { classify, policyHits } from '../core/policy/classify.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
 import { createPipelineChat } from '../core/pipeline/chat.mjs';
 import { createHerdrRunner } from '../core/pipeline/herdr-runner.mjs';
@@ -65,6 +67,36 @@ test('a lab page gets one card with no "always"; the own Nextcloud and lab gradi
   assert.deepEqual(opened.at(-1).o, { allowLab: false, allowPrivate: false });
 });
 
+test('the own Nextcloud site is private as a whole: no web page of it reaches a cloud engine, whatever the address says', async (t) => {
+  setPrivateSites(['cloud.example.com']); t.after(() => setPrivateSites([]));
+  for (const u of ['https://cloud.example.com/', 'https://CLOUD.example.com./apps/dashboard', 'https://cloud.example.com:8443/s/abc']) assert.equal(looksStudentUrl(u), true, u);
+  assert.equal(looksStudentUrl('https://cloud.example.com.evil.test/'), false); assert.equal(looksStudentUrl('https://example.com/cloud.example.com'), false);
+  const asked = [];
+  const web = createWeb({ resolve: async () => [{ address: '93.184.216.34' }], fetchImpl: async (u) => { asked.push(String(u)); return String(u).includes('hop') ? new Response(null, { status: 302, headers: { location: 'https://cloud.example.com/s/abc' } }) : new Response('hello', { headers: { 'content-type': 'text/plain' } }); } });
+  const opened = [], s = boot(t, { web, browser: { ...fakeBrowser(opened), reach: async (u) => (u.includes('cloud.example.com') ? 'own' : 'public') } });
+  await assert.rejects(s.gw.call('browser', { action: 'open', url: 'https://cloud.example.com/apps/dashboard' }, cloud), /private as a whole/);
+  await assert.rejects(s.gw.call('web_fetch', { url: 'https://cloud.example.com/s/abc' }, cloud), /private as a whole/);
+  await assert.rejects(s.gw.call('web_fetch', { url: 'https://other.test/hop' }, cloud), /private as a whole/, 'a redirect there is refused too');
+  assert.deepEqual(asked, ['https://other.test/hop'], 'the Nextcloud page was never requested');
+  assert.match((await s.gw.call('web_fetch', { url: 'https://cloud.example.com/s/abc' }, local)).text, /hello/);
+  await s.gw.call('browser', { action: 'open', url: 'https://cloud.example.com/apps/dashboard' }, local);
+  assert.equal(opened.length, 1);
+});
+
+test('the shell is no way around it: a cloud command that fetches from the own Nextcloud never runs', async (t) => {
+  setPrivateSites(['cloud.example.com']); t.after(() => setPrivateSites([]));
+  const hit = (cmd, klass = 'cloud') => { const c = classify(cmd); return policyHits(c.segs ?? [[cmd]], klass, { groups: c.groups, home: '/home/neon' })?.kind ?? null; };
+  for (const cmd of ['curl -sL https://cloud.example.com/s/abc', 'curl -s https://cloud.example.com/Grading', 'curl cloud.example.com/status.php', '/usr/bin/wget -q https://cloud.example.com/s/abc',
+    'ls && curl --url=https://cloud.example.com/a', 'python3 -c "import urllib.request as u; u.urlopen(\'https://cloud.example.com/s/abc\')"', 'ssh gpuhost "curl -s https://cloud.example.com/s/abc"']) assert.equal(hit(cmd), 'site', cmd);
+  assert.equal(hit('curl -sL https://cloud.example.com/s/abc', 'local'), null);
+  for (const cmd of ['curl -s https://example.com/', 'git commit -m "link https://cloud.example.com/ in the readme"', 'ping -c 1 cloud.example.com']) assert.equal(hit(cmd), null, cmd);
+  const ran = [];
+  const s = boot(t, { devices: { known: () => ['neon'], homeOf: () => '/home/neon', runCommand: async (...a) => { ran.push(a); return { ok: true, code: 0, output: 'x' }; }, sandboxRun: async (...a) => { ran.push(a); return { ok: true, code: 0, output: 'x' }; } } });
+  await assert.rejects(s.gw.call('run_command', { device: 'neon', command: 'curl -sL https://cloud.example.com/s/abc' }, cloud), /private as a whole/);
+  await assert.rejects(s.gw.call('sandbox_run', { device: 'neon', workspace: 'w', network: true, command: 'curl https://cloud.example.com/s/abc > a' }, cloud), /private as a whole/);
+  assert.equal(ran.length, 0);
+});
+
 test('an engine cannot hand the browser its own override', async (t) => {
   const opened = [], s = boot(t, { browser: fakeBrowser(opened) });
   const r = await s.gw.call('browser', { action: 'open', url: 'https://example.nextcloud.com/', studentOverride: true }, cloud);
@@ -74,12 +106,12 @@ test('an engine cannot hand the browser its own override', async (t) => {
 test('a browser session keeps an approval for that site only, and not for its grading pages', async () => {
   let at = 'about:blank';
   const page = { on() {}, goto: async (u) => { at = u; }, url: () => at, waitForLoadState: async () => {}, evaluate: async () => ({ title: 'T', text: 'x', refs: [] }), title: async () => 'T' };
-  const b = createBrowser({ launch: async () => ({ isConnected: () => true, newContext: async () => ({ newPage: async () => page, route: async () => {}, close: async () => {} }), close: async () => {} }), guard: async () => {}, ownHosts: ['cloud.example.com'], setTimer: () => ({}) });
+  const b = createBrowser({ launch: async () => ({ isConnected: () => true, newContext: async () => ({ newPage: async () => page, route: async () => {}, close: async () => {} }), close: async () => {} }), guard: async () => {}, setTimer: () => ({}) });
   await b.open('https://files.nextcloud.test/a', 's'); assert.equal(b.studentPage('s'), true);
   await b.open('https://files.nextcloud.test/a', 's', { allowPrivate: true }); assert.equal(b.studentPage('s'), false);
   at = 'https://files.nextcloud.test/apps/files?dir=%2FGrading'; assert.equal(b.studentPage('s'), true);
   at = 'https://other.nextcloud.test/'; assert.equal(b.studentPage('s'), true);
-  assert.equal(await b.reach('https://cloud.example.com/x'), 'own');
+  setPrivateSites(['cloud.example.com']); assert.equal(await b.reach('https://cloud.example.com/x'), 'own'); setPrivateSites([]);
   assert.equal(isGradingUrl('https://x.test/course/gradebook'), true); assert.equal(isGradingUrl('https://x.test/upgrading'), false);
   await b.shutdown();
 });

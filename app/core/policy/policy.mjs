@@ -86,12 +86,28 @@ export const looksStudent = (s) => isStudentPath(s);
 // A web address that points at grades or marked work (any part of it, query included).
 const GRADING_URL = /(^|[\/\\?&=#:,. ])(grading|grader[-a-z]*|batch-grader[^\/?&=#]*|student datasets|submissions?|gradebooks?|assistant-workbench)(?=$|[\/\\?&=#:,. ])/i;
 export const isGradingUrl = (s) => { let t = String(s).replace(/\+/g, ' '); try { t = decodeURIComponent(t); } catch { /* matched as written */ } return GRADING_URL.test(t); };
+// The user's own file services (their Nextcloud, from the config) are private as a WHOLE: grading folders sit beside everything else there, and a web
+// address does not say which it shows. Set once at start. A site named without a port covers every port.
+let OWN_SITES = new Set();
+export const setPrivateSites = (hosts) => { OWN_SITES = new Set((hosts ?? []).map((h) => String(h).toLowerCase())); };
+export const isPrivateSite = (url) => {
+  let u; try { u = new URL(String(url)); } catch { return false; }
+  const name = u.hostname.replace(/\.+$/, '');
+  if (ACTIVE.studentUrlExempt?.has(u.host.toLowerCase())) return false;
+  return OWN_SITES.has(name) || (!!u.port && OWN_SITES.has(`${name}:${u.port}`));
+};
+// A command-line word that points at one of those sites. `bare` = the program is a web client, which takes an address without "http://" too.
+export const namesPrivateSite = (word, bare = false) => {
+  const s = String(word), urls = s.match(/https?:\/\/[^\s'"`<>|;]+/gi) ?? [];
+  if (bare && !s.startsWith('-') && !s.includes('://')) urls.push(`http://${s}`);
+  return urls.some(isPrivateSite);
+};
 // A web address that is (or sits on) a student-data service: only the private (local) model may open or act on it, unless the user said otherwise:
 // a site listed under "Websites that are not private data" (never for a grading address on it).
 export const looksStudentUrl = (s) => {
   const str = String(s); let host = null; try { host = new URL(str).host.toLowerCase(); } catch { /* not a whole address */ }
   if (host && ACTIVE.studentUrlExempt?.has(host) && !isGradingUrl(str)) return false;
-  return looksStudent(str) || !!ACTIVE.studentUrlText?.test(str);
+  return isPrivateSite(str) || looksStudent(str) || !!ACTIVE.studentUrlText?.test(str);
 };
 // A docker argument that names a student-data container.
 export const looksStudentContainer = (a) => !!ACTIVE.studentContainers?.test(String(a));

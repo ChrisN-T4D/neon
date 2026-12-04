@@ -1,5 +1,5 @@
 import { assertPublic } from './web.mjs';
-import { looksStudentUrl, isGradingUrl } from '../policy/policy.mjs';
+import { looksStudentUrl, isGradingUrl, isPrivateSite } from '../policy/policy.mjs';
 
 // A headless browser for when the user is not at a computer. One shared Chromium, one fresh private context per named session (no cookies or
 // logins survive; closed after 15 idle minutes). Every request the page makes (not only the first URL) goes through `guard`, so a public page
@@ -38,10 +38,8 @@ const BUTTONS = new Set(['left', 'middle', 'right']);
 const num = (v, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : lo));
 const KEYNAME = /^(?:.|[A-Z][A-Za-z0-9]{1,15})$/u;
 
-// ownHosts: the user's own private services (Nextcloud): a cloud engine never browses their private pages, the file tools (with their cards) do that job.
-export function createBrowser({ launch, guard = assertPublic, now = () => Date.now(), setTimer = setInterval, frameWatchMs = 3000, ownHosts = [] } = {}) {
+export function createBrowser({ launch, guard = assertPublic, now = () => Date.now(), setTimer = setInterval, frameWatchMs = 3000 } = {}) {
   const hostOf = (url) => { try { return new URL(url).host.toLowerCase(); } catch { return null; } };
-  const own = new Set(ownHosts.map((h) => String(h).toLowerCase()));
   // The user approved this site's private-looking pages for this session. Never covers a grading address.
   const clearedFor = (s, url) => !!s?.cleared.has(hostOf(url)) && !isGradingUrl(url);
   const privateFor = (s, url) => looksStudentUrl(url) && !clearedFor(s, url);
@@ -145,7 +143,7 @@ export function createBrowser({ launch, guard = assertPublic, now = () => Date.n
     pageUrl: (sessionName) => peek(sessionName)?.page.url() ?? null,
     cleared: (sessionName, url) => clearedFor(peek(sessionName), url),
     // What kind of place an address is, whatever any session has been allowed: 'own' (the user's own service) | 'public' | 'lab'.
-    async reach(url) { const h = hostOf(url); if (h && own.has(h)) return 'own'; try { await guard(url); return 'public'; } catch { return 'lab'; } },
+    async reach(url) { if (isPrivateSite(url)) return 'own'; try { await guard(url); return 'public'; } catch { return 'lab'; } },
 
     // ---- for the Stage (the user). Same sessions as above; `go` opens or navigates, the rest need the session to exist.
     async go(url, sessionName, opts = {}) { return stateOf(await navigate(url, sessionName, opts)); },

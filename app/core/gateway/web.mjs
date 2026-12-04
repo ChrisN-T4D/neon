@@ -30,11 +30,13 @@ export function createWeb({ searxUrl = 'http://searxng:8080', fetchImpl = fetch,
     const rows = (j.results ?? []).slice(0, Math.min(Math.max(limit, 1), 15)).map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${(x.content ?? '').replace(/\s+/g, ' ').slice(0, 280)}`);
     return rows.length ? rows.join('\n') : 'No results.';
   }
-  async function fetchPage(urlStr) {
-    let u = await assertPublic(urlStr, resolve), r;
+  // refuse(url) -> why not, or null: asked for the address and again for every redirect.
+  async function fetchPage(urlStr, { refuse = null } = {}) {
+    const allowed = (u) => { const why = refuse?.(u.href); if (why) throw new Error(why); return u; };
+    let u = allowed(await assertPublic(urlStr, resolve)), r;
     for (let hop = 0; hop < 4; hop++) {
       r = await fetchImpl(u, { redirect: 'manual', signal: AbortSignal.timeout(25000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; NeonShell/1)', accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.1' } });
-      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { u = await assertPublic(new URL(r.headers.get('location'), u).href, resolve); continue; }
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) { u = allowed(await assertPublic(new URL(r.headers.get('location'), u).href, resolve)); continue; }
       break;
     }
     if (r.status >= 300 && r.status < 400) throw new Error('too many redirects');

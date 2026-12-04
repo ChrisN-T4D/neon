@@ -1,4 +1,4 @@
-import { redact } from '../../policy/policy.mjs';
+import { redact, namesPrivateSite } from '../../policy/policy.mjs';
 import { bad } from '../util.mjs';
 
 export function register({ devices, add, approve, dev, log }) {
@@ -8,6 +8,7 @@ export function register({ devices, add, approve, dev, log }) {
     { device: dev, workspace: wsArg, command: { type: 'string' }, network: { type: 'boolean', description: 'Needs approval' }, timeout: { type: 'number', description: 'Seconds, default 120, max 600' }, reason: { type: 'string' } }, ['device', 'workspace', 'command'],
     async (a, caller) => {
       devices.known().includes(a.device) || bad(`unknown device '${a.device}'`);
+      if (a.network && caller.class !== 'local' && namesPrivateSite(a.command)) { log(caller, 'sandbox_run', 'refused', `${a.device}/${a.workspace}`, 'refused:site'); bad('refused: that command names the user\'s own Nextcloud, which is private as a whole. Use nc_ls / nc_cat: they ask the user per folder or file.'); }
       if (a.network) { const r = await approve(caller, 'sandbox_run', { device: a.device, workspace: a.workspace, command: a.command, network: true, timeout: a.timeout, reason: a.reason }, null); log(caller, 'sandbox_run', 'risky', `${a.device}/${a.workspace} (network): ${a.command}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
       const r = await devices.sandboxRun(a.device, a.workspace, a.command, { timeout: a.timeout });
       log(caller, 'sandbox_run', 'sandbox', `${a.device}/${a.workspace}: ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`);

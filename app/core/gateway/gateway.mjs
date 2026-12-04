@@ -56,10 +56,11 @@ export function createGateway({ rules = null, ncFiles = {}, checklists = null, b
 
   const policyDiagnostic = (kind) => {
     const report = makeDiagnostic(errorData('access denied', { source: 'gateway' }), { at: now().toISOString() });
-    report.rule = ['secret', 'student', 'broad'].includes(kind) ? kind : 'unknown';
+    report.rule = ['secret', 'student', 'broad', 'site'].includes(kind) ? kind : 'unknown';
     report.explanation = kind === 'student'
       ? 'A resource operand matched a protected-data rule. Development source is accessible; protected runtime data requires Private mode.'
       : kind === 'broad' ? 'The requested search root includes protected folders. Use a specific source directory.'
+      : kind === 'site' ? 'The command fetches from the user\'s own Nextcloud, which is private as a whole. Use the Nextcloud tools; the private (local) model is not restricted.'
       : 'The requested resource matched a credential protection rule.';
     const saved = typeof home === 'string' && saveDiagnostic(posix.join(home, 'neon-diagnostics'), report);
     return ' Diagnostic report: ' + report.id + (saved ? ' (saved in ~/neon-diagnostics/last-error.json).' : ' (could not save).') + ' Rule: ' + report.rule + '.';

@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { looksStudent, looksSecret, isSecretPath, looksStudentContainer, getExtraRules, secretByWordOnly } from './policy.mjs';
+import { looksStudent, looksSecret, isSecretPath, looksStudentContainer, getExtraRules, secretByWordOnly, namesPrivateSite } from './policy.mjs';
 
 // Reads a command string the way a shell would, but refuses anything it cannot be SURE about. The result decides how the gateway treats it:
 //   read  - only looks (runs directly)        safe  - small reversible changes (runs directly)       risky - anything else (needs the user's Approve)
@@ -294,6 +294,18 @@ function cwdHits(groups, klass, home, lift = null, start = null) {
 export function policyHits(segs, klass, { groups = null, home = null, cwd = null, lift = null } = {}) { return argvHits(segs, klass, !!groups && getExtraRules().secretExempt.length > 0, lift) ?? (groups ? cwdHits(groups, klass, home, lift, cwd) : null); }
 const isRelativeOperand = (a) => !/^(\/|~|[A-Za-z]:[\\/])/.test(a);
 const liftedArg = (a, lift) => !!lift && [null, lift.root, lift.repo].some((base) => (base ? a.startsWith(`${base}/`) && lift.paths.includes(a.slice(base.length + 1)) : lift.paths.includes(a))) && secretByWordOnly(a);
+// The user's own Nextcloud site is private as a whole, so the shell is not a way to the pages the browser and web_fetch refuse: a web client pointed at it, or
+// a script given on the command line that names it. (An address merely mentioned, as in a commit message, is not a fetch.)
+const WEB_CLIENT = /^(\S*\/)?(curl|wget|xh|httpie)$/, SCRIPT_HOST = /^(\S*\/)?(python3?|node|perl|ruby|bash|sh|zsh)$/, REMOTE_CLIENT = /(^|[\s;|&(])(curl|wget)\s/;
+function privateSiteHit(segs) {
+  for (const s of segs ?? []) {
+    const client = s.some((w) => WEB_CLIENT.test(w)) || (s[0] === 'ssh' && s.some((w) => REMOTE_CLIENT.test(w)));
+    if (!client && !(s.some((w) => SCRIPT_HOST.test(w)) && s.some((w) => /^-[a-z]*[ce]$/.test(w)))) continue;
+    const hit = s.find((w) => namesPrivateSite(w, client));
+    if (hit) return hit;
+  }
+  return null;
+}
 function argvHits(segs, klass, deferRelativeSecrets = false, lift = null) {
   // Search expressions are text, not resource operands. Pattern files and all
   // other arguments remain subject to credential and protected-data checks.
@@ -302,6 +314,8 @@ function argvHits(segs, klass, deferRelativeSecrets = false, lift = null) {
   // `by: 'text'` = only an argument-TEXT rule matched (not a file or folder name), so the refusal can say so: an admin `secrets` grant lifts it, a `code` grant does not.
   if (blockedCredential) return isSecretPath(blockedCredential) ? { kind: 'secret', arg: blockedCredential } : { kind: 'secret', arg: blockedCredential, by: 'text' };
   if (klass !== 'local') {
+    const site = privateSiteHit(segs); // ahead of the name rules: this one has no override card
+    if (site) return { kind: 'site', arg: site };
     const stu = resources.find((a) => looksStudent(a));
     if (stu) return { kind: 'student', arg: stu };
     // docker logs/exec/cp against a container that holds student data
