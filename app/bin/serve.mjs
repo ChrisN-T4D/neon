@@ -355,7 +355,9 @@ const healthProbes = async ({ diskPct = 85 } = {}) => Promise.all([
 const taskCtx = {
   memory, instructions, reindex, llm: lm ? { url: lm.baseUrl, model: lm.model, apiKey: lm.apiKey } : null, chatLog: `${DATA}/main.jsonl`,
   propose: upstreams.memory ? async (note) => { const r = await gateway.call('memory_propose', note, { user: 'scheduler', class: 'local' }); if (!/^proposed /.test(r?.text ?? '')) throw new Error(String(r?.text ?? 'no answer').slice(0, 200)); return r.text; } : null,
-  board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 30000) : null,
+  // null: scheduled jobs neither read nor write the Job Board (per-project checklists replaced it, 2026-12-04). The two jobs that only
+  // exist for it (due-scan, board-review) show as off; the others skip their report card.
+  board: null,
   documents: bundledMemory && existsSync(DOCS_OUT) ? { root: DOCKER ? '/home/neon/workspace' : WORKSPACE, out: DOCS_OUT, isSecretPath, isStudentPath, extract: extractText, cacheDir: `${DATA}/documents-cache` } : null,
   snapshot: { device: DOCKER ? 'workspace' : 'neon', root: DOCKER ? '/home/neon/workspace' : WORKSPACE, runArgv: (d, argv, o) => devices.runArgv(d, argv, o) },
   health: healthProbes,
