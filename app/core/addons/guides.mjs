@@ -23,7 +23,7 @@ export const GUIDES = Object.freeze({
   },
 
   nextcloud: {
-    what: 'Nextcloud is a self-hosted place for your files and calendar. Neon gets read-only access to list and read files.',
+    what: 'Nextcloud is a self-hosted place for your files and calendar. Neon can list and read files; each text-file write requires your approval.',
     get: {
       need: { title: 'I do not have Nextcloud yet', steps: [
         'Run your own Nextcloud, or sign up with a provider that hosts one for you.',

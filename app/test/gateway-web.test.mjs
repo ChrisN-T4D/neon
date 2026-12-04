@@ -45,7 +45,7 @@ test('web_search and web_fetch are labelled untrusted; Nextcloud is open except 
   const gwA = createGateway({ devices: { known: () => ['neon'] }, ha: null, upstreams: {}, asks: { buildApproval: async (x) => ({ id: 'c1', data: x }), checkPaused: () => null }, home: '/home/neon', nextcloud: nc });
   for (const p of ['/Private/hw1/a.txt', '/private', '/Private/x.csv', '/Documents/../Private/a.txt']) { const r = await gwA.call('nc_cat', { path: p }, cloud); assert.match(r.text, /student data.*override card/s, p); assert.equal(r.ev.data.args.args.studentOverride, true); }
   assert.match((await gw.call('nc_ls', { path: '/Documents' }, local)).text, /a\.txt/); assert.equal((await gw.call('nc_cat', { path: '/a.txt' }, local)).text, 'hello');
-  await assert.rejects(() => gw.call('nc_cat', { path: '/../etc/passwd' }, local), /no \.\./);
+  await assert.rejects(() => gw.call('nc_cat', { path: '/../etc/passwd' }, local), /without dot segments/);
 });
 
 test('built-in Home Assistant control runs directly for lights and garage doors', async () => {

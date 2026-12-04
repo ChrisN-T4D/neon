@@ -117,7 +117,7 @@ export function createGateway({ email = null, goals = null, roomorg = null, site
         log(caller, name, "refused", "", "refused:personal"); bad("refused: " + name + " reads personal data (phone or PC screen), which only the private (local) model may see. Switch to Private mode.");
       }
       if (asks && caller?.user !== 'scheduler' && getExtraRules().toolAsk.includes(name)) {
-        if (['run_command', 'read_file', 'list_dir', 'write_file'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
+        if (['run_command', 'read_file', 'list_dir', 'write_file', 'nc_put'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
         return askFirst(caller, name, args ?? {}, trunc(JSON.stringify(args ?? {}), 160));
       }
       return t.handler(args ?? {}, caller); },
