@@ -1,6 +1,6 @@
 # Instructions for every assistant
 
-Neon gives these to Claude Code, Codex and OpenCode in every Neon container: in chat turns, Job Board cards and
+Neon gives these to Claude Code, Codex and OpenCode in every Neon container: in chat turns, builds and
 coding sessions. They are work rules; Neon's personality is in Settings > Soul. Edit these in Settings > Instructions
 and keep them short: every request pays for them.
 
@@ -16,7 +16,7 @@ and keep them short: every request pays for them.
   each one. Never put secrets or private data in memory; say where a secret lives instead.
 
 ## Coding
-- Before coding work (a feature, a fix, a refactor or a Job Board card), load the `coding-practices` skill: your CLI's
+- Before coding work (a feature, a fix, a refactor or a build), load the `coding-practices` skill: your CLI's
   own, or `skill_get coding-practices` through Neon. The project's own conventions come first.
 - Keep the diff to what was asked, keep machine-specific settings out of the code, add or update tests, and run the
   project's checks. Finish with the skill's review checklist.
