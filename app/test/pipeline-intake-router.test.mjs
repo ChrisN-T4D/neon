@@ -116,7 +116,7 @@ test('live: a brainstorm hands the message to the thinker (unless one is open); 
   assert.deepEqual(w.jobs().at(-1), ['job', 'build a grading helper for my class', true]);
   assert.equal(w.events.filter((e) => e.type === 'message').at(-2).dataClass, 'student', 'the note about it is marked student data');
   w.say('fix', 0.4);
-  await w.router.handle('tweak the rubric for Maya', { user: 'owner', local: true });
+  await w.router.handle('tweak the rubric for Alex', { user: 'owner', local: true });
   assert.equal(w.events.filter((e) => e.type === 'ask.question').at(-1).dataClass, 'student');
 });
 
@@ -149,7 +149,7 @@ test('through HTTP: the mode for the owner only; /chat/send routes live; /chat <
 
 test('a student-data job\'s cards, checklist and messages are all marked student, so a cloud chat never gets them as context', async (t) => {
   const w = world(t);
-  const PLAN = { goal: 'Grade helper for Maya\'s class', repo: '/home/owner/demo', ship: { profile: 'demo' }, steps: [{ id: 's1', kind: 'docs', title: 'Rubric notes for Maya', spec: 's', files: ['README.md'], checks: [{ type: 'nonempty' }] }] };
+  const PLAN = { goal: 'Grade helper for Alex\'s class', repo: '/home/owner/demo', ship: { profile: 'demo' }, steps: [{ id: 's1', kind: 'docs', title: 'Rubric notes for Alex', spec: 's', files: ['README.md'], checks: [{ type: 'nonempty' }] }] };
   const id = await w.control.start({ lane: 'job', request: { text: 'x', from: 'owner' }, plan: PLAN, local: true }); await w.control.settled(id);
   const card = w.events.filter((e) => e.type === 'ask.question').at(-1);
   assert.equal(card.dataClass, 'student');

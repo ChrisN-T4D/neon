@@ -102,7 +102,7 @@ test('only starter messages are picked, each with what came just before; private
   const a = (min, text, extra = {}) => ({ v: 1, id: `a${min}`, at: at(min), type: 'message', actor: { kind: 'agent', id: 'codex' }, dataClass: 'normal', segment: 's1', data: { role: 'assistant', text }, ...extra });
   const lines = [u(0, 'start the printer page'), a(1, 'Planned. Want me to build it?'), u(3, 'yes build it'), a(4, 'Done.'),
     u(60, 'what about the garden sensors'), a(61, 'Here are ideas.'), u(62, 'go with the second'),
-    u(200, 'grades for Maya', { dataClass: 'student' }), a(201, 'Here are the grades.', { dataClass: 'student' }), u(230, 'now fix the header typo'),
+    u(200, 'grades for Alex', { dataClass: 'student' }), a(201, 'Here are the grades.', { dataClass: 'student' }), u(230, 'now fix the header typo'),
     u(231, 'and the footer', { segment: 's2' })];
   const chatLog = join(dir, 'main.jsonl'); writeFileSync(chatLog, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   const L = createIntakeLabels({ chatLog, file: join(dir, 'labels.json') });

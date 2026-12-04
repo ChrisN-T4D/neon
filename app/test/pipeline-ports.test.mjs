@@ -263,3 +263,26 @@ test('the permissions card\'s push check: can this machine reach the upstream wi
   assert.equal(await sh.pushAccess(job('/home/owner/demo', { profile: 'x', push: false })), null, 'a plan that doesn\'t push has nothing to check');
   assert.deepEqual(await sh.pushAccess(job('/home/owner/norem')), { ok: true, text: 'main doesn\'t track a remote branch, so the job won\'t push' });
 });
+
+test('trailing-slash node_modules/ in .gitignore: linked node_modules symlink stays out of diff/patch, survives step clean, and symlink patches report the real reason', async (t) => {
+  const { home, repo: r } = repo(t), devices = localDevices(home), ports = createPorts({ devices });
+  writeFileSync(join(r, '.gitignore'), 'node_modules/\n');
+  bash('git -c user.name=T -c user.email=t@x commit -q -am "trailing slash gitignore"', r);
+  const w = await ports.worktree.create(job({ repo: r })), j = job({ repo: r, worktree: w }), step = { id: 's1', title: 'Add greet', files: ['src/greet.js'] };
+  assert.deepEqual(w.linked, ['node_modules']);
+  await ports.apply({ job: j, step, result: { files: [{ path: 'src/greet.js', content: 'export const greet = (n) => `Hello, ${n}!`;\n' }] } });
+  writeFileSync(`${w.root}/coverage.txt`, 'leftover\n');
+  assert.deepEqual((await ports.diff({ job: j })).map((d) => d.path), ['coverage.txt', 'src/greet.js']);
+  assert.doesNotMatch(await ports.patch({ job: j }), /node_modules/);
+  assert.doesNotMatch(bash('git status --porcelain', w.root), /^A\s+node_modules/m);
+  await ports.stepPassed({ job: j, step });
+  assert.deepEqual(await ports.diff({ job: j }), []);
+  assert.equal(existsSync(`${w.root}/coverage.txt`), false);
+  assert.ok(lstatSync(`${w.root}/node_modules`).isSymbolicLink(), 'node_modules symlink survives git clean even with trailing-slash .gitignore');
+  assert.ok(existsSync(`${w.root}/node_modules/dep`));
+  const symPatch = `diff --git a/node_modules b/node_modules\ndeleted file mode 120000\n--- a/node_modules\n+++ /dev/null\n@@ -1 +0,0 @@\n-${r}/node_modules\n\\ No newline at end of file\n`;
+  await assert.rejects(
+    ports.apply({ job: j, step: { ...step, files: ['src/greet.js', 'node_modules'] }, result: { patch: symPatch } }),
+    /goes through a symlink in the worktree/,
+  );
+});

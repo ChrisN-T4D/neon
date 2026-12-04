@@ -6,7 +6,7 @@ import org.junit.Test
 
 class PairPlanTest {
     private val ts = "http://100.100.0.1:11410"
-    private val lan = "http://192.168.1.20:11410"
+    private val lan = "http://10.0.0.11:11410"
 
     @Test fun neonsAddressesAreTriedInOrder() {
         assertEquals(listOf(ts, lan), PairPlan.candidates(listOf(ts, lan)))
@@ -15,7 +15,7 @@ class PairPlanTest {
 
     @Test fun httpsOnAHomeOrTailscaleAddressAlsoTriesHttp() {
         assertEquals(listOf("https://100.100.0.1:11410", ts), PairPlan.candidates(listOf("https://100.100.0.1:11410")))
-        assertEquals(listOf("https://192.168.1.20:11410", lan), PairPlan.candidates(listOf("https://192.168.1.20:11410/")))
+        assertEquals(listOf("https://10.0.0.11:11410", lan), PairPlan.candidates(listOf("https://10.0.0.11:11410/")))
         // a public https address is left alone, and plain http to the internet is refused outright
         assertEquals(listOf("https://phone.example.com"), PairPlan.candidates(listOf("https://phone.example.com")))
         assertTrue(PairPlan.candidates(listOf("http://8.8.8.8:11410", "", "not a url")).isEmpty())

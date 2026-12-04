@@ -1,5 +1,5 @@
 import { redact } from '../../policy/policy.mjs';
-import { isNcStudent, isNcSafe, ncSafeProblem, markNcSafe } from '../nextcloud-policy.mjs';
+import { isNcStudent, isNcSafe, ncSafeProblem, markNcSafe, ncStudentFolders } from '../nextcloud-policy.mjs';
 import { bad } from '../util.mjs';
 
 export function register({ web, nextcloud, add, approve, log, tools }) {
@@ -40,6 +40,53 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
       });
     tools.get('mark_not_student_data').say = (a) => ({ say: [`Mark Nextcloud ${a.path} as NOT student data?`, `What it is, says the assistant: ${String(a.why ?? '').slice(0, 300) || '(no reason given)'}`, 'Every assistant (cloud ones too) may then list and read it, now and later, without a card. It stays marked until you remove it in Settings > Gateway rules.', 'Approve only for material like a textbook, never for anything with student work, grades or names.'] });
     tools.get('mark_not_student_data').approved = async (a, caller) => { markNcSafe(a.path, { why: a.why, by: 'owner (approval card)' }); log(caller, 'mark_not_student_data', 'approved', a.path, 'ok'); return `Marked ${a.path} as not student data. Every assistant may read it now; it stays marked until it is removed in Settings > Gateway rules.`; };
+    // Writing ignores the "not student data" marks: the owner's mark said every assistant may list and read, never write.
+    const inStudentFolder = (path) => isNcStudent(path, ncStudentFolders(), []);
+    add('nc_put', 'Write a UTF-8 text file to Nextcloud. Every write shows the full destination and contents on an approval card. Existing files are replaced only if they have not changed since the card was created. Cloud models cannot write inside folders marked as student data, including files in them marked as not student data (that mark allows reading only); use Private mode for those.', {
+      path: { type: 'string', description: 'Absolute Nextcloud file path, for example /Documents/Uploads/notes.md' },
+      content: { type: 'string', description: 'UTF-8 text to save, up to 200 KB' },
+      reason: { type: 'string', description: 'Why this file should be written' },
+    }, ['path', 'content', 'reason'], async (a, caller) => {
+      const path = nextcloud.normalizePath(a.path);
+      if (path === '/' || path.endsWith('/')) bad('path must name a file');
+      if (caller.class !== 'local' && inStudentFolder(path)) bad('refused: this Nextcloud folder is marked as student data; writing there requires Private mode');
+      if (typeof a.content !== 'string') bad('content must be UTF-8 text');
+      const content = a.content;
+      const bytes = Buffer.byteLength(content, 'utf8');
+      if (bytes > 200000) bad('text file is over the 200 KB limit');
+      const reason = String(a.reason ?? '').trim();
+      if (!reason) bad('give a short reason for this write');
+      if (reason.length > 500) bad('reason must be 500 characters or fewer');
+      const expectedEtag = await nextcloud.etag(path).catch((e) => bad('nc_put: ' + e.message));
+      const args = { path, content, reason: reason.slice(0, 500), expectedEtag, create: !expectedEtag };
+      const r = await approve(caller, 'nc_put', args, null);
+      log(caller, 'nc_put', 'asked', path, 'asked', { askId: r.ev.id, bytes });
+      return { text: r.text, ev: r.ev };
+    });
+    tools.get('nc_put').approved = async (a, caller) => {
+      const path = nextcloud.normalizePath(a.path);
+      if (path === '/' || path.endsWith('/')) bad('path must name a file');
+      if (caller.class !== 'local' && inStudentFolder(path)) bad('refused: this Nextcloud folder is marked as student data; writing there requires Private mode');
+      if (typeof a.content !== 'string') bad('content must be UTF-8 text');
+      const content = a.content;
+      const bytes = Buffer.byteLength(content, 'utf8');
+      if (bytes > 200000) bad('text file is over the 200 KB limit');
+      const current = await nextcloud.etag(path).catch((e) => bad('nc_put: ' + e.message));
+      if (current !== a.expectedEtag) bad('the Nextcloud file changed after the approval card was created; request a fresh write');
+      const r = await nextcloud.put(path, content, { ifMatch: a.expectedEtag, create: a.create === true }).catch((e) => bad('nc_put: ' + e.message));
+      log(caller, 'nc_put', 'approved', path, 'ok', { bytes: r.bytes });
+      return 'Saved ' + path + ' (' + r.bytes + ' bytes).';
+    };
+    tools.get('nc_put').say = (a) => ({
+      say: [
+        (a.create ? 'Create' : 'Replace') + ' this Nextcloud file: ' + a.path,
+        a.create ? 'It will be created only if no file exists at approval time.' : 'It will be replaced only if the file has not changed since this card was created.',
+        'Reason: ' + a.reason,
+        'Size: ' + Buffer.byteLength(String(a.content ?? ''), 'utf8') + ' bytes',
+        'Exact content:',
+        String(a.content ?? ''),
+      ],
+    });
   }
 
 }

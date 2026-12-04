@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { phoneName } from '../core/server/routes/devices.mjs';
 
-const TS = 'http://100.100.0.1:11410', LAN = 'http://192.168.1.20:11410';
+const TS = 'http://100.100.0.1:11410', LAN = 'http://10.0.0.11:11410';
 
 // Settings > Devices in a fake DOM: `app` is the Neon phone app's bridge when the page is open inside the app, or null on a computer.
 function page(app, over = {}) {
@@ -50,7 +50,7 @@ test('inside the phone app, Pair this phone hands the code and every gateway add
   p.button('Pair this phone').onclick(); await p.settle();
   assert.deepEqual(p.posts, [{ name: 'phone' }]);
   assert.deepEqual(calls[0], { urls: [TS, LAN], code: '12345678', name: 'phone' }, 'Tailscale first, then the home Wi-Fi address');
-  assert.match(p.text(), /Trying http:\/\/100\.100\.136\.76:11410, then http:\/\/192\.168\.50\.112:11410/);
+  assert.match(p.text(), /Trying http:\/\/100\.100\.0\.1:11410, then http:\/\/10\.0\.0\.11:11410/);
   p.window.neonPairResult({ ok: true, message: 'Paired as "phone" through Tailscale (http://100.100.0.1:11410).' }); await p.settle();
   assert.match(p.text(), /This phone is paired/);
   assert.match(p.text(), /allow notifications/);
@@ -65,7 +65,7 @@ test('inside the phone app, Pair this phone hands the code and every gateway add
 test('inside the app, an already paired phone says what it is paired as', async () => {
   const app = { pairGateway: () => {}, appInfo: () => JSON.stringify({ paired: true, deviceName: 'owner-phone', gateway: TS }), openSettings: () => {} };
   const p = page(app); await p.settle();
-  assert.match(p.text(), /This phone is paired as "owner-phone" with http:\/\/100\.100\.136\.76:11410/);
+  assert.match(p.text(), /This phone is paired as "owner-phone" with http:\/\/100\.100\.0\.1:11410/);
 });
 
 test('on a computer, the code comes with steps that match the app, the exact address, a Tailscale reminder and a countdown', async () => {
@@ -75,10 +75,10 @@ test('on a computer, the code comes with steps that match the app, the exact add
   const t = p.text();
   assert.match(t, /Easiest: on the phone, open the Neon app, tap ⚙ > Neon settings > Devices there and tap Pair this phone/);
   assert.match(t, /Turn Tailscale on/);
-  assert.match(t, /At home on Wi-Fi you can use http:\/\/192\.168\.50\.112:11410 instead/);
+  assert.match(t, /At home on Wi-Fi you can use http:\/\/10\.0\.0\.11:11410 instead/);
   assert.match(t, /tap ⚙ at the top, then Phone app & pairing/);
   assert.match(t, /starts with http:\/\/, not https:\/\//);
-  assert.match(t, /http:\/\/100\.100\.136\.76:11410/);
+  assert.match(t, /http:\/\/100\.100\.0\.1:11410/);
   assert.match(t, /1234 5678/);
   assert.match(t, /[45]:\d\d left/);
 });

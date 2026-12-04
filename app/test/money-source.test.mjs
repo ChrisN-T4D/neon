@@ -51,6 +51,6 @@ test('one service down leaves the other\'s part: the card still draws', async ()
 
 test('the person asked about is passed through, and nothing is written to the console', async () => {
   const asked = []; const logs = []; const real = console.log; console.log = (...a) => logs.push(a);
-  try { await moneySource({ tz: 'America/Chicago', person: 'melodee', glance: async (n, a) => { asked.push([n, a]); return JSON.stringify({}); } })({ now: NOW }); } finally { console.log = real; }
-  assert.deepEqual(asked, [['money_freshness', {}], ['money_fun', { person: 'melodee' }]]); assert.deepEqual(logs, []);
+  try { await moneySource({ tz: 'America/Chicago', person: '<family-name>', glance: async (n, a) => { asked.push([n, a]); return JSON.stringify({}); } })({ now: NOW }); } finally { console.log = real; }
+  assert.deepEqual(asked, [['money_freshness', {}], ['money_fun', { person: '<family-name>' }]]); assert.deepEqual(logs, []);
 });
