@@ -65,6 +65,11 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
                 if (res.writableEnded) return;
                 return json(res, 202, { ok: true, handled: 'override', text: over.always && card.alt ? `Override: ${card.alt}.` : 'Override: allowed this once.' });
               }
+              const jobCard = pipelineChat?.privateCard?.(mgr.session);
+              if (jobCard) {
+                await pipelineChat.override(jobCard, over.always, who.user);
+                return json(res, 202, { ok: true, handled: 'override', text: over.always ? 'Override: not student data, and remembered for that repo.' : 'Override: not student data for this job.' });
+              }
               if (mgr.seg?.student) {
                 if (mgr.project?.local) return json(res, 409, { error: `${mgr.project.name} is set to private model only. Turn that off with the switch in its Work pane.`, code: 'student-data' });
                 await mgr.studentSegment(false);

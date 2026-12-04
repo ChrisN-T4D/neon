@@ -36,7 +36,7 @@ test('a real headless browser: snapshot, click, type, password refusal, blocked 
   assert.equal(await b.close('s3'), true);
 });
 
-test('the gateway tool: public opens directly, a lab address raises a card, student names are refused for cloud, a refused address is explained', async () => {
+test('the gateway tool: public opens directly, a lab address raises a card, student names raise an override card for cloud, a refused address is explained', async () => {
   const opened = [];
   const fake = { classifyUrl: async (u) => (u.includes('lab') ? 'lab' : u.includes('8791') ? 'refused' : 'public'), open: async (u, s, o) => { opened.push({ u, s, o }); return `Title: T\nURL: ${u}\n\nbody\n\nControls (use these numbers):\n[1] link "x"`; }, close: async () => true };
   let gw; const asks = new Asks({ dir: mkdtempSync(join(tmpdir(), 'gwbr-')), executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x', extra: { gateway_call: { followUp: true,
@@ -47,6 +47,9 @@ test('the gateway tool: public opens directly, a lab address raises a card, stud
   const card = await gw.call('browser', { action: 'open', url: 'http://lab.local/x' }, cloud); assert.ok(card.ev); assert.equal(opened.length, 1, 'nothing opened before approval'); assert.match(gw.describe('browser_open', { url: 'http://lab.local/x' }).say[0], /headless browser/); asks.release('claude-code');
   const done = await gw.executeApproved('browser_open', { url: 'http://lab.local/x', session: 'a' }, cloud); assert.match(done, /allowed for session "a"/); assert.equal(opened.at(-1).o.allowLab, true);
   await assert.rejects(() => gw.call('browser', { action: 'open', url: 'http://192.168.1.20:8791/' }, cloud), /not allowed/);
-  await assert.rejects(() => gw.call('browser', { action: 'open', url: 'https://example.com/private/class1' }, cloud), /student-data/); await assert.rejects(() => gw.call('browser', { action: 'open', url: 'http://nextcloud.example.com/' }, cloud), /student-data/);
+  for (const url of ['https://example.com/private/class1', 'http://nextcloud.example.com/']) {
+    const r = await gw.call('browser', { action: 'open', url }, cloud); assert.match(r.text, /student-data/); assert.ok(r.ev.data.details.some((d) => /STUDENT-DATA OVERRIDE/.test(d))); asks.release('claude-code');
+  }
+  assert.equal(opened.length, 2, 'nothing private opened before approval');
   assert.match((await gw.call('browser', { action: 'close' }, local)).text, /Closed/);
 });

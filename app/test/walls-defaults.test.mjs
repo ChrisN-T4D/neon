@@ -65,7 +65,7 @@ test('with no saved file the shell applies exactly the built-in walls, and every
   const store = createRulesStore({ file: join(mkdtempSync(join(tmpdir(), 'wd-')), 'none.json'), home: '/home/neon', apply: live.setExtraRules });
   store.read(); const r = compileLists({}, { home: '/home/neon' }); assert.equal(r.ok, true, r.errors.join(' '));
   assert.equal(live.getExtraRules().secret.length, DEFAULTS.secretPaths.length); assert.equal(live.getExtraRules().student.length, DEFAULTS.studentPaths.length);
-  assert.deepEqual(SPEC.filter((s) => !s.defaults.length).map((s) => s.key).sort(), ['commandAllow', 'commandAsk', 'guardsLifted', 'secretExceptions', 'studentExceptions', 'systemctlUserUnits', 'toolAsk'], 'only the overlay lists start empty');
+  assert.deepEqual(SPEC.filter((s) => !s.defaults.length).map((s) => s.key).sort(), ['commandAllow', 'commandAsk', 'guardsLifted', 'secretExceptions', 'studentExceptions', 'studentUrlExceptions', 'systemctlUserUnits', 'toolAsk'], 'only the overlay lists start empty');
   for (const p of probes.slice(0, 3000)) assert.equal(live.isSecretPath(p), compileAgain(p), p);
   function compileAgain(p) { live.setExtraRules(r.compiled); const v = live.isSecretPath(p); live.setExtraRules(store.read().compiled); return v; }
 });

@@ -248,6 +248,13 @@ export function createHerdrRunner({
   async function launchHerdr(job, repo) {
     const wall = ports.isWalled?.('', { ...job, repo }) ?? null;
     if (wall === 'secrets') return finish(job, 'failed', `${repo} is behind the secrets wall.`);
+    if (wall === 'student data' && !job.local && !job.privacyAsked && ports.mayReopen?.(repo)) {
+      // The rules guess from the repo's path, so the owner is asked once before the job is moved to local models (grading repos are not).
+      job.privacyAsked = true; job.repo = repo; job.projectId = job.projectId || (ports.projectOf?.(repo) ?? null);
+      to(job, 'awaiting_private_card', `${repo} matches the private-data rules`);
+      await raise(job, 'private', { repo, goal: job.request.text }, ['local', 'once', 'always', 'cancel']);
+      return;
+    }
     if (wall === 'student data' && !job.local) {
       job.local = true;
       event(job, 'local', { why: `${repo} is behind the student-data wall` });
@@ -586,6 +593,13 @@ export function createHerdrRunner({
         job.card = null;
         event(job, 'answer', { kind, choice, note: note ? tail(note, 500) : undefined });
         save(job);
+
+        if (kind === 'private') {
+          if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled before starting.');
+          if (choice === 'always') ports.reopen(job.repo);
+          if (choice === 'once' || choice === 'always') { job.notPrivate = true; event(job, 'not-private', { repo: job.repo, always: choice === 'always' }); }
+          return launchHerdr(job, job.repo); // 'local': still behind the wall and already asked, so it goes local
+        }
 
         if (kind === 'repo') {
           if (choice === 'cancel') return finish(job, 'cancelled', 'Cancelled before starting.');

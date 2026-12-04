@@ -9,6 +9,7 @@
 // refuses writes through it.
 import { classify, policyHits } from '../policy/classify.mjs';
 import { isSecretPath, isStudentPath, secretByWordOnly } from '../policy/policy.mjs';
+import { exceptionLine, mayRemember } from '../policy/overrides.mjs';
 import { ENGINES } from './config.mjs';
 import { cleanPath, nodeTestArgs, nodeTestDirError } from './contracts.mjs';
 import { checkLiftOf, liftOf } from './permissions.mjs';
@@ -23,7 +24,7 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 const msgArg = (message) => `"$(printf '${[...Buffer.from(String(message), 'utf8')].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}')"`;
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${msgArg(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${msgArg(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, credentials = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
+export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, credentials = null, rules = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
   const home = () => devices.homeOf?.(device) ?? '/home/owner';
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   // lift: the job's permissions (permissions.mjs), for a command that names its files in its working copy.
@@ -58,7 +59,10 @@ export function createPorts({ devices, device = 'mainhost', jobsDir = null, text
     projectOf(repo) { try { return projectOf(repo) ?? null; } catch { return null; } },
     // A file that is a "secret" only by a word in its name (ChangePasswordForm.js) isn't walled for planning: the job's permissions card
     // asks the user for it (permissions.mjs), and until they allow it the walls refuse it as before.
-    isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs) && !secretByWordOnly(abs)) return 'secrets'; if (!job.local && isStudentPath(abs)) return 'student data'; return null; },
+    isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs) && !secretByWordOnly(abs)) return 'secrets'; if (!job.local && !job.notPrivate && isStudentPath(abs)) return 'student data'; return null; },
+    // The owner's way out for a repo the private-data rules match by its path (core/policy/overrides.mjs): never for grading records.
+    mayReopen(repo) { return !!rules?.addException && !!exceptionLine(repo) && mayRemember(repo); },
+    reopen(repo) { if (!ports.mayReopen(repo)) throw new Error(`${repo} can't be taken out of the private-data rules from a card`); rules.addException(exceptionLine(repo), 'owner (job card)'); },
 
     run(args) {
       const kind = ENGINES[args.role.engine]?.kind;

@@ -83,8 +83,16 @@ export const secretByWordOnly = (p) => {
 export const needsCardToWrite = (p) => { if (ELEV('code')) return false; const n = slashed(p); return ACTIVE.writeCard.some((re) => re.test(n)) || ACTIVE.writeCardNames.some((re) => re.test(posix.basename(n))); };
 // The same test for a loose string (a command argument that might be a path or a container name)
 export const looksStudent = (s) => isStudentPath(s);
-// A web address that is (or sits on) a student-data service: only the private (local) model may open or act on it.
-export const looksStudentUrl = (s) => looksStudent(String(s)) || !!ACTIVE.studentUrlText?.test(String(s));
+// A web address that points at grades or marked work (any part of it, query included).
+const GRADING_URL = /(^|[\/\\?&=#:,. ])(grading|grader[-a-z]*|batch-grader[^\/?&=#]*|student datasets|submissions?|gradebooks?|assistant-workbench)(?=$|[\/\\?&=#:,. ])/i;
+export const isGradingUrl = (s) => { let t = String(s).replace(/\+/g, ' '); try { t = decodeURIComponent(t); } catch { /* matched as written */ } return GRADING_URL.test(t); };
+// A web address that is (or sits on) a student-data service: only the private (local) model may open or act on it, unless the user said otherwise:
+// a site listed under "Websites that are not private data" (never for a grading address on it).
+export const looksStudentUrl = (s) => {
+  const str = String(s); let host = null; try { host = new URL(str).host.toLowerCase(); } catch { /* not a whole address */ }
+  if (host && ACTIVE.studentUrlExempt?.has(host) && !isGradingUrl(str)) return false;
+  return looksStudent(str) || !!ACTIVE.studentUrlText?.test(str);
+};
 // A docker argument that names a student-data container.
 export const looksStudentContainer = (a) => !!ACTIVE.studentContainers?.test(String(a));
 export const looksSecret = (s) => { const str = String(s); if (ACTIVE.secretExempt.length && ACTIVE.secretExempt.some((re) => re.test(normalize(slashed(str))))) return false; if (isSecretPath(str)) return true; /* a `secrets` grant also lifts the argument-text rules, except text that names the floor */ return ACTIVE.secretArgText.some((re) => re.test(str)) && !(ELEV('secrets') && !inFloor(normalize(slashed(str))) && !/\.ssh\b|\.gnupg\b|\bid_(ed25519|rsa)\b/.test(str)); };

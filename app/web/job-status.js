@@ -16,8 +16,8 @@
   };
   const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
   const QUIET_S = 300; // no tool call for this long: the dot turns amber (a long think is possible, so it says "quiet", not "stuck")
-  const CARD = { repo: 'repo picker', plan: 'plan', delta: 'plan change', adjust: 'plan change', ship: 'review & ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build', permissions: 'permissions' };
-  const STATE = { starting: 'Starting in Herdr', awaiting_repo_card: 'Pick a repo', working: 'Working in Herdr', planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', awaiting_permissions_card: 'Permissions', executing: 'Working', awaiting_delta_card: 'Plan change ready',
+  const CARD = { repo: 'repo picker', private: 'student data question', plan: 'plan', delta: 'plan change', adjust: 'plan change', ship: 'review & ship', blocked: 'stuck job', diff: 'quick-fix diff', build: 'build', permissions: 'permissions' };
+  const STATE = { starting: 'Starting in Herdr', awaiting_repo_card: 'Pick a repo', awaiting_private_card: 'Student data?', working: 'Working in Herdr', planning: 'Planning', replanning: 'Re-planning a step', adapting: 'Adjusting the plan', awaiting_adjust_card: 'Change ready', awaiting_plan_card: 'Plan ready', awaiting_permissions_card: 'Permissions', executing: 'Working', awaiting_delta_card: 'Plan change ready',
     accepting: 'Final checks', awaiting_ship_card: 'Ready to ship', shipping: 'Shipping', blocked: 'Needs attention', scoping: 'Sizing the fix', fixing: 'Fixing', fix_checking: 'Checking the fix',
     fix_reviewing: 'Reviewing the fix', awaiting_diff_card: 'Fix ready', done: 'Done', failed: 'Failed', cancelled: 'Cancelled', stopped: 'Stopped' };
 
@@ -38,7 +38,7 @@
     const name = STATE[j.state] ?? j.state.replace(/_/g, ' ');
     if (FINAL.includes(j.state)) return { k: j.state === 'done' ? 'done' : 'ended', name, since: j.outcome?.at };
     if (j.state === 'blocked') return { k: 'stuck', name };
-    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : j.state === 'awaiting_ship_card' ? 'Ready to ship' : j.state === 'awaiting_repo_card' ? 'Pick repo' : 'Needs you', since: j.updatedAt };
+    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : j.state === 'awaiting_ship_card' ? 'Ready to ship' : j.state === 'awaiting_repo_card' ? 'Pick repo' : j.state === 'awaiting_private_card' ? 'Student data?' : 'Needs you', since: j.updatedAt };
     if (j.backend === 'herdr') {
       const panes = j.herdr?.panes ?? [];
       const active = panes.filter((x) => x.status === 'working').length;

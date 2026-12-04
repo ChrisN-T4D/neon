@@ -375,7 +375,8 @@ const rolesStore = createRolesStore({ file: `${DATA}/engine-roles.json` });
 // Credentials the assistants may USE but never read (gateway/credentials.mjs): pointers only, in credentials.json; values come from Settings > Tokens (`store:NAME`).
 const credentials = createCredentials({ file: `${CFG}/credentials.json`, home: HOME, devices, tokenStore });
 const browserWs = DOCKER && readSecret('/run/secrets/browser/token') ? `${process.env.NEON_BROWSER_URL || 'ws://browser:3000'}/${readSecret('/run/secrets/browser/token')}` : null;
-const browser = addon('browser') ? createBrowser({ launch: () => launchChromium({ home: HOME, wsEndpoint: browserWs }) }) : null; // ONE browser: the `browser` tool and the Stage's Website tab share it
+const hostsOf = (...urls) => urls.flatMap((u) => { try { return u ? [new URL(u).host] : []; } catch { return []; } });
+const browser = addon('browser') ? createBrowser({ launch: () => launchChromium({ home: HOME, wsEndpoint: browserWs }), ownHosts: hostsOf(config.nextcloud?.url) }) : null; // ONE browser: the `browser` tool and the Stage's Website tab share it
 const skills = createSkills({ home: HOME, settingsFile: `${DATA}/skills.json`, isSecretPath, isStudentPath,
   // your own skills first (~/workspace/skills wins on a name clash), then the ones Neon ships (the coding-practices pack), then the CLIs' own
   sources: [[`${WORKSPACE}/skills`, 'shared'], [new URL('../skills', import.meta.url).pathname, 'built-in'], ...(addon('roomOrganizer') ? [[new URL('../../modules/roomorg/skills', import.meta.url).pathname, 'built-in']] : []), [`${HOME}/.claude/skills`, 'claude'], [`${HOME}/.codex/skills`, 'codex']] });
@@ -555,7 +556,7 @@ const pipelineRecords = createRecords({ goals, board: null, file: `${DATA}/pipel
 const pipelineShipper = createShipper({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
   waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
 const pipelineQuota = createQuotaGuard({ file: `${DATA}/pipeline/quota-cooldowns.json`, readUsage: { claude: claudeUsage, codex: codexUsage }, tz: TZ, log: (m) => console.log(m) });
-const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, quota: pipelineQuota, credentials, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
+const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, quota: pipelineQuota, credentials, rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),

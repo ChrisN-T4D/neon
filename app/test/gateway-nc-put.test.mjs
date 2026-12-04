@@ -1,5 +1,5 @@
-// Tests nc_put (core/gateway/tools/web.mjs): nothing is written without an approval card, a changed file is never overwritten, and the
-// "not student data" marks, which allow reading, never let a cloud assistant write into a student folder.
+// Tests nc_put (core/gateway/tools/web.mjs): nothing is written without an approval card, a changed file is never overwritten, and in a student folder a
+// cloud assistant can only add a file (or replace one marked "not student data"), on a card that says so; grading folders stay shut.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -41,15 +41,29 @@ test('a file that changed while the card waited is not overwritten', async () =>
   assert.equal(s.written.length, 0);
 });
 
-test('a cloud assistant cannot write into a student folder, even into a file marked as not student data; Private mode can ask', async () => {
+test('a cloud assistant adds to a student folder only on a card that says so, and never replaces a file it cannot read', async () => {
   const s = setup(), book = { ...note, path: '/Private/Textbook.txt' };
-  await assert.rejects(s.put.handler(book, cloud), /student data/);
+  await s.put.handler(book, cloud);
+  assert.equal(s.asked[0].args.intoPrivate, true);
+  assert.ok(s.put.say(s.asked[0].args).say.some((l) => /WRITES INTO A PRIVATE FOLDER/.test(l)));
+  await assert.rejects(s.put.approved({ ...book, expectedEtag: null, create: true }, cloud), /did not say so/, 'a card that never warned cannot write there');
+  assert.equal(s.written.length, 0);
+  await s.put.approved(s.asked[0].args, cloud);
+  assert.equal(s.written.length, 1);
+  s.state.etag = '"v1"';
+  await assert.rejects(s.put.handler(book, cloud), /may not replace it/);
   markNcSafe(book.path, { why: 'textbook' });
-  assert.equal(isNcStudent(book.path), false, 'the mark opens it for reading');
-  await assert.rejects(s.put.handler(book, cloud), /student data/);
-  await assert.rejects(s.put.approved({ ...book, expectedEtag: null, create: true }, cloud), /student data/);
+  assert.equal(isNcStudent(book.path), false);
+  await s.put.handler(book, cloud);
+  assert.equal(s.asked.at(-1).args.create, false);
+});
+
+test('grading folders take nothing from a cloud assistant; Private mode can ask', async () => {
+  const s = setup(), marks = { ...note, path: '/Private/Grading/marks.txt' };
+  await assert.rejects(s.put.handler(marks, cloud), /grading folder/);
+  await assert.rejects(s.put.approved({ ...marks, expectedEtag: null, create: true, intoPrivate: true }, cloud), /grading folder/);
   assert.equal(s.asked.length, 0); assert.equal(s.written.length, 0);
-  await s.put.handler(book, local);
+  await s.put.handler(marks, local);
   assert.equal(s.asked.length, 1);
 });
 

@@ -1,5 +1,5 @@
 import { assertPublic } from './web.mjs';
-import { looksStudentUrl } from '../policy/policy.mjs';
+import { looksStudentUrl, isGradingUrl } from '../policy/policy.mjs';
 
 // A headless browser for when the user is not at a computer. One shared Chromium, one fresh private context per named session (no cookies or
 // logins survive; closed after 15 idle minutes). Every request the page makes (not only the first URL) goes through `guard`, so a public page
@@ -38,7 +38,13 @@ const BUTTONS = new Set(['left', 'middle', 'right']);
 const num = (v, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) ? Number(v) : lo));
 const KEYNAME = /^(?:.|[A-Z][A-Za-z0-9]{1,15})$/u;
 
-export function createBrowser({ launch, guard = assertPublic, now = () => Date.now(), setTimer = setInterval, frameWatchMs = 3000 } = {}) {
+// ownHosts: the user's own private services (Nextcloud): a cloud engine never browses their private pages, the file tools (with their cards) do that job.
+export function createBrowser({ launch, guard = assertPublic, now = () => Date.now(), setTimer = setInterval, frameWatchMs = 3000, ownHosts = [] } = {}) {
+  const hostOf = (url) => { try { return new URL(url).host.toLowerCase(); } catch { return null; } };
+  const own = new Set(ownHosts.map((h) => String(h).toLowerCase()));
+  // The user approved this site's private-looking pages for this session. Never covers a grading address.
+  const clearedFor = (s, url) => !!s?.cleared.has(hostOf(url)) && !isGradingUrl(url);
+  const privateFor = (s, url) => looksStudentUrl(url) && !clearedFor(s, url);
   let browser = null; const sessions = new Map(); let sweeper = null, generation = 0; // `since` tells the Stage that a session is a new one (the old one idled out or was closed)
   const getBrowser = async () => (browser?.isConnected() ? browser : (browser = await launch()));
   const nameOf = (name) => String(name || 'default').slice(0, 40);
@@ -63,7 +69,7 @@ export function createBrowser({ launch, guard = assertPublic, now = () => Date.n
     if (!s) {
       if (sessions.size >= MAX_SESSIONS) throw new Error(`at most ${MAX_SESSIONS} browser sessions are open; close one with browser_close`);
       const ctx = await (await getBrowser()).newContext({ viewport: { ...DEFAULT_VP }, acceptDownloads: false, serviceWorkers: 'block', locale: 'en-US' });
-      s = { name, ctx, page: await ctx.newPage(), lab: new Set(), last: now(), since: ++generation, viewers: new Set(), frame: null, frameAt: 0, cast: null, cdp: null, dog: null, vp: { ...DEFAULT_VP } };
+      s = { name, ctx, page: await ctx.newPage(), lab: new Set(), cleared: new Set(), last: now(), since: ++generation, viewers: new Set(), frame: null, frameAt: 0, cast: null, cdp: null, dog: null, vp: { ...DEFAULT_VP } };
       s.page.on('dialog', (d) => d.dismiss().catch(() => {}));
       await ctx.route('**/*', async (route) => { try { await checkUrl(s, route.request().url()); await route.continue(); } catch { await route.abort('blockedbyclient'); } });
       sessions.set(name, s); sweeper ??= (setTimer(() => sweep().catch(() => {}), 60000)).unref?.();
@@ -73,12 +79,13 @@ export function createBrowser({ launch, guard = assertPublic, now = () => Date.n
   const snapshot = async (s) => { const r = await s.page.evaluate(SNAP); return `Title: ${r.title}\nURL: ${s.page.url()}\n\n${r.text.slice(0, TEXT_MAX)}${r.text.length > TEXT_MAX ? '\n[page text truncated]' : ''}\n\nControls (use these numbers):\n${r.refs.join('\n') || '(none)'}`; };
   const settle = (s) => s.page.waitForLoadState('domcontentloaded', { timeout: 8000 }).then(() => s.page.waitForLoadState('networkidle', { timeout: 4000 })).catch(() => {});
   const ref = (s, n) => { n = Number(n); if (!Number.isInteger(n) || n < 1) throw new Error('ref must be a control number from the last snapshot'); return s.page.locator(`[data-neon-ref="${n}"]`).first(); };
-  const navigate = async (url, sessionName, { allowLab = false } = {}) => {
+  const navigate = async (url, sessionName, { allowLab = false, allowPrivate = false } = {}) => {
     const s = await session(sessionName); const u = new URL(url);
     if (allowLab) { if (NEVER_LAB.test(u.host)) throw new Error('that service is never browsed'); s.lab.add(u.host); }
+    if (allowPrivate) s.cleared.add(u.host.toLowerCase());
     await checkUrl(s, url); await s.page.goto(url, { timeout: 25000, waitUntil: 'domcontentloaded' }); return s;
   };
-  const stateOf = async (s) => { const url = s.page.url(); return { open: true, session: s.name, since: s.since, url, title: await s.page.title().catch(() => ''), lab: [...s.lab], student: looksStudentUrl(url), viewport: { ...s.vp } }; };
+  const stateOf = async (s) => { const url = s.page.url(); return { open: true, session: s.name, since: s.since, url, title: await s.page.title().catch(() => ''), lab: [...s.lab], student: privateFor(s, url), viewport: { ...s.vp } }; };
 
   // ---- the live view (the user's side of the shared page)
   const pushFrame = (s, buf) => { s.frame = buf; s.frameAt = Date.now(); for (const v of [...s.viewers]) { try { v.frame(buf); } catch {} } };
@@ -134,7 +141,11 @@ export function createBrowser({ launch, guard = assertPublic, now = () => Date.n
     async scroll(sessionName, dy = 800) { const s = await session(sessionName); await s.page.mouse.wheel(0, Math.max(-5000, Math.min(5000, Number(dy) || 800))); await s.page.waitForTimeout(300); return snapshot(s); },
     async back(sessionName) { const s = await session(sessionName); await s.page.goBack({ timeout: 8000 }).catch(() => {}); await settle(s); return snapshot(s); },
     // Is the page this session shows right now a student-data page? Only the private (local) model may read or act on one (checked by the gateway).
-    studentPage(sessionName) { const s = peek(sessionName); return !!s && looksStudentUrl(s.page.url()); },
+    studentPage(sessionName) { const s = peek(sessionName); return !!s && privateFor(s, s.page.url()); },
+    pageUrl: (sessionName) => peek(sessionName)?.page.url() ?? null,
+    cleared: (sessionName, url) => clearedFor(peek(sessionName), url),
+    // What kind of place an address is, whatever any session has been allowed: 'own' (the user's own service) | 'public' | 'lab'.
+    async reach(url) { const h = hostOf(url); if (h && own.has(h)) return 'own'; try { await guard(url); return 'public'; } catch { return 'lab'; } },
 
     // ---- for the Stage (the user). Same sessions as above; `go` opens or navigates, the rest need the session to exist.
     async go(url, sessionName, opts = {}) { return stateOf(await navigate(url, sessionName, opts)); },

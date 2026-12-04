@@ -68,7 +68,8 @@ export const SPEC = [
       String.raw`re:\.local[\\/]share[\\/]neon([\\/]|$)`, String.raw`re:(^|[\\/])private([\\/]|$)`] },
   { key: 'studentExceptions', section: 'student', kind: 'path', title: 'Not private data (exceptions)', exception: true, help: `For paths the name guess gets wrong. It only turns off the private-data rule; it never touches the secret wall. ${PATH_HELP}`, defaults: [] },
   { key: 'studentContainers', section: 'student', kind: 'word', title: 'Private-data container names', help: 'A docker command whose arguments contain any of these words (anywhere in the name) is treated as touching private data. One word per line.', defaults: W('nextcloud') },
-  { key: 'studentUrlText', section: 'student', kind: 'word', title: 'Private-data web addresses', help: 'The headless browser refuses an address containing any of these words for a cloud engine. One word per line.', defaults: W('nextcloud') },
+  { key: 'studentUrlText', section: 'student', kind: 'word', title: 'Private-data web addresses', help: 'The headless browser asks before a cloud engine opens an address containing any of these words. One word per line.', defaults: W('nextcloud') },
+  { key: 'studentUrlExceptions', section: 'student', kind: 'host', exception: true, title: 'Websites that are not private data', help: 'One site per line (like docs.example.com). The private-data rules stop applying to its pages, except addresses that point at grading.', defaults: [] },
   { key: 'broadSearchRoots', section: 'student', kind: 'abs', title: 'Search roots that contain private folders', help: 'A recursive search (grep -r, find, rg, du, ls -R, tree) from one of these folders is refused for a cloud engine: name the folder you want instead. One absolute path per line.', defaults: ['/', '/home', '/home/neon', '/srv', '/mnt', '/data'] },
   // ---- writes
   { key: 'writeCardPaths', section: 'writes', kind: 'path', title: 'Write cards: folders and paths', help: PATH_HELP, defaults: ['node_modules', String.raw`re:^/opt/neon([\\/]|$)`] },
@@ -188,6 +189,7 @@ function compileLine(spec, line, home, lifted = new Set()) {
     case 'name': return isRe ? compileRegexLine(body) : compileNamePattern(line);
     case 'text': return isRe ? compileRegexLine(body) : (line.length > MAX_LEN || CONTROL.test(line) ? { error: 'is too long or has a control character' } : line.length < 3 ? { error: 'is too short (3 characters at least)' } : { regex: new RegExp(line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') });
     case 'word': return WORD.test(line) ? { word: line } : { error: 'is not a plain word (letters, digits and . _ : @ + = / - only)' };
+    case 'host': return /^(?=.{3,200}$)[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/i.test(line) ? { word: line.toLowerCase() } : { error: 'is not a site name like docs.example.com' };
     case 'abs': return /^\/[^\u0000-\u001f]{0,198}$/.test(line) && !line.split('/').includes('..') ? { word: line.length > 1 ? line.replace(/\/+$/, '') : line } : { error: 'is not an absolute path (it starts with /)' };
     case 'rel': return /^[^/*?\u0000-\u001f][^*?\u0000-\u001f]{1,198}$/.test(line) && !line.split('/').includes('..') && !line.endsWith('/') ? { word: line } : { error: 'is not a plain folder path under the home folder (no leading /, no .., no * or ?)' };
     case 'prefix': { const p = parsePrefix(line, { forAllow: !!spec.allow, lifted }); return p.error ? p : { prefix: { words: p.words, text: p.words.join(' ') } }; }
@@ -198,7 +200,7 @@ function compileLine(spec, line, home, lifted = new Set()) {
 }
 
 const alt = (words) => (words.length ? new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i') : null);
-const empty = () => ({ guardsLifted: new Set(), home: null, secret: [], secretNames: [], secretArgText: [], secretExempt: [], secretAdded: [], secretAddedNames: [], student: [], studentExempt: [], studentContainers: null, studentUrlText: null, broadRoots: new Set(),
+const empty = () => ({ guardsLifted: new Set(), home: null, secret: [], secretNames: [], secretArgText: [], secretExempt: [], secretAdded: [], secretAddedNames: [], student: [], studentExempt: [], studentContainers: null, studentUrlText: null, studentUrlExempt: new Set(), broadRoots: new Set(),
   writeCard: [], writeCardNames: [], hideSecret: [], hideStudent: [], cmd: { read: new Set(), gitRead: new Set(), dockerRead: new Set(), systemctlRead: new Set(), systemctlSafe: new Set(), userUnits: new Set(), dockerNever: new Set() }, commandAsk: [], commandAllow: [], toolAsk: [] });
 
 // lists: { key: [effective lines] } (a missing key means the built-in lines). -> { ok, errors: [sentences], compiled }
@@ -224,6 +226,7 @@ export function compileLists(lists = {}, { home = homedir() } = {}) {
         case 'studentPaths': c.student.push(r.regex); if (r.literal) c.hideStudent.push(r.literal); break;
         case 'studentExceptions': c.studentExempt.push(r.regex); break;
         case 'studentContainers': case 'studentUrlText': (c[`${spec.key}Words`] ??= []).push(r.word); break;
+        case 'studentUrlExceptions': c.studentUrlExempt.add(r.word); break;
         case 'broadSearchRoots': c.broadRoots.add(r.word); break;
         case 'writeCardPaths': c.writeCard.push(r.regex); break;
         case 'writeCardFileNames': c.writeCardNames.push(r.regex); break;

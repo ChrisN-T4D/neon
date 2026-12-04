@@ -76,16 +76,23 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
       log(caller, 'nc_organize', 'approved', `${now.action} ${now.path}${now.to ? ` -> ${now.to}` : ''}`, 'ok');
       return `Done: ${now.action} ${now.path}${now.to ? ` -> ${now.to}` : ''}.`;
     };
-    // Writing ignores the "not student data" marks: the owner's mark said every assistant may list and read, never write.
+    // Writing into a private folder from a cloud engine: what is written comes from the assistant, so nothing private leaves; but it must not replace
+    // a file it cannot read, and grading folders stay shut. -> true when the card has to say it writes into a private folder.
     const inStudentFolder = (path) => isNcStudent(path, ncStudentFolders(), []);
-    add('nc_put', 'Write a UTF-8 text file to Nextcloud. Every write shows the full destination and contents on an approval card. Existing files are replaced only if they have not changed since the card was created. Cloud models cannot write inside folders marked as student data, including files in them marked as not student data (that mark allows reading only); use Private mode for those.', {
+    const intoPrivate = (path, caller, exists) => {
+      if (caller.class === 'local' || !inStudentFolder(path)) return false;
+      if (isGradingRecords(path)) bad('refused: this is a grading folder (student data); writing there requires Private mode');
+      if (exists && isNcStudent(path, ncStudentFolders())) bad(`refused: ${path} already exists in a private folder (student data) and you cannot read it, so you may not replace it. Use a new file name.`);
+      return true;
+    };
+    add('nc_put', 'Write a UTF-8 text file to Nextcloud. Every write shows the full destination and contents on an approval card. Existing files are replaced only if they have not changed since the card was created. In a folder marked as student data a cloud model may add a new file (or replace one marked not student data) and the card says so; grading folders need Private mode.', {
       path: { type: 'string', description: 'Absolute Nextcloud file path, for example /Documents/Uploads/notes.md' },
       content: { type: 'string', description: 'UTF-8 text to save, up to 200 KB' },
       reason: { type: 'string', description: 'Why this file should be written' },
     }, ['path', 'content', 'reason'], async (a, caller) => {
       const path = nextcloud.normalizePath(a.path);
       if (path === '/' || path.endsWith('/')) bad('path must name a file');
-      if (caller.class !== 'local' && inStudentFolder(path)) bad('refused: this Nextcloud folder is marked as student data; writing there requires Private mode');
+      if (caller.class !== 'local' && inStudentFolder(path) && isGradingRecords(path)) bad('refused: this is a grading folder (student data); writing there requires Private mode');
       if (typeof a.content !== 'string') bad('content must be UTF-8 text');
       const content = a.content;
       const bytes = Buffer.byteLength(content, 'utf8');
@@ -94,7 +101,7 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
       if (!reason) bad('give a short reason for this write');
       if (reason.length > 500) bad('reason must be 500 characters or fewer');
       const expectedEtag = await nextcloud.etag(path).catch((e) => bad('nc_put: ' + e.message));
-      const args = { path, content, reason: reason.slice(0, 500), expectedEtag, create: !expectedEtag };
+      const args = { path, content, reason: reason.slice(0, 500), expectedEtag, create: !expectedEtag, ...(intoPrivate(path, caller, !!expectedEtag) ? { intoPrivate: true } : {}) };
       const r = await approve(caller, 'nc_put', args, null);
       log(caller, 'nc_put', 'asked', path, 'asked', { askId: r.ev.id, bytes });
       return { text: r.text, ev: r.ev };
@@ -102,7 +109,7 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
     tools.get('nc_put').approved = async (a, caller) => {
       const path = nextcloud.normalizePath(a.path);
       if (path === '/' || path.endsWith('/')) bad('path must name a file');
-      if (caller.class !== 'local' && inStudentFolder(path)) bad('refused: this Nextcloud folder is marked as student data; writing there requires Private mode');
+      if (intoPrivate(path, caller, a.create !== true) && !a.intoPrivate) bad('refused: that folder is marked as student data now and the card did not say so; ask again');
       if (typeof a.content !== 'string') bad('content must be UTF-8 text');
       const content = a.content;
       const bytes = Buffer.byteLength(content, 'utf8');
@@ -116,6 +123,7 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
     tools.get('nc_put').say = (a) => ({
       say: [
         (a.create ? 'Create' : 'Replace') + ' this Nextcloud file: ' + a.path,
+        ...(a.intoPrivate ? ['THIS WRITES INTO A PRIVATE FOLDER. The assistant can add this file there but does not get to read what else is in it.'] : []),
         a.create ? 'It will be created only if no file exists at approval time.' : 'It will be replaced only if the file has not changed since this card was created.',
         'Reason: ' + a.reason,
         'Size: ' + Buffer.byteLength(String(a.content ?? ''), 'utf8') + ' bytes',

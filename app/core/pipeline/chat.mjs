@@ -19,6 +19,7 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
   budget: [['Add more and continue', 'more'], ['Re-plan the rest to fit', 'replan'], ['Stop here', 'stop']], // "Add …" says how much (labelsFor)
   lane: [['Make it a job', 'job'], ['Quick fix', 'fix'], ['Brainstorm it', 'brainstorm'], ['Just chat', 'chat']], // live intake, when the decider isn't sure
   handoff: [['Start it', 'start'], ['Not now', 'not_now']], // hand_off: the chat engine proposes, only this tap starts it
+  private: [['Keep it on local models', 'local'], ['No student data: this job', 'once'], ['No student data: always for this repo', 'always'], ['Cancel', 'cancel']],
 };
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
@@ -38,7 +39,7 @@ const labelsFor = (kind, choices, lane, data = {}) => {
   }
   return (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'permissions' && data.step && v === 'approve' ? 'Approve and continue' : kind === 'permissions' && data.step && v === 'change' ? 'No, find another way' : kind === 'blocked' && v === 'retry' && data.asked ? 'Carry on as planned' : kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
 };
-const STATE_TEXT = { new: 'starting', starting: 'starting in Herdr', awaiting_repo_card: 'waiting for you to pick a repo', working: 'working in Herdr', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
+const STATE_TEXT = { new: 'starting', starting: 'starting in Herdr', awaiting_repo_card: 'waiting for you to pick a repo', awaiting_private_card: 'waiting for you to say whether its repo holds student data', working: 'working in Herdr', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
   accepting: 'in final checks and sign-off', awaiting_ship_card: 'waiting for your OK to ship', shipping: 'shipping', blocked: 'stuck, waiting on a card', scoping: 'being sized', fixing: 'being made', fix_checking: 'in checks', fix_reviewing: 'in review',
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
 export const stateText = (s) => STATE_TEXT[s] ?? String(s).replace(/_/g, ' ');
@@ -90,6 +91,9 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
           ...(data.pacing?.warnings?.length ? data.pacing.warnings.map((w) => cut(`Pacing warning: ${w}`, 400)) : []),
           'Approving lets Neon adjust the steps as the job goes, inside where it works and with the programs this plan already runs; each change shows here. Going further, or changing what "done" means, asks you again. To change the plan now, type what should change.'] };
       case 'permissions': return permissionsCard(j, data);
+      case 'private': return { question: cut(`Is there student data in ${data.repo}? Job ${j} is waiting.`, 400),
+        details: [cut(`What: ${data.goal ?? job.request.text}`, 400), `The repo's path matches your private-data rules, which is only a guess from the name.`,
+          'Keep it on local models: nothing goes to a cloud model. No student data: the job runs as usual; "always" also stops asking for this repo (take it back in Settings > Gateway rules).'] };
       case 'adjust': return { question: cut(`Job ${j} wants to change its plan: ${data.reason ?? ''}`, 400),
         details: [...(data.why ?? []).map((w) => cut(w, 300)), ...(data.ops ? [cut(`Then: ${data.ops}`, 300)] : []),
           ...(data.paths?.length ? [cut(`Would also work in: ${data.paths.join(', ')}`, 300)] : []), ...(data.commands?.length ? [cut(`Would also run: ${data.commands.join(' | ')}`, 400)] : []),
@@ -228,6 +232,9 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       return askId;
     },
     isCard: (askId) => open.has(askId) || /^pcard-/.test(String(askId)),
+    // The newest "is there student data in this repo?" card of one conversation, and the owner TYPING the override for it (server/routes/chat.mjs).
+    privateCard: (session = 'main') => [...open].reverse().find(([, c]) => c.kind === 'private' && (c.session ?? 'main') === session)?.[0] ?? null,
+    override(askId, always, user) { return this.answer(askId, { choice: CHOICES.private[always ? 2 : 1][0] }, user); },
     // A card answered somewhere else (/pipeline/jobs): close it in the chat too, showing what was chosen.
     answered(askId, pick, user = 'owner') { const c = open.get(askId); if (!c) return; open.delete(askId); const label = (c.options ?? CHOICES[c.kind]).find(([, v]) => v === pick)?.[0] ?? pick; publish(c?.session ?? 'main', ev('ask.answer', { askId, text: label, choice: label, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: classOf(c) })); },
     // A card nobody needs any more (its job ended, or a restart showed it again): close it so its buttons don't linger.
