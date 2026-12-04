@@ -81,6 +81,7 @@ td.c{text-align:center}tr:last-child td{border-bottom:0}
 .view[hidden]{display:none !important}
 .view.full{height:calc(100vh - var(--top-h));display:flex;flex-direction:column}
 .view.full iframe{flex:1;width:100%;border:0;background:var(--bg)}
+.frame-bar[hidden]{display:none}
 .frame-bar{display:flex;justify-content:space-between;align-items:center;padding:5px 14px;font-size:.8rem;color:var(--muted);border-bottom:1px solid var(--line);background:var(--panel2)}
 .chatpage{height:calc(100vh - var(--top-h));padding:12px 16px;max-width:1100px;margin:0 auto;width:100%}
 .neon-panel.docked{position:static !important;left:auto !important;top:auto !important;width:100% !important;height:100% !important;resize:none;border-radius:11px;box-shadow:none}

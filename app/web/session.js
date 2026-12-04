@@ -25,5 +25,6 @@
   setInterval(check, 5 * 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
   // { board: true|false|null } — null when Neon cannot tell (then the frame is simply shown)
-  window.neonSso = { status: (app) => realFetch(`/sso-status?app=${encodeURIComponent(app)}`, { credentials: 'same-origin', cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => (j ? j.signedIn : null)).catch(() => null) };
+  const info = (app) => realFetch(`/sso-status?app=${encodeURIComponent(app)}`, { credentials: 'same-origin', cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  window.neonSso = { info, status: (app) => info(app).then((j) => (j ? j.signedIn : null)) }; // info('money') also says up: false when Money Matters does not answer
 })();

@@ -46,3 +46,13 @@ test('/sso-status passes the app name to the check and gives the answer back; fo
   assert.equal((await run({ kind: 'agent', user: 'claude' }, 'money', check)).status, 403); assert.equal((await run(null, 'money', check)).status, 401);
   assert.deepEqual((await run({ kind: 'ui', user: 'owner' }, 'money', async () => { throw new Error('boom'); })).body, { signedIn: null }, 'a check that fails is "unknown", never an error page');
 });
+
+test('/sso-status for Money Matters also says whether it answers, when Neon can ask', async () => {
+  const run = async (app, moneyUp) => { const out = {};
+    await pagesRoutes({ ssoCheck: async () => false, moneyUp, json: (_r, s, v) => { out.status = s; out.body = v; }, body: async () => ({}), tokens: {}, webDir: '/none', uiConfig: {}, store: {}, cache: {} },
+      { req: { method: 'GET', headers: {} }, res: {}, url: new URL(`http://x/sso-status?app=${app}`), who: { kind: 'ui', user: 'owner' }, px: null });
+    return out.body; };
+  assert.deepEqual(await run('money', async () => true), { signedIn: false, up: true });
+  assert.deepEqual(await run('money', async () => { throw new Error('timed out'); }), { signedIn: false, up: false });
+  assert.deepEqual(await run('board', async () => true), { signedIn: false });
+});

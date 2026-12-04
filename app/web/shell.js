@@ -91,26 +91,41 @@
 
 
   // ---- Money Matters (module): the finance app on its own address, in a frame. Money Matters signs people in itself, through Authelia, and Authelia's client for it needs
-  // the SECOND factor. Authelia refuses to show its own pages inside a frame, so when this browser's Authelia session has no second factor yet the frame can only fail.
-  // Neon asks (/sso-status?app=money) so that coming back to this window after signing in can reload the frame.
-  // Once Money Matters has its own session (it keeps one) the frame needs none of this, and Neon cannot see into the frame to know which it is. So the bar shows
-  // no message: a missing second factor here does not mean the frame has failed. The advice is a tooltip on "Open in a tab".
-  const MONEY_HELP = 'Asked to sign in, or blank here? Open Money Matters in a tab, sign in there once, and come back: this reloads by itself.';
-  let moneyFrame = null, moneyCovered = null; // moneyCovered: does this browser's Authelia session cover Money Matters? true / false / null (cannot tell)
+  // the SECOND factor. Authelia refuses to show its own pages inside a frame. Neon cannot see into the frame, so the bar above it stays out of sight unless something
+  // is wrong that Neon can tell: Money Matters does not answer, or the frame has left for another page (a sign-in attempt) while this browser's Authelia session
+  // lacks the second factor. Clicking the Money Matters tab again shows or hides the bar by hand.
+  const MONEY_HELP = 'Sign-in refused or blank? Press “Open in a tab ↗”, sign in there once, and come back: this reloads by itself.';
+  const MONEY_DOWN = 'Money Matters is not answering.';
+  let moneyFrame = null, moneyBar = null, moneyNote = null, moneyLoads = 0;
+  let moneyCovered = null, moneyDown = false, moneyMoved = false, moneyByHand = false; // moneyCovered: does this browser's Authelia session cover Money Matters? true / false / null (cannot tell)
+  function drawMoney() {
+    const why = moneyDown ? MONEY_DOWN : moneyMoved && moneyCovered !== true ? MONEY_HELP : '';
+    moneyNote.textContent = why; moneyBar.hidden = !why && !moneyByHand;
+  }
+  function loadMoney() { moneyLoads = 0; moneyMoved = false; moneyFrame.src = moneyFrame.dataset.url; }
   async function checkMoney() {
     if (!moneyFrame) return;
-    const ok = await window.neonSso?.status('money'), was = moneyCovered; moneyCovered = ok === true || ok === false ? ok : null;
-    if (was === false && moneyCovered === true) moneyFrame.src = moneyFrame.dataset.url; // they signed in in the other tab: show Money Matters now
+    const s = await window.neonSso?.info('money'), was = moneyCovered, wasDown = moneyDown;
+    moneyCovered = s?.signedIn === true || s?.signedIn === false ? s.signedIn : null; moneyDown = s?.up === false;
+    const signedInElsewhere = was === false && moneyCovered === true && (moneyMoved || moneyByHand);
+    if (signedInElsewhere || (wasDown && !moneyDown)) loadMoney(); // signed in in the other tab, or it answers again: show Money Matters now
+    drawMoney();
   }
   function showMoney() {
     if (moneyFrame) { checkMoney(); return; }
     const url = window.NEON_UI.moneyMattersUrl.replace(/\/?$/, '/');
-    const reloadMoney = mk('button', { class: 'btn', type: 'button', text: 'Reload' }); reloadMoney.addEventListener('click', () => { moneyFrame.src = url; });
+    const reloadMoney = mk('button', { class: 'btn', type: 'button', text: 'Reload' }); reloadMoney.addEventListener('click', loadMoney);
     moneyFrame = mk('iframe', { src: url, 'data-url': url, title: 'Money Matters', referrerpolicy: 'origin', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads' });
-    const moneyOpen = mk('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', title: MONEY_HELP, text: 'Open in a tab ↗' });
-    views.money.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Money Matters' }), mk('span', { class: 'frame-acts' }, reloadMoney, moneyOpen)), moneyFrame);
+    // Money Matters moves between its own screens without loading a new page, so a second load means the frame went somewhere else.
+    moneyFrame.addEventListener('load', () => { moneyLoads += 1; if (moneyLoads > 1) { moneyMoved = true; checkMoney(); } });
+    moneyNote = mk('small', { class: 'stage-note', role: 'status' });
+    const moneyOpen = mk('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' });
+    moneyBar = mk('div', { class: 'frame-bar' }, mk('span', { text: 'Money Matters' }), moneyNote, mk('span', { class: 'frame-acts' }, reloadMoney, moneyOpen));
+    views.money.replaceChildren(moneyBar, moneyFrame);
+    drawMoney();
     checkMoney();
   }
+  document.querySelector('.tab[data-view="money"]')?.addEventListener('click', () => { if (route().name === 'money' && moneyBar && current === 'money') { moneyByHand = !moneyByHand; drawMoney(); } });
   window.addEventListener('focus', () => { if (route().name === 'money' && moneyFrame) checkMoney(); }); // coming back from the sign-in tab
   // ---- Mockup: a design page from /mockups/, full page. No tab; the Stage's Mockups tab is the normal home for these, this is the way in
   // where there is no Stage (the phone app). Relative URL, so it loads from Neon's own origin with the same sign-in.
