@@ -1,5 +1,6 @@
 import { redact } from '../../policy/policy.mjs';
-import { isNcStudent, isNcListable, isNcSafe, ncSafeProblem, markNcSafe, ncStudentFolders } from '../nextcloud-policy.mjs';
+import { isNcStudent, isNcListable, isNcSafe, ncSafeProblem, markNcSafe, ncStudentFolders, ncHolds } from '../nextcloud-policy.mjs';
+import { isGradingRecords } from '../../policy/overrides.mjs';
 import { bad } from '../util.mjs';
 
 export function register({ web, nextcloud, add, approve, log, tools }) {
@@ -25,7 +26,7 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
     };
     add('nc_ls', 'List a Nextcloud folder (path like /Documents). Open to every assistant except inside the folders marked as student data (Grading, Student datasets, ...), which need the user\'s approval or the private (local) model.', { path: { type: 'string' } }, [],
       ncGuard('nc_ls', (a) => a.path ?? '/', async (a, path, caller) => { const t = await nextcloud.ls(path).catch((e) => bad(`nc_ls: ${e.message}`)); log(caller, 'nc_ls', 'read', path, 'ok'); return { text: redact(t) }; }));
-    add('nc_cat', 'Read a text file or a PDF from Nextcloud (text up to 200 KB; a PDF a page range at a time: from (first page, default 1) and pages (up to 30, default 20); docx/xlsx/pptx are not read here). Open to every assistant except inside the folders marked as student data, which need the user\'s approval or the private (local) model.', { path: { type: 'string' }, from: { type: 'integer', description: 'PDF only: first page to read (default 1)' }, pages: { type: 'integer', description: 'PDF only: how many pages (default 20, at most 30)' } }, ['path'],
+    add('nc_cat', 'Read a text file or a PDF from Nextcloud (text up to 200 KB; a PDF a page range at a time: from (first page, default 1) and pages (up to 30, default 20); Word, Excel and PowerPoint files are read as text). Open to every assistant except inside the folders marked as student data, which need the user\'s approval or the private (local) model.', { path: { type: 'string' }, from: { type: 'integer', description: 'PDF only: first page to read (default 1)' }, pages: { type: 'integer', description: 'PDF only: how many pages (default 20, at most 30)' } }, ['path'],
       ncGuard('nc_cat', (a) => a.path, async (a, path, caller) => { const t = await nextcloud.cat(path, { from: a.from, count: a.pages }).catch((e) => bad(`nc_cat: ${e.message}`)); log(caller, 'nc_cat', 'read', path, 'ok'); return { text: redact(t) }; }));
     // A textbook (or any non-student file) inside a student-data folder: the assistant asks once, the owner's tap marks it, and from then on every
     // assistant may read it (core/gateway/nextcloud-policy.mjs nextcloud-safe-paths.json). Only the card marks; Settings > Gateway rules removes.
@@ -40,6 +41,41 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
       });
     tools.get('mark_not_student_data').say = (a) => ({ say: [`Mark Nextcloud ${a.path} as NOT student data?`, `What it is, says the assistant: ${String(a.why ?? '').slice(0, 300) || '(no reason given)'}`, 'Every assistant (cloud ones too) may then list and read it, now and later, without a card. It stays marked until you remove it in Settings > Gateway rules.', 'Approve only for material like a textbook, never for anything with student work, grades or names.'] });
     tools.get('mark_not_student_data').approved = async (a, caller) => { markNcSafe(a.path, { why: a.why, by: 'owner (approval card)' }); log(caller, 'mark_not_student_data', 'approved', a.path, 'ok'); return `Marked ${a.path} as not student data. Every assistant may read it now; it stays marked until it is removed in Settings > Gateway rules.`; };
+    // Folders, moves, copies and deletes, each on a card. A cloud assistant may ask about a private folder (it sees nothing by asking); the card says
+    // when something would come OUT of one. Anything that would take grading records out, or delete them, is for the private model.
+    const ACTIONS = ['mkdir', 'move', 'copy', 'delete'];
+    const plan = (a, caller) => {
+      const action = String(a.action ?? '');
+      if (!ACTIONS.includes(action)) bad(`action is one of ${ACTIONS.join(', ')}`);
+      const clean = (v, name) => { try { return nextcloud.normalizePath(String(v ?? '').replace(/\/+$/, '')); } catch (e) { return bad(`${name}: ${e.message}`); } };
+      const path = clean(a.path, 'path'), two = action === 'move' || action === 'copy', to = two ? clean(a.to, 'to') : null;
+      const priv = (p) => isNcStudent(p) || ncHolds(p).length > 0;
+      const takes = action !== 'mkdir' && priv(path);
+      if (caller.class !== 'local' && takes && (isGradingRecords(path) || ncHolds(path).some(isGradingRecords))) bad('refused: that holds grading records; only the private model can move, copy or delete them');
+      const leaves = takes && two && !isNcStudent(to, ncStudentFolders(), []);
+      return { action, path, ...(to ? { to } : {}), ...(takes || (to && isNcStudent(to)) ? { inPrivate: true } : {}), ...(leaves ? { leaves: true } : {}) };
+    };
+    add('nc_organize', 'Make a folder, or move, copy or delete a file or folder in Nextcloud. Every change shows on an approval card. Nothing is ever overwritten, and a delete goes to the Nextcloud trash bin.',
+      { action: { type: 'string', description: 'mkdir, move, copy or delete' }, path: { type: 'string', description: 'Absolute Nextcloud path (for mkdir: the new folder)' }, to: { type: 'string', description: 'The new path, for move and copy' }, reason: { type: 'string' } }, ['action', 'path'],
+      async (a, caller) => {
+        const clean = { ...plan(a, caller), ...(a.reason ? { reason: String(a.reason).slice(0, 300) } : {}) };
+        if (clean.action !== 'mkdir' && !(await nextcloud.exists(clean.path).catch((e) => bad(`nc_organize: ${e.message}`)))) bad(`${clean.path} is not there`);
+        const r = await approve(caller, 'nc_organize', clean, null);
+        log(caller, 'nc_organize', 'asked', `${clean.action} ${clean.path}${clean.to ? ` -> ${clean.to}` : ''}`, 'asked', { askId: r.ev.id });
+        return { text: r.text, ev: r.ev };
+      });
+    tools.get('nc_organize').say = (a) => ({ say: [
+      `Nextcloud: ${{ mkdir: 'make the folder', move: 'move', copy: 'copy', delete: 'delete' }[a.action]} ${a.path}${a.to ? ` → ${a.to}` : ''}`,
+      ...(a.leaves ? ['THIS TAKES IT OUT OF A PRIVATE FOLDER: every assistant, cloud ones too, can read it afterwards.'] : a.inPrivate ? ['This changes something in a private folder. The assistant does not get to read it.'] : []),
+      ...(a.action === 'delete' ? ['It goes to the Nextcloud trash bin.'] : ['Nothing that is already there is overwritten.']),
+    ] });
+    tools.get('nc_organize').approved = async (a, caller) => {
+      const now = plan(a, caller);
+      if (now.leaves && !a.leaves) bad('refused: that folder is private now and the card did not say this would leave it; ask again');
+      await nextcloud.organize(now.action, now.path, now.to).catch((e) => bad(`nc_organize: ${e.message}`));
+      log(caller, 'nc_organize', 'approved', `${now.action} ${now.path}${now.to ? ` -> ${now.to}` : ''}`, 'ok');
+      return `Done: ${now.action} ${now.path}${now.to ? ` -> ${now.to}` : ''}.`;
+    };
     // Writing ignores the "not student data" marks: the owner's mark said every assistant may list and read, never write.
     const inStudentFolder = (path) => isNcStudent(path, ncStudentFolders(), []);
     add('nc_put', 'Write a UTF-8 text file to Nextcloud. Every write shows the full destination and contents on an approval card. Existing files are replaced only if they have not changed since the card was created. Cloud models cannot write inside folders marked as student data, including files in them marked as not student data (that mark allows reading only); use Private mode for those.', {

@@ -52,6 +52,8 @@ export const isNcStudent = (path, folders = ncStudentFolders(), safe = ncSafePat
   if (safe.some((x) => !x.listOnly && under(p, norm(x.path)))) return false;
   return folders.some((f) => under(p, norm(f)));
 };
+// Is there anything private at or under this path? (Moving or deleting a folder takes its private subfolders with it.)
+export const ncHolds = (path, folders = ncStudentFolders()) => folders.filter((f) => under(norm(f), norm(path)));
 export const isNcListable = (path, folders = ncStudentFolders(), safe = ncSafePaths()) => !isNcStudent(path, folders, safe) || (!dotdot(path) && safe.some((x) => x.listOnly && norm(x.path) === norm(path)));
 export function markNcListable(path, { by = 'owner' } = {}, file = SAFE_FILE, now = Date.now) {
   if (!String(path ?? '').trim() || dotdot(path)) throw Object.assign(new Error('give the full Nextcloud folder path'), { status: 400 });

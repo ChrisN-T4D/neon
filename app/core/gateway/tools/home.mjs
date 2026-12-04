@@ -3,7 +3,29 @@ import { redact } from '../../policy/policy.mjs';
 import { register as homeWrites } from './home-writes.mjs';
 
 export function register(ctx) {
-  const { ha, now, add, log } = ctx;
+  const { ha, now, add, log, approve, tools } = ctx;
+  // Putting an event on a calendar, on a card. Times are local; a date alone makes an all-day event.
+  const calendarAdd = () => {
+    const DATE = /^\d{4}-\d{2}-\d{2}$/, TIME = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/;
+    const later = (s, allDay) => { const d = new Date(`${allDay ? `${s}T00:00` : s}Z`); d.setUTCHours(d.getUTCHours() + (allDay ? 24 : 1)); return d.toISOString().slice(0, allDay ? 10 : 19); };
+    const check = (a) => {
+      const calendar = a.calendar ?? (ha.calendars.length === 1 ? ha.calendars[0] : null);
+      if (!ha.calendars.includes(calendar)) bad(`calendar must be one of ${ha.calendars.join(', ')}`);
+      const title = String(a.title ?? '').trim(); if (!title || title.length > 200) bad('title must be 1 to 200 characters');
+      const start = String(a.start ?? '').trim().replace(' ', 'T'), allDay = DATE.test(start);
+      if (!allDay && !TIME.test(start)) bad('start is YYYY-MM-DD (all day) or YYYY-MM-DD HH:MM, local time');
+      if (Number.isNaN(Date.parse(allDay ? start : `${start}Z`))) bad('that start date does not exist');
+      const end = a.end ? String(a.end).trim().replace(' ', 'T') : later(start, allDay);
+      if ((allDay ? !DATE.test(end) : !TIME.test(end)) || !(Date.parse(allDay ? end : `${end}Z`) > Date.parse(allDay ? start : `${start}Z`))) bad('end must be after start, in the same form (for all-day events, the day after the last one)');
+      const description = String(a.description ?? '').trim().slice(0, 1000);
+      return { calendar, title, start, end, ...(description ? { description } : {}) };
+    };
+    add('calendar_add', `Put an event on a calendar (${ha.calendars.join(', ')}), shown on an approval card first. Events cannot be changed or deleted from here.`,
+      { calendar: { type: 'string' }, title: { type: 'string' }, start: { type: 'string', description: 'YYYY-MM-DD HH:MM local time, or YYYY-MM-DD for all day' }, end: { type: 'string', description: 'Same form (default: one hour, or one day)' }, description: { type: 'string' } }, ['title', 'start'],
+      async (a, caller) => { const clean = check(a); const r = await approve(caller, 'calendar_add', clean, null); log(caller, 'calendar_add', 'asked', `${clean.calendar} ${clean.start}`, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; });
+    tools.get('calendar_add').say = (a) => ({ say: [`Add to ${a.calendar}: ${a.title}`, `${a.start.replace('T', ' ')} to ${a.end.replace('T', ' ')}`, ...(a.description ? [a.description] : [])] });
+    tools.get('calendar_add').approved = async (a, caller) => { const c = check(a); await ha.calendarCreate(caller.user, c.calendar, { summary: c.title, start: c.start, end: c.end, description: c.description }); log(caller, 'calendar_add', 'approved', `${c.calendar} ${c.start}`, 'ok'); return `Added "${c.title}" to ${c.calendar}.`; };
+  };
   homeWrites(ctx);
   // ---- home (to-dos and calendar), native
   const todos = ha?.todos ?? [];
@@ -38,6 +60,7 @@ export function register(ctx) {
           return { text: `Reminder set: "${a.text.trim()}" ${m != null ? `in ${m} minutes` : `at ${when}`}.` };
         });
     }
+    if (ha.calendars?.length) calendarAdd();
     add('calendar_events', 'List calendar events for the next N days (default 7).', { days: { type: 'number' } }, [], async (a) => { const days = Math.min(Math.max(Number(a.days) || 7, 1), 31), from = now(), to = new Date(from.getTime() + days * 864e5); const out = []; for (const c of ha.calendars) for (const ev of await ha.calendarEvents(c, from.toISOString(), to.toISOString())) out.push(`${ev.start?.dateTime ?? ev.start?.date} | ${ev.summary} (${c})`); return { text: out.sort().join('\n') || 'Nothing in that window.' }; });
     add('ha_automations', "List all Home Assistant automations: name, on/off, and when each last ran. Read-only; no Assist exposure needed. Use ha_automation to inspect triggers, conditions and actions. Optional filter: text the name or id must contain.",
       { filter: { type: 'string', description: 'Only automations whose name or id contains this text (case-insensitive)' } }, [],

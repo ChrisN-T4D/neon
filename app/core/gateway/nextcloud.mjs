@@ -1,5 +1,6 @@
 import { WebDav } from '../lib/webdav.mjs';
 import { pdfText } from '../lib/pdftext.mjs';
+import { officeText } from '../../memory/office.mjs';
 
 // Nextcloud (the Nextcloud add-on). `creds()` returns { base, user, pass } and is read on first use, so an app password pasted in
 // Settings > Tokens later works after a restart. Folders on the private-data list are for the private (local) model only.
@@ -28,11 +29,19 @@ export function createNextcloud({ creds, make = () => new WebDav(creds()) } = {}
         const first = Math.max(1, Math.min(r.pages, Math.floor(from) || 1)), last = Math.min(r.pages, first + n - 1);
         return `[PDF, ${r.pages} pages; pages ${first}-${last} below${last < r.pages ? `; read more with from: ${last + 1}` : ''}]\n${r.text.slice(0, max)}`;
       }
-      if (buf.subarray(0, 4).toString('latin1') === 'PK\u0003\u0004') throw new Error('that is a zipped format (docx/xlsx/pptx); read it through the workbench instead');
+      if (buf.subarray(0, 4).toString('latin1') === 'PK\u0003\u0004') return officeText(buf, { max });
       if (buf.includes(0)) throw new Error('that looks like a binary file');
       return buf.subarray(0, max).toString('utf8') + (buf.length > max ? '\n[truncated at ' + max + ' of ' + buf.length + ' bytes]' : '');
     },
     async etag(p) { return d().etag(cleanFile(p)); },
+    exists: async (p) => (await d().etag(clean(p))) != null,
+    // Folders, moves, copies and deletes (a delete goes to Nextcloud's trash bin). The account's top folder is never the thing acted on.
+    async organize(action, p, to) {
+      const from = cleanFile(String(p).replace(/\/+$/, ''));
+      if (action === 'mkdir') return d().mkcolp(from);
+      if (action === 'delete') return d().delete(from);
+      return d().transfer(action === 'copy' ? 'COPY' : 'MOVE', from, cleanFile(String(to).replace(/\/+$/, '')));
+    },
     async put(p, content, { ifMatch, create = false } = {}) {
       const path = cleanFile(p);
       const bytes = Buffer.from(String(content), 'utf8');

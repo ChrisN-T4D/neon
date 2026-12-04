@@ -70,4 +70,10 @@ export class WebDav {
     }
   }
   async delete(p) { const r = await this.req('DELETE', p); if (![204, 404].includes(r.status)) throw new Error(`DELETE ${p} -> ${r.status}`); }
+  /** MOVE or COPY a file or folder; never onto something that is already there. */
+  async transfer(method, from, to) {
+    const r = await this.req(method, from, { headers: { Destination: this.url(to), Overwrite: 'F', ...(method === 'COPY' ? { Depth: 'infinity' } : {}) } });
+    if (r.status === 412) throw new Error(`${to} is already there`);
+    if (![201, 204].includes(r.status)) throw new Error(`${method} ${from} -> ${r.status}`);
+  }
 }

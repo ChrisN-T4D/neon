@@ -199,6 +199,7 @@ export class HomeAssistant {
     return this.#write('todo.park', actor, `${entity}:${item}->${dueDate}`, '/api/services/todo/update_item', { entity_id: entity, item, due_date: dueDate });
   }
   calendarCreate(actor, entity, { summary, start, end, description }) {
-    return this.#write('calendar.create_event', actor, entity, '/api/services/calendar/create_event', { entity_id: entity, summary, start_date_time: start, end_date_time: end, ...(description ? { description } : {}) });
+    const allDay = /^\d{4}-\d{2}-\d{2}$/.test(start);
+    return this.#write('calendar.create_event', actor, entity, '/api/services/calendar/create_event', { entity_id: entity, summary, ...(allDay ? { start_date: start, end_date: end } : { start_date_time: start, end_date_time: end }), ...(description ? { description } : {}) });
   }
 }

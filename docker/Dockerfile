@@ -52,7 +52,7 @@ RUN node node_modules/playwright-core/cli.js install --with-deps chromium-headle
 # OCR for scanned PDFs and pictures (the `ocr` role only ever runs these): Poppler draws a page, Tesseract reads it. English is installed; to read more languages
 # build with --build-arg OCR_LANGS="eng deu fra" (Debian's tesseract-ocr-<code> packages). A late layer, so the layers above stay cached.
 ARG OCR_LANGS="eng"
-RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr $(for l in ${OCR_LANGS}; do printf 'tesseract-ocr-%s ' "$l"; done) \
+RUN apt-get update && apt-get install -y --no-install-recommends zip unzip poppler-utils tesseract-ocr $(for l in ${OCR_LANGS}; do printf 'tesseract-ocr-%s ' "$l"; done) \
   && rm -rf /var/lib/apt/lists/*
 COPY contract ./contract
 COPY app ./app
