@@ -67,7 +67,7 @@ exit 0
 
 test('land: merged into the checkout\'s branch and pushed; the job\'s worktree and branch cleaned up', async (t) => {
   const w = world(t), j = await w.job('job-a1');
-  assert.deepEqual(await w.shipper({ kind: 'land', push: true }).ship(j), { ok: true, text: 'Shipped: merged into main; pushed to origin.' });
+  assert.deepEqual(await w.shipper({ kind: 'land', push: true }).ship(j), { ok: true, landed: true, text: 'Shipped: merged into main; pushed to origin.' });
   assert.match(readFileSync(join(w.repo, 'app/a.js'), 'utf8'), /^export const a = 2;/);
   assert.match(bash('git log -1 --format=%s', w.repo), /^Neon job job-a1: Change a/);
   assert.equal(bash('git rev-parse main', w.remote), bash('git rev-parse HEAD', w.repo), 'the remote has the merge');
@@ -110,13 +110,13 @@ test('land only when it\'s safe: another branch, an uncommitted edit to the same
 test('Apply only / Merge only: merged, nothing pushed or deployed', async (t) => {
   const w = world(t), before = bash('git rev-parse main', w.remote);
   const r = await w.shipper({ kind: 'compose', service: 'app', push: true }).ship(await w.job('job-l1', undefined, { lane: 'fix', landOnly: true }));
-  assert.deepEqual(r, { ok: true, text: 'Applied: merged into main; not pushed or deployed (you chose Apply only).' });
+  assert.deepEqual(r, { ok: true, landed: true, text: 'Applied: merged into main; not pushed or deployed (you chose Apply only).' });
   assert.equal(bash('git rev-parse main', w.remote), before); assert.equal(w.dockerLog().length, 0);
 });
 
 test('compose: rebuild just that service; healthy stays, unhealthy puts the previous image back, uncommitted edits stop the rebuild', async (t) => {
   const ok = world(t);
-  assert.deepEqual(await ok.shipper({ kind: 'compose', service: 'app' }).ship(await ok.job('job-c1')), { ok: true, text: 'Shipped: merged into main; rebuilt and restarted app; it\'s healthy.' });
+  assert.deepEqual(await ok.shipper({ kind: 'compose', service: 'app' }).ship(await ok.job('job-c1')), { ok: true, landed: true, text: 'Shipped: merged into main; rebuilt and restarted app; it\'s healthy.' });
   assert.ok(ok.dockerLog().includes('docker compose up -d --build app'));
   const bad = world(t, { health: 'running unhealthy' });
   const r2 = await bad.shipper({ kind: 'compose', service: 'app' }).ship(await bad.job('job-c2'));
@@ -125,7 +125,7 @@ test('compose: rebuild just that service; healthy stays, unhealthy puts the prev
   const wip = world(t), j3 = await wip.job('job-c3');
   writeFileSync(join(wip.repo, 'README.md'), '# half-done by another session\n');
   const r3 = await wip.shipper({ kind: 'compose', service: 'app' }).ship(j3);
-  assert.deepEqual(r3, { ok: true, text: 'Shipped: merged into main; not rebuilt: the checkout has uncommitted edits (README.md) that a rebuild would ship too, so rebuild app by hand when they\'re done.' });
+  assert.deepEqual(r3, { ok: true, landed: true, text: 'Shipped: merged into main; not rebuilt: the checkout has uncommitted edits (README.md) that a rebuild would ship too, so rebuild app by hand when they\'re done.' });
   assert.equal(wip.dockerLog().some((l) => l.includes('--build')), false);
 });
 
@@ -136,7 +136,7 @@ test('neon: the job\'s change patched onto the live files and built on the live 
   let waited = 0;
   const s = w.shipper({ kind: 'neon', push: false }, { waitIdle: async () => { waited += 1; return true; } });
   const r = await s.ship(await w.job('job-n1', { 'app/a.js': 'export const a = 5;\nexport const b = 1;\nexport const c = 1;\n', 'app/new.js': 'export const n = 1;\n', 'docs/x.md': 'notes\n' }));
-  assert.deepEqual(r, { ok: true, text: 'merged into main', swap: { image: 'neon:job-job-n1', rollback: 'neon:before-job-job-n1', id: 'sha256:new', rollbackId: 'sha256:old' } });
+  assert.deepEqual(r, { ok: true, landed: true, text: 'merged into main', swap: { image: 'neon:job-job-n1', rollback: 'neon:before-job-job-n1', id: 'sha256:new', rollbackId: 'sha256:old' } });
   assert.equal(waited, 1); assert.match(w.notes[0], /merged and its Neon image is built\. I'll restart Neon/);
   assert.equal(readFileSync(join(w.home, 'built/app/a.js'), 'utf8'), 'export const a = 5;\nexport const b = 1;\nexport const c = "deployed, not committed";\n', 'the job\'s change on top of the live copy');
   assert.equal(readFileSync(join(w.home, 'built/app/new.js'), 'utf8'), 'export const n = 1;\n');
@@ -221,7 +221,7 @@ case "$u" in *:8131/*) cat "$HOME/phone-code" 2>/dev/null || echo 000 ;; *) echo
   chmodSync(join(w.home, 'bin', 'curl'), 0o755);
   writeFileSync(join(w.home, 'phone-code'), '200');
   const r1 = await w.shipper({ kind: 'compose', service: 'app', health: ['http://h:8130/', 'http://h:8131/'] }).ship(await w.job('job-h1'));
-  assert.deepEqual(r1, { ok: true, text: "Shipped: merged into main; rebuilt and restarted app; it's healthy." });
+  assert.deepEqual(r1, { ok: true, landed: true, text: "Shipped: merged into main; rebuilt and restarted app; it's healthy." });
 
   const w2 = world(t, { health: 'running' });
   writeFileSync(join(w2.home, 'bin', 'curl'), `#!/bin/bash

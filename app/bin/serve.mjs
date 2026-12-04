@@ -27,7 +27,8 @@ import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
 import { createRegistry } from '../core/projects/registry.mjs';
 import { createProjectState } from '../core/projects/state.mjs';
-import { createWherewasi } from '../core/projects/wherewasi.mjs';
+import { createChecklists } from '../core/projects/checklist.mjs';
+import { createChecklistKeeper } from '../core/projects/checklist-keeper.mjs';
 import { createProjectRouting } from '../core/projects/routing.mjs';
 import { createProjectFence } from '../core/projects/fence.mjs';
 import { createProjectGrants } from '../core/projects/grants.mjs';
@@ -441,11 +442,12 @@ const googleSignin = createGoogleSignin({ cfgDir: CFG, accounts: emailAccounts, 
   client: () => { const id = tokenStore.get('google-client-id'), secret = tokenStore.get('google-client-secret'); return id && secret ? { id, secret } : null; } });
 const emailClient = addon('gmail') ? createGmail({ cfgDir: CFG, accounts: emailAccounts }) : null;
 let projectFence = null, projectGrants = null, projectsRef = null; // core/projects/registry.mjs, fence.mjs and grants.mjs, set once the project registry exists (below)
+let checklistsRef = null, checklistKeeper = null; // each project's task list (core/projects/checklist.mjs) and its bookkeeping, set with the registry (below)
 // The research lane (core/research): one card for a whole lookup in one folder; Strata answers from passages Neon's code picks. Its answer goes back to
 // the conversation that asked (server.mjs deliverResult), through the engine that asked.
 const RESEARCH_RUNNER = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', directlocal: 'direct-local' };
 const research = lm ? createResearch({ nextcloud, devices, readPdf: pdfText, llm: () => lm, log: (m) => console.log(m) }) : null;
-gateway = createGateway({ research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args) => srv?.openProjectFor?.(caller, args), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+gateway = createGateway({ checklists: () => checklistsRef, research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args) => srv?.openProjectFor?.(caller, args), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);
@@ -557,6 +559,7 @@ const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_D
   cards: (c) => { console.log(`pipeline ${c.job.id}: ${c.kind} card ${c.id} is waiting`); srv?.pipelineChat?.card(c); },
   progress: (job, change) => {
     srv?.pipelineChat?.progress(job, change);
+    checklistKeeper?.progress(job, change); // the project's list: Now, ticks and the log, from the job's own states
     // A job's plan in Plans & objectives, and a sticky-note card with what's left when it ends unfinished (core/pipeline/records.mjs).
     pipelineRecords.sync(job).then((r) => { if (r?.card) srv?.pipelineChat?.note(`I left a card on the ${r.card.project} board with what's left of job ${job.id.replace(/^job-/, '')}, linked to its plan in Plans & objectives.`); });
   },
@@ -666,12 +669,14 @@ const documentChat = WB ? ({ publish, history, session, user, path, dir, mintTok
 // One project's own conversation (core/projects/sessions.mjs): its own state, working folder, event log, model threads and tool tokens, and a
 // project-state block built from git and Neon's records before every turn (core/projects/state.mjs).
 const projectState = createProjectState({ registry: projects, devices, jobs: () => pipelineControl?.list() ?? [], goals, grants: { status: (id) => projectGrants?.status(id) ?? { on: false } } });
-const projectNotes = createWherewasi({ registry: projects, devices });
+const checklists = createChecklists({ registry: projects, devices, dir: DATA, tz: TZ });
+checklistKeeper = createChecklistKeeper({ lists: checklists, registry: projects, file: `${DATA}/checklist-builds.json`, log: (m) => console.log(m) });
+checklistsRef = { ...checklists, renamed: checklistKeeper.renamed };
 const projectChat = ({ publish, history, session, project, dir, mintToken }) => {
   mkdirSync(`${dir}/cwd`, { recursive: true });
   let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
   const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
-  return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), project, projectState: () => projectState(project.id), session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
+  return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), project, projectState: () => projectState(project.id), checklist: () => checklists.brief(project.id), session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
 };
 // the Dev previews module: your dev servers under /dev/<id>/, behind Neon's sign-in (proxy/dev-proxy.mjs)
 const dev = addon('devPreviews') ? devApps(config.modules?.devPreviews, { tokenOf: (n) => tokenStore.get(n), users: [OWNER_ID] }) : { apps: [], problems: [] };
@@ -718,7 +723,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, moneyUp, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, projectNotes, pipeline: { ...pipelineRunner.mcp, control: pipelineControl, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, checklists, checklistKeeper, buildDevice: projectsDevice, pipeline: { ...pipelineRunner.mcp, control: pipelineControl, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

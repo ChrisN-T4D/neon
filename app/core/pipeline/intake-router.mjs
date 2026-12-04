@@ -66,9 +66,9 @@ export function createIntakeRouter({ file, intake, decider = null, labels = null
   const NAME = { job: 'a job', fix: 'a quick fix', brainstorm: 'a brainstorm' };
 
   // Start a lane with a chat message that was already shown in the chat.
-  async function start(lane, text, user, local, { repo = null, projectId = null } = {}) {
+  async function start(lane, text, user, local, { repo = null, projectId = null, task = null } = {}) {
     if (lane === 'brainstorm') { if (!brainstorm) throw new Error('brainstorms are not set up here'); return brainstorm.start(text, user, { local, echo: false }); }
-    if (lane === 'job' || lane === 'fix') return control.start({ lane, request: { text, from: user, ...(repo ? { repo } : {}) }, local, ...(projectId ? { projectId } : {}) });
+    if (lane === 'job' || lane === 'fix') return control.start({ lane, request: { text, from: user, ...(repo ? { repo } : {}), ...(task ? { task } : {}) }, local, ...(projectId ? { projectId } : {}) });
     throw new Error(`unknown lane ${lane}`);
   }
 

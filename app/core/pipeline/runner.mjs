@@ -436,6 +436,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     job.op = { name: 'ship' }; save(job);
     let r;
     try { r = await ports.ship({ job: snapshot(job) }); } catch (e) { job.op = null; return block(job, `Shipping stopped before anything changed: ${e.message}`, { resume: 'ship' }); }
+    job.landed = !!r.landed; // the work reached the checkout's branch (the project's checklist ticks its task only then)
     // Deploying Neon itself: the restart ends this process. The op is saved first, so the restarted Neon checks the new image (resume).
     if (r.swap) { job.op = { name: 'neon-swap', swap: r.swap, text: r.text }; event(job, 'neon-restart', { image: r.swap.image, rollback: r.swap.rollback }); save(job);
       try { await ports.restartNeon(r.swap); } catch (e) { job.op = null; return finish(job, 'failed', `Shipping stopped: ${r.text}; restarting Neon failed (${e.message}). The new image ${r.swap.image} is built; nothing was restarted.`); }
@@ -942,7 +943,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
       const errors = validatePipeline(config).filter((i) => i.level === 'error');
       if (errors.length) throw new Error(`The pipeline settings have errors: ${errors.map((e) => e.text).join(' ')}`);
       if (!['job', 'fix', 'brainstorm'].includes(lane)) throw new Error(`unknown lane ${lane}`);
-      const job = { id: newId('job'), lane, state: 'new', createdAt: iso(), pipelineVersion: version, local: !!local, request: { text: String(request?.text ?? ''), from: request?.from ?? 'owner', ...(request?.brief ? { brief: request.brief } : {}) },
+      const job = { id: newId('job'), lane, state: 'new', createdAt: iso(), pipelineVersion: version, local: !!local, request: { text: String(request?.text ?? ''), from: request?.from ?? 'owner', ...(request?.brief ? { brief: request.brief } : {}), ...(request?.task ? { task: String(request.task).slice(0, 500) } : {}) },
         repo: null, plan: null, steps: [], grant: null, scope: null, fix: null, fixCommands: [], fixLimits: { ...config.fix }, budget: { ...config.budget },
         counters: { cloudRuns: 0, planTries: 0, replans: 0, changes: 0 }, run: null, op: null, card: null, worktree: null, blocked: null, outcome: null, promotedFrom: null };
       jobs.set(job.id, job); event(job, 'created', { pipelineVersion: version }); save(job);

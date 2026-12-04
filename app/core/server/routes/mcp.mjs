@@ -4,6 +4,7 @@ import { HISTORY_TOOL, readConversation } from '../../chat/history-tool.mjs';
 import { TOOL as OPEN_TOOL, PROJECT_TOOL as PROJECT_OPEN_TOOL, ASK_TOOL, buildOpen } from '../../chat/open-tool.mjs';
 import { projectOfSession } from '../../projects/sessions.mjs';
 import { findMockup } from '../mockups.mjs';
+import { cleanText } from '../../projects/checklist.mjs';
 import { pausedText, redact } from '../../policy/policy.mjs';
 import { NEXT } from './next.mjs';
 import { JOBS_TOOL, runJobsTool } from '../../pipeline/jobs-tool.mjs';
@@ -22,7 +23,8 @@ const HANDOFF_TOOL = {
   inputSchema: { type: 'object', properties: {
     lane: { type: 'string', enum: ['job', 'fix', 'brainstorm'] },
     request: { type: 'string', description: 'What to do, standing on its own: the goal, where (repo or app), and what was decided in this conversation. 20 to 4000 characters.' },
-    repo: { type: 'string', description: 'Optional absolute git repo path on mainhost (for example /home/owner/neon).' } }, required: ['lane', 'request'] },
+    repo: { type: 'string', description: 'Optional absolute git repo path on mainhost (for example /home/owner/neon).' },
+    task: { type: 'string', description: 'Optional: the exact text of the project checklist task this builds (checklist_show). Neon ticks it when the build ships.' } }, required: ['lane', 'request'] },
 };
 
 export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, forSession, publish, json, body, pipeline, pipelineChat, projects, projectSessions, projectPreviews, webDir, mockupsDir }, { req, res, parts, who }) {
@@ -62,7 +64,8 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           const proj = who.projectSession ? projects?.get?.(projectOfSession(who.projectSession)) : null;
           const local = who.class === 'local' || !!chatMgr?.isStudent || !!proj?.local;
           const repo = (typeof a.repo === 'string' && a.repo.trim() ? a.repo.trim().slice(0, 500) : null) || proj?.home?.path || null;
-          pipelineChat.handoffCard({ lane: a.lane, request, repo, projectId: proj?.id ?? null, session: toolSession, by: `the ${who.user} chat engine`, local });
+          const task = a.lane !== 'brainstorm' && typeof a.task === 'string' ? cleanText(a.task) || null : null;
+          pipelineChat.handoffCard({ lane: a.lane, request, repo, projectId: proj?.id ?? null, task, session: toolSession, by: `the ${who.user} chat engine`, local });
           return out('Shown to the user as a card. Only their tap on Start begins it (or they pick Not now). Tell them in one short line, and don\'t start the work yourself.', false);
         }
         // pipeline_jobs (core/pipeline/jobs-tool.mjs): see the pipeline's jobs, re-plan a stuck one, restart one that ended unfinished. A new
@@ -152,6 +155,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
             const a = rq.params.arguments ?? {};
             // `gateway_call` carries a `caller` (user + class) that decides which rules apply when the card is approved. Only the gateway may raise one, from
             // the caller it knows; an engine proposing one itself could name any class it likes (audit F07).
+            if (rq.params.name === 'propose_action' && /^board_/.test(String(a.type)) && !gateway?.boardInChats) throw Object.assign(new Error('The Job Board is no longer part of Neon\'s chats. Keep tasks in the project\'s checklist (checklist_add, checklist_tick); to have work built, use hand_off.'), { tool: true });
             if (rq.params.name === 'propose_action' && a.type === 'gateway_call') throw Object.assign(new Error('gateway_call is not a proposal you can make; call the gateway tool itself (run_command, write_file, ...) and it raises the card when one is needed'), { tool: true });
             const ev = rq.params.name === 'ask_user' ? asks.buildQuestion(a, who) : await asks.buildApproval(a, who);
             if (!publishTool(ev)) throw Object.assign(new Error('could not publish'), { tool: true });

@@ -327,6 +327,7 @@ export function createHerdrRunner({
       job.op = null;
       return failOrBlock(job, `Shipping stopped before anything changed: ${e.message}`);
     }
+    job.landed = !!r.landed; // the work reached the checkout's branch (the project's checklist ticks its task only then)
     if (r.swap) {
       job.op = { name: 'neon-swap', swap: r.swap, text: r.text };
       event(job, 'neon-restart', { image: r.swap.image, rollback: r.swap.rollback });
@@ -547,6 +548,7 @@ export function createHerdrRunner({
           from: request?.from ?? 'owner',
           ...(request?.repo ? { repo: String(request.repo) } : {}),
           ...(request?.brief ? { brief: request.brief } : {}),
+          ...(request?.task ? { task: String(request.task).slice(0, 500) } : {}), // the checklist line this build is for
         },
         repo: null,
         plan: null,

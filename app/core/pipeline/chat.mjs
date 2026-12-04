@@ -176,7 +176,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
         open.delete(askId);
         publish(c.session ?? 'main', ev('ask.answer', { askId, text: choice, choice, outcome: 'answered' }, { id: `ans-${askId}`, actor: { kind: 'user', id: user }, dataClass: c.local ? 'student' : 'normal' }));
         if (pick === 'not_now') { try { onOutcome('declined', { lane: c.lane, local: c.local }); } catch {} return { ok: true, text: choice }; }
-        Promise.resolve().then(() => laneStarter(c.lane, c.text, user, c.local, { ...(c.repo ? { repo: c.repo } : {}), ...(c.projectId ? { projectId: c.projectId } : {}) })).then(() => { try { onOutcome('started', { lane: c.lane, local: c.local }); } catch {} })
+        Promise.resolve().then(() => laneStarter(c.lane, c.text, user, c.local, { ...(c.repo ? { repo: c.repo } : {}), ...(c.projectId ? { projectId: c.projectId } : {}), ...(c.task ? { task: c.task } : {}) })).then(() => { try { onOutcome('started', { lane: c.lane, local: c.local }); } catch {} })
           .catch((e) => { log(`hand_off: starting ${c.lane} failed: ${e.message}`); say(`That didn't start: ${e.message}`, { local: c.local }); });
         return { ok: true, text: choice };
       }
@@ -211,12 +211,12 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     setOutcome: (fn) => { onOutcome = fn; },
     // hand_off (routes/mcp.mjs): the chat engine proposes starting the request as a job, quick fix or brainstorm. This card is the
     // only way it starts: nothing begins without the user's tap.
-    handoffCard({ lane, request, repo = null, projectId = null, session = 'main', by = 'the chat', local = false }) {
+    handoffCard({ lane, request, repo = null, projectId = null, task = null, session = 'main', by = 'the chat', local = false }) {
       const askId = newId('pcard-handoff'), what = { job: 'a job', fix: 'a quick fix', brainstorm: 'a brainstorm' }[lane];
       const after = { job: 'Neon opens an isolated worktree in Herdr and lets the builder run; you approve before anything merges or ships.', fix: 'Runs in an isolated worktree in Herdr; you approve before anything merges or ships.', brainstorm: 'Your messages go to the thinker until you send /chat.' }[lane];
-      open.set(askId, { kind: 'handoff', lane, text: request, ...(repo ? { repo } : {}), ...(projectId ? { projectId } : {}), session, local });
+      open.set(askId, { kind: 'handoff', lane, text: request, ...(repo ? { repo } : {}), ...(projectId ? { projectId } : {}), ...(task ? { task } : {}), session, local });
       publish(session, ev('ask.question', { askId, kind: 'question', question: `Start this as ${what}?`, options: CHOICES.handoff.map(([label]) => label),
-        details: [cut(`What: ${request}`, 600), ...(repo ? [`Repo: ${repo}`] : []), `Suggested by ${by}.`, after] }, { id: askId, dataClass: local ? 'student' : 'normal' }));
+        details: [cut(`What: ${request}`, 600), ...(repo ? [`Repo: ${repo}`] : []), ...(task ? [cut(`Checklist task: ${task}`, 340)] : []), `Suggested by ${by}.`, after] }, { id: askId, dataClass: local ? 'student' : 'normal' }));
       return askId;
     },
     // Live intake wasn't sure what a message is: offer the lanes under it. The message was already shown in the chat.
@@ -255,11 +255,11 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (['executing', 'accepting', 'fixing', 'fix_checking', 'fix_reviewing', 'awaiting_diff_card', 'shipping'].includes(to)) showRow(job);
     },
     // `/job <what>` and `/fix <what>` from the chat. The message itself shows in the conversation like any other.
-    async command(lane, text, user, { session = 'main', repo = null, projectId = null, local = false } = {}) {
+    async command(lane, text, user, { session = 'main', repo = null, projectId = null, local = false, task = null } = {}) {
       const what = String(text ?? '').trim();
       if (!what) throw Object.assign(new Error(`Say what to do: /${lane === 'job' ? 'job' : 'fix'} <what you want done>`), { status: 400 });
       publish(session, ev('message', { role: 'user', text: `/${lane} ${what}` }, { actor: { kind: 'user', id: user }, dataClass: local ? 'student' : 'normal' }));
-      const id = await control.start({ lane, request: { text: what, from: user, ...(repo ? { repo } : {}) }, local, ...(projectId ? { projectId } : {}) });
+      const id = await control.start({ lane, request: { text: what, from: user, ...(repo ? { repo } : {}), ...(task ? { task } : {}) }, local, ...(projectId ? { projectId } : {}) });
       return id;
     },
   };

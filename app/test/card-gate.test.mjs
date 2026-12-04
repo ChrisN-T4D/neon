@@ -170,7 +170,7 @@ test('decideCard is pure: default-agent-less projects and bad agents', () => {
 test('through the gateway: board_start_card is gated, takes agent/cloud, and board_card_events shows the decision', async () => {
   const f = fixture();
   const upstream = { url: 'x', tools: [{ name: 'board_start_card', description: 'Start', inputSchema: { type: 'object', properties: { card: { type: 'string' } } } }, { name: 'board_card_events', description: 'Events', inputSchema: { type: 'object', properties: { card: { type: 'string' } } } }] };
-  const g = createGateway({ devices: { known: () => [] }, ha: null, asks: null, home: '/home/x', upstreams: { board: upstream }, cardGate: f.gate });
+  const g = createGateway({ devices: { known: () => [] }, ha: null, asks: null, home: '/home/x', upstreams: { board: upstream }, boardInChats: true, cardGate: f.gate });
   const props = g.list().find((t) => t.name === 'board_start_card').inputSchema.properties;
   assert.ok(props.agent && props.cloud);
   const caller = { user: 'owner', class: 'cloud' };
@@ -184,7 +184,7 @@ test('through the gateway: board_start_card is gated, takes agent/cloud, and boa
 test('through the gateway with the broker down: the tool errors visibly and no card is started', async () => {
   const f = fixture({ brokerUp: false });
   const upstream = { url: 'x', tools: [{ name: 'board_start_card', description: 'Start', inputSchema: { type: 'object', properties: {} } }] };
-  const g = createGateway({ devices: { known: () => [] }, ha: null, asks: null, home: '/home/x', upstreams: { board: upstream }, cardGate: f.gate });
+  const g = createGateway({ devices: { known: () => [] }, ha: null, asks: null, home: '/home/x', upstreams: { board: upstream }, boardInChats: true, cardGate: f.gate });
   await assert.rejects(() => g.call('board_start_card', { card: CARDS.grunt.id, agent: 'opencode' }, { user: 'owner', class: 'cloud' }), /local model broker is unreachable/);
   assert.equal(f.started().length, 0);
   f.done();

@@ -152,7 +152,8 @@ export function createShipper({ devices, device = 'mainhost', profiles = DEFAULT
     },
     profileFor: (repo) => profileFor(repo, profiles),
     describe: (job) => describeShip(job, profiles),
-    // Land, push and deploy (except Neon's restart). { ok, text, swap? }: swap means restart Neon onto this image next.
+    // Land, push and deploy (except Neon's restart). { ok, text, landed?, swap? }: landed means the work is now in the checkout's branch
+    // (not true for a job that changed nothing, or one left on its own branch); swap means restart Neon onto this image next.
     async ship(job) {
       const p = profileFor(job.repo, profiles);
       const l = await land(job);
@@ -160,17 +161,17 @@ export function createShipper({ devices, device = 'mainhost', profiles = DEFAULT
       if (!l.landed) return { ok: true, text: `Not merged: ${l.why}. The work is on branch ${job.worktree.branch} in ${job.repo}.`, ...(files0(l) ? {} : { unmerged: { why: l.why, branch: job.worktree.branch, repo: job.repo } }) };
       const steps = [`merged into ${l.branch}`];
       try {
-        if (job.landOnly) return { ok: true, text: `Applied: ${steps[0]}; not pushed or deployed (you chose ${job.lane === 'fix' ? 'Apply only' : 'Merge only'}).` };
+        if (job.landOnly) return { ok: true, landed: true, text: `Applied: ${steps[0]}; not pushed or deployed (you chose ${job.lane === 'fix' ? 'Apply only' : 'Merge only'}).` };
         if (p.push && job.plan?.ship?.push !== false) steps.push(await push(job, l));
-        if (job.plan?.ship?.deploy === false || p.kind === 'land') return { ok: true, text: `Shipped: ${steps.join('; ')}.${p.note ? ` ${p.note}` : ''}` };
-        if (p.kind === 'compose') { const d = await deployCompose(job, p); return { ok: d.ok, text: `${d.ok ? 'Shipped' : 'Shipping failed'}: ${[...steps, d.text].join('; ')}.` }; }
+        if (job.plan?.ship?.deploy === false || p.kind === 'land') return { ok: true, landed: true, text: `Shipped: ${steps.join('; ')}.${p.note ? ` ${p.note}` : ''}` };
+        if (p.kind === 'compose') { const d = await deployCompose(job, p); return { ok: d.ok, landed: true, text: `${d.ok ? 'Shipped' : 'Shipping failed'}: ${[...steps, d.text].join('; ')}.` }; }
         if (p.kind === 'neon') {
           const n = await prepareNeon(job, l);
-          if (!n.ok || n.noDeploy) return { ok: n.ok, text: `${n.ok ? 'Shipped' : 'Shipping stopped'}: ${[...steps, n.text].join('; ')}.` };
-          return { ok: true, text: steps.join('; '), swap: n.swap };
+          if (!n.ok || n.noDeploy) return { ok: n.ok, landed: true, text: `${n.ok ? 'Shipped' : 'Shipping stopped'}: ${[...steps, n.text].join('; ')}.` };
+          return { ok: true, landed: true, text: steps.join('; '), swap: n.swap };
         }
-        return { ok: false, text: `${steps.join('; ')}; then stopped: unknown ship profile ${p.kind}.` };
-      } catch (e) { return { ok: false, text: `${steps.join('; ')}; then stopped: ${e.message}.` }; }
+        return { ok: false, landed: true, text: `${steps.join('; ')}; then stopped: unknown ship profile ${p.kind}.` };
+      } catch (e) { return { ok: false, landed: true, text: `${steps.join('; ')}; then stopped: ${e.message}.` }; }
     },
     // Restart Neon onto the new image, detached on the host so it outlives this Neon. If the new Neon doesn't come up
     // (running and "neon listening") within ~90 s, the host puts the old image back.

@@ -2,10 +2,12 @@ import { mcpCall } from '../../home/mcp.mjs';
 import { redact } from '../../policy/policy.mjs';
 import { bad, trunc } from '../util.mjs';
 
-export function register({ upstreams, tools, approve, log, upToken }) {
+export function register({ upstreams, boardInChats = false, tools, approve, log, upToken }) {
   // ---- everything that lives behind another MCP server: same names for every assistant, credentials held here
   // An upstream's token is a string, or a function that returns a fresh one (OAuth, gateway/oauth-upstream.mjs); null means nobody has signed in yet.
-  const up = Object.entries(upstreams ?? {});
+  // The Job Board's tools are not given to chats: a project's checklist took its place (tools/checklist.mjs). Neon's own code still
+  // reads the Board directly (Home, plans, pipeline records).
+  const up = Object.entries(upstreams ?? {}).filter(([server]) => server !== 'board' || boardInChats);
   for (const [server, cfg] of up) {
     for (const t of cfg.tools) {
       if (tools.has(t.name)) { console.log(`gateway: ${server}: tool ${t.name} skipped, Neon already has a tool by that name`); continue; } // an attached server never replaces one of Neon's own

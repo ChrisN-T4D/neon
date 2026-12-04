@@ -18,15 +18,70 @@
 //   GET   /projects/ID/chat             its own conversation: the session id (stream it at /sessions/<id>/stream) and status
 //   POST  /projects/ID/chat             send a message to it: { text, runner? } (owner only)
 //   POST  /projects/ID/chat/cancel      stop its running turn (owner only)
-//   GET   /projects/ID/wherewasi        its "Where was I" notes and checklist, read from the repo or the notes folder (core/projects/wherewasi.mjs; owner only)
+//   GET   /projects/ID/next             its checklist, the Next pane (core/projects/checklist.mjs; owner only): Now, tasks, Later, Done,
+//                                       the plan and log, and the builds under way
+//   POST  /projects/ID/next             change it (owner only): { action: add|tick|edit|move|remove|now|build, ref, text, list, to, done }
 import { NEXT } from './next.mjs';
 import { findMockup } from '../mockups.mjs';
+import { addItem, editItem, moveItem, removeItem, sameText, setDone, setNow, cleanText } from '../../projects/checklist.mjs';
 
 const EDITABLE = ['name', 'aliases', 'status', 'local', 'home', 'folders', 'otherRepos', 'board', 'goals', 'mockups', 'note'];
 const pick = (b) => Object.fromEntries(EDITABLE.filter((k) => b && Object.hasOwn(b, k)).map((k) => [k, b[k]]));
 const brief = (p) => ({ id: p.id, name: p.name, status: p.status, local: p.local, home: p.home, aliases: p.aliases });
 
-export async function projectsRoutes({ projects, projectSessions, projectRouting, projectState, projectGrants, projectPreviews, projectNotes, webDir, mockupsDir, json, body }, { req, res, parts, who }) {
+const OVER = new Set(['done', 'failed', 'cancelled', 'stopped']);
+const LIST_NAMES = { tasks: 'Tasks', later: 'Later' };
+
+// The Next pane: the checklist, plus which of its lines have a build under way and whether a build can be started from here.
+function nextPane({ checklists, checklistKeeper, pipeline, pipelineChat, projectSessions, buildDevice }) {
+  const jobs = () => pipeline?.control?.list?.() ?? [];
+  const whyNotBuild = (p) => (!pipelineChat ? 'The build pipeline is not running on this Neon.' : p.status === 'archived' ? 'This project is archived.' : p.home.device !== buildDevice ? `Builds run on ${buildDevice}; this project lives on ${p.home.device}.` : null);
+  const builds = (p) => {
+    const byId = new Map(jobs().map((j) => [j.id, j]));
+    const out = (checklistKeeper?.running(p.id) ?? []).map((b) => ({ ...b, state: byId.get(b.jobId)?.state ?? null })).filter((b) => !OVER.has(b.state));
+    for (const j of byId.values()) if (!OVER.has(j.state) && j.projectId === p.id && j.request?.task && !out.some((b) => b.jobId === j.id)) out.push({ jobId: j.id, task: j.request.task, label: j.request.task, state: j.state });
+    return out;
+  };
+  const view = async (p, v = null) => {
+    let list = v;
+    if (!list) { try { list = await checklists.view(p.id, { maxAgeMs: 4000 }); } catch (e) { list = { id: p.id, name: p.name, error: String(e.message).slice(0, 300), exists: false, now: '', goal: '', tasks: [], later: [], done: [], plan: [], recent: [] }; } }
+    const why = whyNotBuild(p);
+    return { ...list, builds: builds(p), canBuild: !why, ...(why ? { buildNote: why } : {}) };
+  };
+  async function build(p, ref, who) {
+    const why = whyNotBuild(p); if (why) throw Object.assign(new Error(why), { status: 409 });
+    const v = await checklists.view(p.id);
+    const item = v.tasks.find((t) => t.section === ref?.section && t.text === ref?.text && t.n === (Number(ref?.n) || 0));
+    if (!item) throw Object.assign(new Error('that task is no longer open: it was changed somewhere else'), { status: 409 });
+    if (builds(p).some((b) => b.task && sameText(b.task, item.text))) throw Object.assign(new Error('That task already has a build under way.'), { status: 409 });
+    const mgr = projectSessions?.get(p.id) ?? null;
+    const what = `${item.text}${item.note ? `\n\n${item.note}` : ''}\n\n(Project ${p.name}: work in the repo ${p.home.path} on ${p.home.device}.)`;
+    return pipelineChat.command('job', what, who.user, { session: mgr?.session ?? 'main', repo: p.home.path, projectId: p.id, local: !!p.local || !!mgr?.isStudent, task: item.text });
+  }
+  const starting = new Set(); // one start per line at a time: a second tap while Herdr is still opening is refused
+  async function act(p, b, who) {
+    const by = who.user, ref = b?.ref;
+    const change = (fn) => checklists.change(p.id, fn, { by });
+    const list = (v, fallback) => { if (v == null || v === '') return fallback; const n = LIST_NAMES[String(v).toLowerCase()]; if (!n) throw new Error('list is tasks or later'); return n; };
+    if (b?.action === 'add') { const text = cleanText(b.text), to = list(b.list, 'Tasks'); if (!text) throw new Error('Say what the task is.'); return view(p, await change((t) => addItem(t, to, text))); }
+    if (b?.action === 'tick') return view(p, await change((t) => setDone(t, ref, b.done !== false)));
+    if (b?.action === 'edit') { const v = await change((t) => editItem(t, ref, b.text)); checklistKeeper?.renamed(p.id, ref.text, cleanText(b.text)); return view(p, v); }
+    if (b?.action === 'move') { const to = list(b.to, null); if (!to) throw new Error('say where to move it: tasks or later'); return view(p, await change((t) => moveItem(t, ref, to))); }
+    if (b?.action === 'remove') return view(p, await change((t) => removeItem(t, ref)));
+    if (b?.action === 'now') return view(p, await change((t) => setNow(t, b.text)));
+    if (b?.action === 'build') {
+      const key = `${p.id}\n${ref?.text}`;
+      if (starting.has(key)) throw Object.assign(new Error('That build is already starting.'), { status: 409 });
+      starting.add(key);
+      try { const job = await build(p, ref, who); await checklistKeeper?.settled(job); return { ...(await view(p)), job }; } finally { starting.delete(key); }
+    }
+    throw new Error('action is add, tick, edit, move, remove, now or build');
+  }
+  return { view, act };
+}
+
+export async function projectsRoutes(ctx, { req, res, parts, who }) {
+  const { projects, projectSessions, projectRouting, projectState, projectGrants, projectPreviews, checklists, webDir, mockupsDir, json, body } = ctx;
   if (parts[0] !== 'projects') return NEXT;
   if (!projects) return json(res, 404, { error: 'the project registry is not running' });
   const read = req.method === 'GET', owner = who.kind === 'ui';
@@ -66,10 +121,13 @@ export async function projectsRoutes({ projects, projectSessions, projectRouting
       const pv = projectPreviews?.get(p.id) ?? { diagram: null, show: null }, mockups = p.mockups.filter((m) => findMockup({ webDir, mockupsDir }, m));
       return json(res, 200, { id: p.id, diagram: pv.diagram, show: pv.show?.kind === 'mockup' && !mockups.includes(pv.show.name) ? null : pv.show, mockups });
     }
-    if (parts[2] === 'wherewasi' && read) {
-      if (!owner) return json(res, 403, { error: 'a project\'s notes are for the signed-in user only' });
-      if (!projectNotes) return json(res, 404, { error: 'project notes are not running' });
-      return json(res, 200, await projectNotes(p.id));
+    if (parts[2] === 'next' && !parts[3]) {
+      if (!owner) return json(res, 403, { error: 'a project\'s checklist is for the signed-in user only' });
+      if (!checklists) return json(res, 404, { error: 'checklists are not running' });
+      const pane = (ctx.nextPane ??= nextPane(ctx));
+      if (read) return json(res, 200, await pane.view(p));
+      if (req.method === 'POST') return json(res, 200, await pane.act(p, await body(req, 20000), who));
+      return json(res, 405, { error: 'method not allowed' });
     }
     if (parts[2] === 'state' && read) { if (!projectState) return json(res, 404, { error: 'project state is not running' }); return json(res, 200, { id: p.id, text: await projectState(p.id) }); }
     if (parts[2] === 'chat') {
