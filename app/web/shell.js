@@ -92,15 +92,14 @@
 
   // ---- Money Matters (module): the finance app on its own address, in a frame. Money Matters signs people in itself, through Authelia, and Authelia's client for it needs
   // the SECOND factor. Authelia refuses to show its own pages inside a frame, so when this browser's Authelia session has no second factor yet the frame can only fail.
-  // Neon asks first (/sso-status?app=money), says so, and points at a new tab where the sign-in can finish; coming back to this window checks again and reloads the frame.
-  // Once Money Matters has its own session (it keeps one) the frame needs none of this, so the note never blocks the frame.
+  // Neon asks (/sso-status?app=money) so that coming back to this window after signing in can reload the frame.
+  // Once Money Matters has its own session (it keeps one) the frame needs none of this, and Neon cannot see into the frame to know which it is. So the note is
+  // the same plain advice either way, never an error: a missing second factor here does not mean the frame has failed.
   const MONEY_NOTE = 'Asked to sign in? Click “Sign in with Authelia”. If that shows a blank or refused page, press “Open in a tab ↗”, sign in there once, and come back: this reloads by itself.';
-  const MONEY_NOTE_ENDED = 'Your Authelia sign-in does not cover Money Matters yet: it needs your second factor, which Authelia cannot ask for inside this frame. Press “Open in a tab ↗”, sign in there once, and come back: this reloads by itself.';
   let moneyFrame = null, moneyNote = null, moneyOpen = null, moneyCovered = null; // moneyCovered: does this browser's Authelia session cover Money Matters? true / false / null (cannot tell)
   async function checkMoney() {
     if (!moneyFrame) return;
     const ok = await window.neonSso?.status('money'), was = moneyCovered; moneyCovered = ok === true || ok === false ? ok : null;
-    moneyNote.textContent = moneyCovered === false ? MONEY_NOTE_ENDED : MONEY_NOTE; moneyNote.classList.toggle('warn', moneyCovered === false); moneyOpen.classList.toggle('primary', moneyCovered === false);
     if (was === false && moneyCovered === true) moneyFrame.src = moneyFrame.dataset.url; // they signed in in the other tab: show Money Matters now
   }
   function showMoney() {
