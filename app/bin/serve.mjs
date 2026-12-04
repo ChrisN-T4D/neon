@@ -27,6 +27,7 @@ import { createIntake } from '../core/pipeline/intake.mjs';
 import { createRecords } from '../core/pipeline/records.mjs';
 import { createRegistry } from '../core/projects/registry.mjs';
 import { createProjectState } from '../core/projects/state.mjs';
+import { createWherewasi } from '../core/projects/wherewasi.mjs';
 import { createProjectRouting } from '../core/projects/routing.mjs';
 import { createProjectFence } from '../core/projects/fence.mjs';
 import { createProjectGrants } from '../core/projects/grants.mjs';
@@ -665,6 +666,7 @@ const documentChat = WB ? ({ publish, history, session, user, path, dir, mintTok
 // One project's own conversation (core/projects/sessions.mjs): its own state, working folder, event log, model threads and tool tokens, and a
 // project-state block built from git and Neon's records before every turn (core/projects/state.mjs).
 const projectState = createProjectState({ registry: projects, devices, jobs: () => pipelineControl?.list() ?? [], goals, grants: { status: (id) => projectGrants?.status(id) ?? { on: false } } });
+const projectNotes = createWherewasi({ registry: projects, devices });
 const projectChat = ({ publish, history, session, project, dir, mintToken }) => {
   mkdirSync(`${dir}/cwd`, { recursive: true });
   let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
@@ -714,7 +716,7 @@ srv = createSessionServer({ onPublish: phoneApprovals, phonePair, phoneStatus, p
     return wanted;
   } },
   dismissals, home: () => buildHome({ sources, dismissed: dismissals, onTimings: logSlowHome }), plans: createPlansBoard({ store: goals, board: upstreams.board?.tools.length ? (name, args) => boardMcp(name, args, 20000) : null, audit }), homeWarmMs: 60000, oidc, chat, documentChat, proxies, stageBrowser: browser, actions, asks, gateway, nodes: hub, pairing, ssoCheck, uiConfig: { boardUrl: upstreams.board?.tools.length ? (process.env.NEON_BOARD_URL || '') : '', writing: !!WB, grading: !!WB && addon('grading'), moneyMattersUrl: addon('moneyMatters') ? MM_URL : '',
-    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, pipeline: { ...pipelineRunner.mcp, control: pipelineControl, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
+    cad: addon('cad') && !!config.modules?.cad?.device, rentalUrl, devApps: dev.apps.map(({ id, label }) => ({ id, label })) }, webDir: new URL('../web/', import.meta.url).pathname, mockupsDir: `${WORKSPACE}/mockups`, projects, projectChat, projectRouting, projectState, boardCard, projectGrants, projectNotes, pipeline: { ...pipelineRunner.mcp, control: pipelineControl, store: pipelineStore, quota: pipelineQuota, engineDown: async () => ({ ...(await pipelineQuota.downMap(pipelineStore.get().config.quota)), ...Object.fromEntries(rr.info.filter((r) => !r.ok).map((r) => [({ 'claude-code': 'claude', 'direct-local': 'local' })[r.id] ?? r.id, r.reason])) }), intake: pipelineIntake, decider: pipelineDecider, intakeModeFile: `${CFG}/pipeline-intake.json`,
     // Settings > Intake: real messages labelled by the owner, to check the decider before it routes anything (core/pipeline/intake-labels.mjs).
     intakeLabels: createIntakeLabels({ chatLog: `${DATA}/main.jsonl`, file: `${DATA}/pipeline/intake-labels.json`, decide: pipelineDecider ? (text, o) => pipelineDecider.decide(text, o) : pipelineIntake ? (text, o) => pipelineIntake.decide(text, o) : null, log: (m) => console.log(m) }),
     // The brainstorm lane (core/pipeline/brainstorm.mjs): engines on pipeline keys, the local model for Strata turns, the decider for "build it" and

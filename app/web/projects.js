@@ -1,7 +1,7 @@
 'use strict';
 // The Projects tab (docs/NEON-PROJECTS-PLAN.md, phase 2). Browser-style tabs, one per open project (a project is one repo: core/projects/registry.mjs).
 // Each tab is that project's own conversation (the chat panel docks into the left column and shows the project's session: web/overlay.js
-// asks window.neonActiveProject() which one) beside panes for its Work (pipeline jobs, their steps and waiting cards), Repo (the same state
+// asks window.neonActiveProject() which one) beside panes for its Work (its "Where was I" notes and checklist, pipeline jobs, their steps and waiting cards), Repo (the same state
 // block the model gets, and its working copies), Preview (the outline and mockups its conversation shows there), Notes (its Board, sticky notes only) and Terminal.
 // Closing a tab only hides it; its jobs keep running. Which tabs are open is remembered on this device.
 // On a phone (under 1000px) the tab strip gives way to a switcher (the current project; a sheet lists the open ones) and one segment shows at a
@@ -111,6 +111,46 @@
     const p = byId(st.active), cur = st.pane[st.active] ?? 'work', waiting = p ? jobsOf(p.id).filter((j) => j.card && !ENDED.includes(j.state)).length : 0;
     panebar.replaceChildren(...PANES.map(([k, label]) => el('button', { type: 'button', 'data-k': k, 'aria-pressed': String(k === cur), text: k === 'work' && waiting ? `${label} · ${waiting}` : label, onclick: () => { st.pane[st.active] = k; save(); paintPanebar(); paintPane(); } })));
   }
+  // Where was I: the project's notes and checklist, read from the file herdr agents keep (core/projects/wherewasi.mjs). The Work pane is
+  // repainted often, so the last read is drawn at once and the file is read again only when that is 15 s old. Read only.
+  const notes = {}; // project id -> { data, error, at, all }
+  function notesBox(p) {
+    const n = notes[p.id] ?? (notes[p.id] = { data: null, error: null, at: 0, all: false });
+    const box = el('section', { class: 'pj-ww', 'aria-label': 'Where was I' });
+    drawNotes(box, n);
+    if (Date.now() - n.at > 15000) {
+      n.at = Date.now();
+      get(`/projects/${encodeURIComponent(p.id)}/wherewasi`).then((d) => { n.data = d; n.error = d.error ?? null; }, (e) => { n.error = e.message; })
+        .then(() => { const now = paneEl?.querySelector('.pj-ww'); if (st.active === p.id && now) drawNotes(now, n); });
+    }
+    return box;
+  }
+  function drawNotes(box, n) {
+    const d = n.data, head = (...extra) => el('div', { class: 'pj-head' }, el('h3', { text: 'Where was I' }), ...extra);
+    if (n.error) { box.replaceChildren(head(), el('p', { class: 'pj-muted', text: `Could not read the notes: ${n.error}` })); return; }
+    if (!d) { box.replaceChildren(head(), el('p', { class: 'pj-muted', text: 'Reading the notes…' })); return; }
+    if (!d.file) { box.replaceChildren(head(), el('p', { class: 'pj-muted' }, 'No notes yet. They show here from ', el('span', { class: 'pj-mono', text: d.notesFile }), ', or from .herdr/wherewasi.md or WHEREWASI.md in the repo.')); return; }
+    const row = (it) => el('li', { class: `pj-ww-${it.kind}${it.done ? ' done' : ''}`, style: it.depth ? `margin-left:${it.depth * 18}px` : null },
+      it.kind === 'text' ? null : el('span', { class: 'pj-ww-mark', 'aria-label': it.kind === 'task' ? (it.done ? 'done' : 'open') : null, text: it.kind === 'task' ? (it.done ? '☑' : '☐') : '•' }), el('span', { class: 'grow', text: it.text }));
+    const block = (title, items, cls = '') => [title ? el('h4', { text: title }) : null, el('ul', { class: `pj-ww-list ${cls}` }, items.map(row))];
+    const named = (s) => s.title.trim().toLowerCase();
+    const parts = [];
+    if (n.all) for (const s of d.sections) parts.push(...block(s.title, s.items));
+    else {
+      for (const s of d.sections) {
+        if (named(s) === 'now') parts.push(...block('Now', s.items, 'now'));
+        else if (named(s) !== 'log') {
+          const tasks = s.items.filter((i) => i.kind === 'task'), open = tasks.filter((i) => !i.done);
+          if (open.length) parts.push(...block(`${s.title || 'To do'} · ${tasks.length - open.length}/${tasks.length} done`, open));
+        }
+      }
+      const log = d.sections.find((s) => named(s) === 'log');
+      if (log?.items.length) parts.push(...block('Recently', log.items.slice(0, 5), 'log'));
+    }
+    box.replaceChildren(head(el('button', { class: 'pj-btn', type: 'button', 'aria-pressed': String(n.all), text: n.all ? 'Show less' : 'Show everything', onclick: () => { n.all = !n.all; drawNotes(box, n); } })),
+      ...(parts.filter(Boolean).length ? parts.filter(Boolean) : [el('p', { class: 'pj-muted', text: 'Nothing open in these notes.' })]),
+      el('p', { class: 'pj-muted pj-mono', text: d.file.replace(/^\/home\/[^/]+/, '~') }));
+  }
   const stepClass = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing'].includes(s.state) ? 'doing' : s.state === 'failed' ? 'stuck' : '');
   function workPane(p) {
     const js = jobsOf(p.id).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -166,7 +206,7 @@
     paneEl.classList.remove('frame');
     const p = byId(st.active); if (!p) { paneEl.replaceChildren(); return; }
     const k = st.pane[p.id] ?? 'work';
-    if (k === 'work') { const g = el('div', { class: 'pj-row pj-grant' }, el('span', { class: 'grow pj-muted', text: 'Repo grant…' })); paneEl.replaceChildren(g, ...workPane(p)); grantBox(p, g); }
+    if (k === 'work') { const g = el('div', { class: 'pj-row pj-grant' }, el('span', { class: 'grow pj-muted', text: 'Repo grant…' })); paneEl.replaceChildren(g, notesBox(p), ...workPane(p)); grantBox(p, g); }
     else if (k === 'repo') repoPane(p, paneEl);
     else if (k === 'preview') previewPane(p);
     else if (k === 'notes') paneEl.replaceChildren(...(BOARD !== '/' && p.board.length ? framePane(`${BOARD}projects/${encodeURIComponent(p.board[0])}`, `${p.name} Board notes`) : [el('p', { class: 'pj-muted', text: 'This project has no Board notes.' })]));

@@ -531,3 +531,23 @@
   .pj-body { padding: 2px 4px 4px; gap: 4px; }
   .pj-picker { left: 12px !important; width: calc(100vw - 24px); }
 }
+
+/* Where was I (core/projects/wherewasi.mjs), at the top of the Work pane. */
+.pj-ww {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.pj-ww .pj-head h3 { flex: 1; margin: 0; }
+.pj-ww h4 { margin: 4px 0 0; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.pj-ww p { margin: 0; }
+.pj-ww-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.pj-ww-list li { display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.pj-ww-list .grow { flex: 1; min-width: 0; }
+.pj-ww-list.now { font-size: 15px; font-weight: 600; }
+.pj-ww-list.log, .pj-ww-list li.done { color: var(--muted); }
+.pj-ww-list li.done .grow { text-decoration: line-through; }
