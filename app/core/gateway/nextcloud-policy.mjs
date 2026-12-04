@@ -23,7 +23,8 @@ export function ncSafePaths(file = SAFE_FILE) {
 }
 const under = (p, q) => p === q || p.startsWith(q + '/');
 const dotdot = (path) => String(path ?? '').replace(/\\/g, '/').split('/').includes('..'); // checked on the RAW path: norm() would resolve it away
-export const isNcSafe = (path, safe = ncSafePaths()) => !dotdot(path) && safe.some((s) => under(norm(path), norm(s.path)));
+// An entry with listOnly opens one folder for listing (names, never contents); every other entry covers the path and everything under it.
+export const isNcSafe = (path, safe = ncSafePaths()) => !dotdot(path) && safe.some((s) => !s.listOnly && under(norm(path), norm(s.path)));
 // Why a path can't be marked safe (null when it can): it must be inside a private folder, and strictly below its top.
 export function ncSafeProblem(path, folders = ncStudentFolders()) {
   const p = norm(path);
@@ -48,6 +49,23 @@ export function unmarkNcSafe(path, file = SAFE_FILE) {
 // True when `path` is inside (or is) a protected folder and not marked safe. Listing the root or a parent of one is fine: it shows folder names, not contents.
 export const isNcStudent = (path, folders = ncStudentFolders(), safe = ncSafePaths()) => {
   const p = norm(path); if (dotdot(path)) return true;
-  if (safe.some((x) => under(p, norm(x.path)))) return false;
+  if (safe.some((x) => !x.listOnly && under(p, norm(x.path)))) return false;
   return folders.some((f) => under(p, norm(f)));
 };
+export const isNcListable = (path, folders = ncStudentFolders(), safe = ncSafePaths()) => !isNcStudent(path, folders, safe) || (!dotdot(path) && safe.some((x) => x.listOnly && norm(x.path) === norm(path)));
+export function markNcListable(path, { by = 'owner' } = {}, file = SAFE_FILE, now = Date.now) {
+  if (!String(path ?? '').trim() || dotdot(path)) throw Object.assign(new Error('give the full Nextcloud folder path'), { status: 400 });
+  const list = ncSafePaths(file).filter((x) => norm(x.path) !== norm(path));
+  list.push({ path: String(path).trim(), listOnly: true, why: 'listing allowed (names only)', by: String(by), at: new Date(now()).toISOString() });
+  mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(list, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
+  return list;
+}
+// The list of private folders itself, edited by the signed-in user in Settings > Gateway rules.
+export function setNcPrivate(path, on, file = FILE) {
+  const p = String(path ?? '').trim().replace(/\/+$/, '');
+  if (!p.startsWith('/') || p.length > 300 || p === '' || dotdot(p) || /[\u0000-\u001f]/.test(p)) throw Object.assign(new Error('give a full Nextcloud folder path, like /Grading'), { status: 400 });
+  const list = ncStudentFolders(file).filter((x) => norm(x) !== norm(p));
+  if (on) list.push(p);
+  mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(list, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
+  return list;
+}

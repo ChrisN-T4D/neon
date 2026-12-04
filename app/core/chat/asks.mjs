@@ -40,9 +40,10 @@ export function createExecutor({ actions, ha, board = null, boardProjects = asyn
       const d = def[type]; if (!d) bad(`unknown action '${type}'. Known: ${Object.keys(def).join(', ')}`);
       const o = d.check(args ?? {});
       if (type === 'board_create_card') { const known = await boardProjects(); if (known && !known.some((p) => p === o.project || p.toLowerCase() === o.project.toLowerCase())) bad(`unknown Board project '${o.project}'. Known: ${known.join(', ')}`); }
-      return { args: o, say: d.say(o) };
+      const alt = d.alt?.(o) ?? null; // a second way to say yes, worded by the shell ("Always: not student data")
+      return { args: o, say: d.say(o), ...(alt ? { alt: String(alt).slice(0, 60) } : {}) };
     },
-    async run(type, args, who) { const d = def[type]; const r = await d.run(args, who); return typeof r === 'string' ? r.slice(0, 6000) : 'done'; },
+    async run(type, args, who, opts) { const d = def[type]; const r = await d.run(args, who, opts); return typeof r === 'string' ? r.slice(0, 6000) : 'done'; },
   };
 }
 
@@ -73,11 +74,16 @@ export class Asks {
   // A new turn for this engine in this session (or Stop): its old cards stay open and can still be answered, but they no longer block it.
   release(runner, session = 'main') { for (const [id, h] of this.#held) if (h.runner === runner && h.session === session) this.#held.delete(id); }
   #save() { const keep = Object.entries(this.items).sort((a, b) => a[1].at - b[1].at).slice(-200); this.items = Object.fromEntries(keep); const temp=this.file+'.tmp'; writeFileSync(temp,JSON.stringify(this.items),{flush:true}); renameSync(temp,this.file); }
-  open() { return Object.entries(this.items).filter(([, a]) => a.status === 'open').map(([id, a]) => ({ id, kind: a.kind, question: a.question, at: a.at, session: a.session ?? 'main', ...(a.kind === 'approval' ? { mode: modeOf(a.type), expires: a.expires } : {}) })); }
+  open() { return Object.entries(this.items).filter(([, a]) => a.status === 'open').map(([id, a]) => ({ id, kind: a.kind, question: a.question, at: a.at, session: a.session ?? 'main', ...(a.kind === 'approval' ? { mode: modeOf(a.type), ...(a.alt ? { alt: a.alt } : {}), expires: a.expires } : {}) })); }
   // What a caller may know about one card without the held arguments: used to decide whether a phone notification may approve it. null = no such card.
   peek(id) { const a = this.items[id]; return a ? { kind: a.kind, status: a.status, ...(a.kind === 'approval' ? { type: a.type, mode: modeOf(a.type), expires: a.expires } : {}) } : null; }
   // The card's own words (the first line the user saw), for a notice that has to say which card it is about. null = no such card.
   questionOf(id) { const a = this.items[id]; return a ? String(a.question ?? '') : null; }
+  // The newest card of one conversation that waits on a private-data override, for an "override" the user TYPES (server/routes/chat.mjs).
+  privateCard(session = 'main') {
+    const hit = Object.entries(this.items).filter(([, a]) => a.status === 'open' && a.kind === 'approval' && !this.#expired(a) && (a.session ?? 'main') === session && a.args?.args?.studentOverride).sort((x, y) => y[1].at - x[1].at)[0];
+    return hit ? { id: hit[0], alt: hit[1].alt ?? null } : null;
+  }
   // How a card was settled ("Approved", "Denied", "Expired, denied", ...), for the Auto Review shadow log. null = no such card or still open.
   answerOf(id) { const a = this.items[id]; return a && a.status === 'answered' ? String(a.answer ?? '') : null; }
   // Past its expiry (cards saved before expiries existed never expire).
@@ -94,14 +100,14 @@ export class Asks {
   }
 
   async buildApproval(args, who) {
-    const { args: clean, say } = await this.executor.prepare(args.type, args.args);
+    const { args: clean, say, alt = null } = await this.executor.prepare(args.type, args.args);
     const reason = args.reason == null ? '' : str(args.reason, 'reason', 0, 300);
     this.#assertFree(who); // after the await above: the check and the hold below happen in one synchronous step
     const id = `ask-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const question = say[0];
     const at = this.now();
-    this.items[id] = { kind: 'approval', question, details: say.slice(1), type: args.type, args: clean, status: 'open', at, expires: at + EXPIRY_MS, runner: RUNNER_OF[who.user] ?? null, asker: Asks.#asker(who), session: Asks.session(who), followUp: this.executor.followUp(args.type) }; this.#save(); this.#hold(id, who, 'approval');
-    return this.#event('ask.question', { askId: id, kind: 'approval', question, options: ['Approve', 'Deny'], mode: modeOf(args.type), expires: at + EXPIRY_MS, ...(say.length > 1 ? { details: say.slice(1) } : {}), ...(reason ? { reason } : {}) }, { kind: 'agent', id: who.user, class: who.class }, id);
+    this.items[id] = { kind: 'approval', question, details: say.slice(1), type: args.type, args: clean, ...(alt ? { alt } : {}), status: 'open', at, expires: at + EXPIRY_MS, runner: RUNNER_OF[who.user] ?? null, asker: Asks.#asker(who), session: Asks.session(who), followUp: this.executor.followUp(args.type) }; this.#save(); this.#hold(id, who, 'approval');
+    return this.#event('ask.question', { askId: id, kind: 'approval', question, options: ['Approve', ...(alt ? [alt] : []), 'Deny'], ...(alt ? { alt } : {}), mode: modeOf(args.type), expires: at + EXPIRY_MS, ...(say.length > 1 ? { details: say.slice(1) } : {}), ...(reason ? { reason } : {}) }, { kind: 'agent', id: who.user, class: who.class }, id);
   }
 
   // The user's decision. Returns the ask.answer event, plus a follow-up message for the assistant when it needs the answer (questions).
@@ -113,15 +119,18 @@ export class Asks {
     const actor = { kind: 'user', id: person }; let data, full = '';
     try {
       if (a.kind === 'approval') {
+        const alt = choice === 'Alt' && !!a.alt; // the card's second yes
+        if (alt) choice = 'Approve';
         if (choice !== 'Approve' && choice !== 'Deny') throw bad('choose Approve or Deny');
         if (choice === 'Deny') data = { askId: id, text: 'Denied', choice, outcome: 'denied' };
         else {
           // Persist approval before performing any side effect.
-          a.decision={choice:'Approve',person,at:this.now()}; a.execution='registered'; a.answer='Approved'; this.#save();
+          const said = alt ? `Approved (${a.alt})` : 'Approved';
+          a.decision={choice:'Approve',person,at:this.now(),...(alt?{alt:true}:{})}; a.execution='registered'; a.answer=said; this.#save();
           if(onRegistered) await onRegistered({event:this.#event('ask.answer',{askId:id,text:'Approval saved; execution pending',choice:'Approve',outcome:'approved'},actor,'approved-'+id),session:a.session??'main',type:a.type,args:a.args});
           await new Promise(resolve=>setImmediate(resolve));
           a.execution='started'; this.#save();
-          try { const result = await this.executor.run(a.type, a.args, person); full = result; data = { askId: id, text: 'Approved', choice, outcome: 'done', result: String(result).slice(0, 300) }; } catch (e) { full = String(e.message || e); data = { askId: id, text: 'Approved, but it failed', choice, outcome: 'error', result: full.slice(0, 200) }; } }
+          try { const result = await this.executor.run(a.type, a.args, person, alt ? { alt: true } : undefined); full = result; data = { askId: id, text: said, choice, outcome: 'done', result: String(result).slice(0, 300) }; } catch (e) { full = String(e.message || e); data = { askId: id, text: 'Approved, but it failed', choice, outcome: 'error', result: full.slice(0, 200) }; } }
       } else {
         const answer = choice != null ? str(choice, 'choice', 1, 200) : str(text, 'text', 1, 2000);
         if (choice != null && !(a.options ?? []).includes(answer)) throw bad('that is not one of the options');

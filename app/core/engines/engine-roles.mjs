@@ -22,7 +22,7 @@ import { localModel } from '../config/index.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isValidModelName } from './runners/types.mjs';
-import { classify, detectJobs, hardWhy, looksStudent, mentionsJob, normJob, studentMarker } from '../chat/jobs.mjs';
+import { classify, detectJobs, hardWhy, looksStudent, mentionsJob, normJob, studentFlag, studentMarker } from '../chat/jobs.mjs';
 
 export const ENGINES = ['claude', 'codex', 'opencode', 'qwen', 'agy'];
 export const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', qwen: 'Qwen', agy: 'Antigravity' };
@@ -191,8 +191,9 @@ export const ownerRole = (config) => config.roles.find((r) => r.name.toLowerCase
 
 // Pure. Decides the ROLE for a piece of work; explicit picks, the cloud flag and availability are the caller's (they differ for chat and cards).
 // Returns { role, engine, model, klass, source: 'student' | 'role' | 'default', reason, job? }. engine 'auto' = the surface default says "decide as before".
-export function resolveRole({ surface = 'chat', text = '', config = defaultConfig(), student = false }) {
-  if (student || (surface === 'chat' ? studentMarker(text) : looksStudent(text))) {
+// cleared: the user was asked about this message and said it holds no student data, so only their own [student] mark still counts.
+export function resolveRole({ surface = 'chat', text = '', config = defaultConfig(), student = false, cleared = false }) {
+  if (student || (surface === 'chat' ? (cleared ? studentFlag(text) : studentMarker(text)) : looksStudent(text))) {
     return { role: 'private', engine: LOCAL_AGENT, model: LOCAL_MODEL, klass: 'local', source: 'student', reason: 'student data stays on the private model; the role table cannot move it' };
   }
   const m = matchRole(text, config), hard = classify(text) === 'hard';

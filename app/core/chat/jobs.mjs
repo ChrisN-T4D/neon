@@ -32,6 +32,7 @@ export function hardWhy(text) {
 // Live chat only: the user is present and can flag a segment (/student), so ordinary words like "student data" in what they type do NOT reroute or tag the turn (talking ABOUT the guard tripped it).
 // Only an explicit marker, FERPA or a gradebook does. Cards keep the wider looksStudent: nobody is there to say what a card is about.
 export const studentMarker = (text) => /\bferpa\b|\bgradebooks?\b|(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? ''));
+export const studentFlag = (text) => /(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? '')); // the user's own mark, as opposed to a word we guess from
 export const looksStudent = (text) => /\bferpa\b|\bgradebooks?\b|\bstudent[- ](data|work|names?|submissions?|records?|papers?|essays?|grades?|files?|info\w*)\b|(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? ''));
 
 // ---- kinds of work (the vocabulary a role's `jobs` list is matched against) ----

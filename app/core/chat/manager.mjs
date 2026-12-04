@@ -217,7 +217,7 @@ export class ChatManager {
 
   // internal: a message the shell itself sends on the user's behalf (the answer to a card). It is not a Writing chat message, so it is not copied to the document.
   // notice: a message Neon itself queued (a Board report, the note after a restart), not one a person typed; it does not count as the user speaking (lastHumanAt).
-  async send(text, { user = 'owner', runner: want, voice = false, clientContext = null, document = null, attachments: attIds = [], internal = false, notice = false, note = null } = {}) { // note: a private line for the engine only (live intake's guess), never shown
+  async send(text, { user = 'owner', runner: want, voice = false, clientContext = null, document = null, attachments: attIds = [], internal = false, notice = false, note = null, notStudent = false } = {}) { // note: a private line for the engine only (live intake's guess), never shown
     if (attIds?.length && !this.attachments) throw Object.assign(new Error('attachments are not enabled'), { status: 400 });
     // The two kinds of chat never mix: the main chat refuses a document, a document session refuses any other document than its own.
     if (document != null && !this.binding) throw Object.assign(new Error('Document messages belong to that document\'s own Neon session, not the main chat.'), { status: 400 });
@@ -256,7 +256,7 @@ export class ChatManager {
       const available = Object.fromEntries(['claude-code', 'codex', 'agy', 'opencode', 'direct-local'].map((id) => [id, !!this.runnerFactories[id] && this.runnerInfo.find((r) => r.id === id)?.ok !== false]));
       const reasons = Object.fromEntries(this.runnerInfo.filter((r) => r.ok === false && r.reason).map((r) => [r.id, r.reason]));
       let roles = null; try { roles = this.roles(); } catch {} // a saved change in Settings is read here, so it applies to this very turn
-      const decision = route({ ...snapshot, text, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode' });
+      const decision = route({ ...snapshot, text, cleared: notStudent, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode' });
       try { this.onRoute({ where: 'chat', session: this.session, runner: decision.runner ?? null, role: decision.role ?? null, model: decision.model ?? null, kind: decision.kind ?? null, reason: decision.reason ?? decision.error, refused: !!decision.error }); } catch {}
       if (decision.error) throw Object.assign(new Error(decision.error), { status: 409, ...(decision.kind === 'student' ? { code: 'student-data' } : decision.refused ? { code: 'engine-unavailable' } : {}) });
       studentTurn = decision.kind === 'student'; rid = decision.runner; meta = { role: decision.role ?? null, model: decision.model ?? '', klass: decision.klass ?? null };

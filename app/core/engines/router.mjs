@@ -35,7 +35,7 @@ const name = (id) => ({ [CLAUDE]: 'Claude', [CODEX]: 'Codex', [AGY]: 'Antigravit
 // Returns { runner, role, model, reason, auto, kind? } or { error, refused?, auto }.
 export function route(input, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
-  const { text = '', want = null, current = null, last = null, heldStudent = false, available = {}, usage = {}, queue = null, brokerUp = null, roles = null, reasons = {}, privateRunner = LOCAL } = input; // brokerUp: false = the local model broker did not answer at the last check; null = unknown (not a refusal)
+  const { text = '', want = null, current = null, last = null, heldStudent = false, cleared = false, available = {}, usage = {}, queue = null, brokerUp = null, roles = null, reasons = {}, privateRunner = LOCAL } = input; // brokerUp: false = the local model broker did not answer at the last check; null = unknown (not a refusal)
   const cfg = roles ?? defaultConfig();
   const ok = (id) => available[id] !== false;
   const said = (role, runner, model, why) => routeLine({ role, engine: ENGINE_OF[runner] ?? runner, model, reason: why });
@@ -44,7 +44,7 @@ export function route(input, opts = {}) {
   if (want && want !== 'auto') return { runner: want, role: 'explicit pick', model: '', reason: said('explicit pick', want, '', `you picked ${name(want)}`), auto: false };
   if (current) return pick(current, 'current run', '', `${name(current)} is still answering`);
 
-  const rr = resolveRole({ surface: 'chat', text, config: cfg, student: heldStudent });
+  const rr = resolveRole({ surface: 'chat', text, config: cfg, student: heldStudent, cleared });
   const localDown = ok(privateRunner) && brokerUp !== false ? null : ok(privateRunner) ? 'unreachable (the job broker is not answering)' : `not available${reasons[privateRunner] ? ` (${reasons[privateRunner]})` : ''}`;
   if (rr.source === 'student') {
     if (localDown) return { error: `${heldStudent ? 'possibly-student files need' : 'student-data work needs'} the private engine, which is ${localDown}. Nothing was started, and no cloud engine was used.`, auto: true, refused: true, kind: 'student' };

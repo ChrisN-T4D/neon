@@ -1,5 +1,5 @@
 import { redact } from '../../policy/policy.mjs';
-import { isNcStudent, isNcSafe, ncSafeProblem, markNcSafe, ncStudentFolders } from '../nextcloud-policy.mjs';
+import { isNcStudent, isNcListable, isNcSafe, ncSafeProblem, markNcSafe, ncStudentFolders } from '../nextcloud-policy.mjs';
 import { bad } from '../util.mjs';
 
 export function register({ web, nextcloud, add, approve, log, tools }) {
@@ -17,7 +17,7 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
     // For a protected folder a cloud assistant gets an override card instead of a refusal; the user's tap is the override.
     const ncGuard = (tool, pathOf, run) => async (a, caller) => {
       const path = pathOf(a);
-      if (caller.class !== 'local' && !a.studentOverride && isNcStudent(path)) {
+      if (caller.class !== 'local' && !a.studentOverride && (tool === 'nc_ls' ? !isNcListable(path) : isNcStudent(path))) {
         const r = await approve(caller, tool, { path, reason: a.reason, studentOverride: true }, null); log(caller, tool, 'student-override', path, 'asked', { askId: r.ev.id });
         return { text: `${path} is in a Nextcloud folder marked as student data. I put an override card in front of the user; their approval is the override. ${r.text}`, ev: r.ev };
       }

@@ -52,6 +52,8 @@
   const mic = el('button', { class: 'btn neon-mic', type: 'button', title: 'Talk to Neon', 'aria-label': 'Talk to Neon', text: '🎙' });
   const status = el('div', { class: 'neon-status', role: 'status' });
   const note = (t, bad = false) => { status.textContent = t; status.classList.toggle('bad', bad); }; // the one line under the log: hints and errors
+  // A question the shell asks before it sends (core/chat/student-ask.mjs): the line under the log, with the two answers as buttons.
+  const askLine = (t, answers) => { note(t); for (const [label, run] of answers) status.append(' ', el('button', { class: 'btn', type: 'button', text: label, onclick: () => { note(''); run(); } })); };
   const attach = el('button', { class: 'btn neon-attach', type: 'button', title: 'Attach images or files (you can also drop or paste them)', 'aria-label': 'Attach an image or file', text: '📎' });
   const picker = el('input', { type: 'file', multiple: '', hidden: '', tabindex: '-1', 'aria-hidden': 'true', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.tex,.bib,.py,.js,.sql' });
   const chips = el('div', { class: 'neon-chips', hidden: '', 'aria-label': 'Attached files' });
@@ -196,7 +198,7 @@
   const klassOf = (id) => st.runners.find((r) => r.id === id)?.klass ?? 'cloud';
   const hint = () => {
     const r = st.runners.find((x) => x.id === st.runner);
-    if (st.runner !== 'auto' && r?.klass !== 'local' && pending.some((p) => p.state === 'ready' && p.student)) return note('Attached files are private by default. Switch to Neon · Private to send them, or press "Private only" on a file if it is not student data.');
+    if (r?.klass !== 'local' && pending.some((p) => p.state === 'ready' && p.student)) return note('When you send, Neon asks whether these files hold student data.');
     note(r?.klass === 'local' ? 'Private mode runs on your own GPU: the first reply can take up to a minute.' : '');
   };
   // The header chip: which role, engine and model answered ("coder · OpenCode · local/deep"), coloured private or cloud. `d` is the run.started
@@ -390,7 +392,7 @@
         if (j.delivered === false) msg.textContent = 'Saved. Neon was busy; send a message when you want it to continue.';
       } catch (e) { controls.querySelectorAll('button, input').forEach((x) => { x.disabled = false; }); msg.textContent = `Could not send: ${e.message}`; msg.classList.add('bad'); }
     };
-    if (approval) controls.append(el('button', { class: 'btn pri', type: 'button', text: 'Approve', onclick: () => send({ choice: 'Approve' }) }), el('button', { class: 'btn', type: 'button', text: 'Deny', onclick: () => send({ choice: 'Deny' }) }));
+    if (approval) controls.append(el('button', { class: 'btn pri', type: 'button', text: 'Approve', onclick: () => send({ choice: 'Approve' }) }), ...(d.alt ? [el('button', { class: 'btn', type: 'button', text: d.alt, onclick: () => send({ choice: 'Alt' }) })] : []), el('button', { class: 'btn', type: 'button', text: 'Deny', onclick: () => send({ choice: 'Deny' }) }));
     else {
       for (const o of d.options ?? []) controls.append(el('button', { class: 'btn', type: 'button', text: o, onclick: () => send({ choice: o }) }));
       const inp = el('input', { type: 'text', class: 'neon-ask-in', placeholder: d.options?.length ? 'or type your own…' : 'Type your answer…', 'aria-label': 'Your answer', maxlength: '2000' });
@@ -461,15 +463,15 @@
   }
 
   // ---- attachments: the paperclip, drag and drop onto the panel, and paste (a screenshot from the clipboard). Each file uploads at once, so a refused
-  // one (wrong type, too big) says so right on its chip. Files are private by default: only Neon · Private is given one until you mark it "not student data".
+  // one (wrong type, too big) says so right on its chip. A document nobody has answered for is held back: sending it asks first (student-ask.mjs).
   const MAX_FILES = 6, kb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
   const drop = (p) => { if (p.url) URL.revokeObjectURL(p.url); if (p.id && p.state === 'ready' && !p.sent) api(`/chat/attachment/${p.id}`, { method: 'DELETE' }).catch(() => {}); };
   function chip(p) {
     const rm = el('button', { class: 'neon-chip-x', type: 'button', 'aria-label': `Remove ${p.name}`, title: 'Remove', text: '×', onclick: () => { drop(p); pending.splice(pending.indexOf(p), 1); renderChips(); ta.focus(); } });
-    const mark = p.state === 'ready' ? el('button', { class: `neon-chip-p${p.student ? '' : ' open'}`, type: 'button', 'aria-pressed': String(!p.student), text: p.student ? 'Private only' : 'Not student data',
+    const mark = p.state === 'ready' ? el('button', { class: `neon-chip-p${p.student ? '' : ' open'}`, type: 'button', 'aria-pressed': String(!p.student), text: !p.student ? 'Not student data' : p.decided ? 'Private only' : 'Asks on send',
       title: p.student ? 'May be student data, so only Neon · Private can see it. Press if this file is safe to share with the cloud engines.' : 'Marked as not student data: any engine may see it. Press to make it private again.',
       onclick: async (ev) => { const b = ev.currentTarget, want = !p.student; b.disabled = true;
-        try { const r = await api(`/chat/attachment/${p.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ student: want }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `failed (${r.status})`); p.student = want; renderChips(); }
+        try { const r = await api(`/chat/attachment/${p.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ student: want }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `failed (${r.status})`); p.student = want; p.decided = true; renderChips(); }
         catch (err) { b.disabled = false; note(`Could not change "${p.name}": ${err.message}`, true); } } }) : null;
     return el('span', { class: `neon-chip ${p.state}`, title: p.name },
       p.url ? el('img', { class: 'neon-chip-t', src: p.url, alt: '' }) : el('span', { class: 'neon-chip-t ico', 'aria-hidden': 'true', text: p.kind === 'pdf' ? '📕' : '📄' }),
@@ -507,8 +509,9 @@
   panel.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; panel.classList.remove('drop'); } });
   panel.addEventListener('drop', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; panel.classList.remove('drop'); addFiles(e.dataTransfer.files); });
 
+  let studentAnswer = null; // set by the question's buttons, used by the one send that follows
   form.addEventListener('submit', async (e) => {
-    e.preventDefault(); const text = ta.value.trim();
+    e.preventDefault(); const text = ta.value.trim(); const answer = studentAnswer; studentAnswer = null;
     // Make sure the conversation on screen matches the open document, then send to THAT conversation only: a document session carries the document, the main chat never does.
     updateDocumentScope(); const v = cur, doc = v.path ? window.neonActiveDocument?.() ?? null : null;
     if (v.path && doc?.path !== v.path) return note('Open the document again, then send.', true);
@@ -519,9 +522,17 @@
     await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
     const isAuth = /^\/authorize(\s|$)/i.test(text); // the admin code line: the shell handles it and never forwards it; it is cleared from the box whatever the answer
     try {
-      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
-      if (isAuth) { if (cur === v) { ta.value = ''; hint(); } else v.draft = ''; const j = await r.json().catch(() => ({})); note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
-      if (r.ok) { if (cur === v) { ta.value = ''; for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note((await r.json().catch(() => ({}))).error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
+      const local = st.runners.find((x) => x.klass === 'local')?.id; // "keep it private" goes to the private model when a cloud engine is picked
+      const runner = answer === 'yes' && local && st.runner !== 'auto' ? local : st.runner;
+      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), canAsk: true, ...(answer ? { studentAnswer: answer } : {}), ...(answer === 'yes' && runner === 'auto' && local ? { runner: local } : {}), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok && j.needsAnswer && cur === v) {
+        const again = (a) => () => { studentAnswer = a; form.requestSubmit(); };
+        askLine(j.error, [['No student data, send', again('no')], ['Yes, keep it private', again('yes')]]);
+        return;
+      }
+      if (isAuth) { if (cur === v) { ta.value = ''; hint(); } else v.draft = ''; note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
+      if (r.ok) { if (cur === v) { ta.value = ''; for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
     } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; ta.focus(); }
   });
   // Phone: a tap on a button must not pull focus off the message box. Otherwise the first tap on Send only dismisses the keyboard (the

@@ -41,7 +41,7 @@ export function sniff(buf, name = '') {
 export const safeName = (n) => String(n ?? '').replace(/[\\/]/g, '_').replace(/[^\w.\- ()\[\]]+/g, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
 
 // The part of a stored upload that goes to the screen and into the event stream: never any bytes.
-export const publicView = (m) => ({ id: m.id, name: m.name, mime: m.mime, kind: m.kind, size: m.size, student: m.student !== false });
+export const publicView = (m) => ({ id: m.id, name: m.name, mime: m.mime, kind: m.kind, size: m.size, student: m.student !== false, ...(m.decided ? { decided: true } : {}) });
 
 export class AttachmentStore {
   constructor({ dir, now = Date.now, ocr = null }) { this.root = join(dir, 'uploads'); this.now = now; this.ocr = ocr; this.indexes = new Map(); }
@@ -92,7 +92,7 @@ export class AttachmentStore {
     return { file: m.name, query: q, matches: matches.map((x) => ({ location: x.location, text: x.text, score: Number(x.score.toFixed(3)) })), ...(index.note ? { note: index.note } : {}) };
   }
   // The user's call about one file. Only an explicit false makes it available to cloud engines.
-  mark(id, { student }) { const m = this.#meta(id); if (!m) throw fail(404, 'That upload is gone.'); m.student = student !== false; this.#write(m); return publicView(m); }
+  mark(id, { student }) { const m = this.#meta(id); if (!m) throw fail(404, 'That upload is gone.'); m.student = student !== false; m.decided = true; this.#write(m); return publicView(m); } // decided: the user said, so nobody asks again
   markSent(ids) { for (const id of ids) { const m = this.#meta(id); if (m && !m.sent) { m.sent = true; this.#write(m); } } }
   // Removes a file that was attached but never sent (the chip's ×).
   discard(id) { const m = this.#meta(id); if (!m) return false; if (m.sent) throw fail(409, 'That file is already part of the conversation.'); rmSync(this.path(m), { force: true }); rmSync(join(this.#dir(m.session), `${m.id}.json`), { force: true }); this.indexes.delete(id); return true; }

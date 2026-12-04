@@ -212,7 +212,8 @@ const asks = new Asks({ dir: DATA, executor: createExecutor({ actions, ha: ha ??
   followUp: true,
   check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class, ...(typeof a.caller.projectSession === 'string' ? { projectSession: a.caller.projectSession } : {}), ...(typeof a.caller.docSession === 'string' ? { docSession: a.caller.docSession } : {}) } }; },
   say: (o) => gateway.describe(o.tool, o.args).say,
-  run: (o) => gateway.executeApproved(o.tool, o.args, o.caller),
+  alt: (o) => gateway.describe(o.tool, o.args).alt,
+  run: (o, _who, opts) => gateway.executeApproved(o.tool, o.args, o.caller, opts),
 } } }) });
 
 // ---- add-on: local model (OpenAI-compatible). Briefs, Auto Review, screenshot descriptions and OpenCode's private engine use it.
@@ -449,7 +450,7 @@ let checklistsRef = null, checklistKeeper = null; // each project's task list (c
 // the conversation that asked (server.mjs deliverResult), through the engine that asked.
 const RESEARCH_RUNNER = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', directlocal: 'direct-local' };
 const research = lm ? createResearch({ nextcloud, devices, readPdf: pdfText, llm: () => lm, log: (m) => console.log(m) }) : null;
-gateway = createGateway({ checklists: () => checklistsRef, research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args) => srv?.openProjectFor?.(caller, args), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
+gateway = createGateway({ rules: gatewayRulesStore, checklists: () => checklistsRef, research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args) => srv?.openProjectFor?.(caller, args), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
 const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
 console.log(`gateway: ${toolNames.length} tools for every engine`);

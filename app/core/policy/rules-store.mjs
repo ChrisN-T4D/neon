@@ -95,6 +95,14 @@ export function createRulesStore({ file, home = homedir(), audit = () => {}, app
       log({ tool: 'gateway_rules', op: 'save', actor, changed: Object.fromEntries(Object.entries(v.delta).map(([k, d]) => [k, { add: d.add.length, remove: d.remove.length }])) });
       return read();
     },
+    // One more line on an exceptions list, from the owner's "Always" on a card. The rest of his saved edits stay as they are.
+    addException(line, actor = 'owner', key = 'studentExceptions') {
+      const r = read();
+      if (r.problem) throw Object.assign(new Error('Your saved gateway rules have a problem; fix them in Settings > Gateway rules first.'), { status: 409 });
+      const delta = structuredClone(r.delta), cur = delta[key] ?? {}, add = cur.add ?? [];
+      if (!add.includes(line)) delta[key] = { ...cur, add: [...add, line] };
+      return this.save({ delta }, actor);
+    },
     reset(actor = 'owner') {
       if (file && existsSync(file)) { copyFileSync(file, `${file}.prev`); rmSync(file); }
       cache = null; read();

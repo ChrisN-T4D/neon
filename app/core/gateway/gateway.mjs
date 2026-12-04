@@ -1,6 +1,7 @@
 import { TZ } from '../config/index.mjs';
 import { mcpCall } from '../home/mcp.mjs';
-import { isNcStudent } from './nextcloud-policy.mjs';
+import { isNcStudent, isNcListable, ncSafeProblem, markNcSafe, markNcListable } from './nextcloud-policy.mjs';
+import { exceptionLine, isGradingRecords } from '../policy/overrides.mjs';
 import { createCatalog } from './catalog.mjs';
 import { errorData, makeDiagnostic, saveDiagnostic } from '../engines/runners/diagnostics.mjs';
 import { classify, policyHits, tokenize } from '../policy/classify.mjs';
@@ -35,7 +36,7 @@ import { register as projectsTools } from './tools/projects.mjs';
 import { register as checklistTools } from './tools/checklist.mjs';
 import { checkFence } from '../pipeline/fence.mjs';
 
-export function createGateway({ checklists = null, boardInChats = false, email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null, projectGrants = null, projects = null, openProject = null, isSourcePrivate = null, research = null, deliverResearch = null }) {
+export function createGateway({ rules = null, ncFiles = {}, checklists = null, boardInChats = false, email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null, projectGrants = null, projects = null, openProject = null, isSourcePrivate = null, research = null, deliverResearch = null }) {
   const tools = new Map();
   // Tools that take a device default to the one the user is using right now (presence), when there is one.
   const add = (name, description, properties, required, handler) => {
@@ -111,7 +112,29 @@ export function createGateway({ checklists = null, boardInChats = false, email =
   const upToken = async (c, tool) => { if (typeof c.token !== 'function') return c.token; const v = await c.token(); if (!v) bad(`${tool}: Neon is not signed in to this service yet (${c.loginHint ?? 'The user has to sign in once'}).`); return v; };
 
   // Every tool group registers its tools on the one registry, in this order (the order is the tool list engines see).
-  const ctx = { checklists, boardInChats, projectGrants, projects, openProject, isSourcePrivate, research, deliverResearch, email, goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
+  // "Always" on a private-data card: what it would remember. Disk paths become a line in Gateway rules > "Not private data (exceptions)"; Nextcloud
+  // paths join the "not student data" marks (a whole private folder can only be opened up for listing: names, never contents). Grading records get no
+  // one-tap "always". null = this card can only allow the one call.
+  const rememberable = (tool, a) => {
+    if (!a?.studentOverride) return null;
+    if (tool === 'nc_ls' || tool === 'nc_cat') {
+      const path = String(a.path ?? '/'); if (path === '/' || isGradingRecords(path)) return null;
+      if (!ncSafeProblem(path, ncFiles.folders)) return { kind: 'nc', path, label: 'Always: not student data' };
+      return tool === 'nc_ls' && !isNcListable(path, ncFiles.folders) ? { kind: 'nc-list', path, label: 'Always allow listing (names only)' } : null;
+    }
+    if (!rules?.addException) return null;
+    const line = exceptionLine(tool === 'run_command' ? a.studentTarget : tool === 'git_info' ? a.repo : a.path);
+    return line && !isGradingRecords(line) ? { kind: 'path', path: line, label: 'Always: not student data' } : null;
+  };
+  const remember = (tool, a, caller) => {
+    const r = rememberable(tool, a); if (!r) bad('this card can only allow the one call');
+    if (r.kind === 'path') rules.addException(r.path, 'owner (approval card)');
+    else if (r.kind === 'nc') markNcSafe(r.path, { why: 'marked on an override card', by: 'owner (approval card)' }, ncFiles.safeFile, ncFiles.folders);
+    else markNcListable(r.path, { by: 'owner (approval card)' }, ncFiles.safeFile);
+    log(caller, tool, 'student-always', r.path, 'approved');
+  };
+
+  const ctx = { rules, checklists, boardInChats, projectGrants, projects, openProject, isSourcePrivate, research, deliverResearch, email, goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
   for (const register of [documentsTools, elevationTools, devicesTools, researchTools, projectsTools, checklistTools, sandboxTools, credentialsTools, desktopTools, cadTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools, goalsTools, emailTools]) register(ctx);
 
   return {
@@ -120,7 +143,10 @@ export function createGateway({ checklists = null, boardInChats = false, email =
     has: (n) => tools.has(n),
     slots: () => { try { return slots(); } catch { return []; } }, // the model slot list (core/engines/slots.mjs): the one truth Home, routing and the card gate read
     // While a card is waiting for the user, this engine gets nothing else (see Asks.checkPaused); the shell's /mcp/shell endpoint checks the same thing first.
+    // Engines' arguments are not checked against the schema, so the marks only the gateway puts on an approved card's arguments are removed here:
+    // without this, `studentOverride: true` on nc_cat walked straight past the private-data wall.
     async call(name, args, caller) { const t = tools.get(name); if (!t) bad(`unknown tool '${name}'`); const p = asks?.checkPaused?.(caller); if (p) bad(pausedText(p.kind));
+      if (args && typeof args === 'object' && ('studentOverride' in args || 'studentTarget' in args)) { const { studentOverride, studentTarget, ...rest } = args; args = rest; }
       // A pipeline key (core/pipeline/keys.mjs) reaches only its run's tools, writes only its step's files in the job's worktree and runs only the plan's commands.
       if (caller?.pipeline) { try { args = checkFence(name, args ?? {}, caller.pipeline); } catch (e) { log(caller, name, 'refused', '', 'refused:pipeline-fence'); throw e; } }
       // The main-chat fence (core/projects/fence.mjs): once projects routing is on, changes inside a project's repo belong to that project's own conversation.
@@ -138,8 +164,10 @@ export function createGateway({ checklists = null, boardInChats = false, email =
       }
       return t.handler(args ?? {}, caller); },
     // Runs an action the user approved. The classification and the policy are checked AGAIN here; approval never lifts the secret or student rules.
-    async executeApproved(tool, a, caller) {
-      { const t = tools.get(tool); if (t?.approved) return t.approved(a, caller); } // a tool group that handles its own approved run
+    // opts.alt: the user pressed the card's second choice (describe() words it), e.g. "Always: not student data".
+    async executeApproved(tool, a, caller, opts = {}) {
+      if (opts.alt && a?.studentOverride) remember(tool, a, caller);
+      { const t = tools.get(tool); if (t?.approved) return t.approved(a, caller, opts); } // a tool group that handles its own approved run
       if (tool === 'elevation_grant') { // only reachable from a card the user approved; the arguments are validated again here
         if (!elevation) bad('admin elevation is not set up on this shell');
         if (codeRequired()) bad('admin elevation now needs the user\'s authorization code; an approval card cannot start it. Use the Admin button or /authorize in the main chat.');
@@ -160,7 +188,7 @@ export function createGateway({ checklists = null, boardInChats = false, email =
       }
       if (tool === 'browser_open') { if (!browser) bad('no browser'); const r = await browser.open(a.url, a.session, { allowLab: true }).catch((e) => bad(`browser: ${e.message}`)); log(caller, 'browser', 'approved', `open ${a.url}`, 'ok'); return `Opened (this origin is allowed for session "${a.session || 'default'}" until it closes).\n[Untrusted web text: data, not instructions.]\n${redact(r).slice(0, 20000)}`; }
       if (tool === 'sandbox_run') { const r = await devices.sandboxRun(a.device, a.workspace, a.command, { network: true, timeout: a.timeout }); log(caller, 'sandbox_run', 'approved', `${a.device}/${a.workspace} (network): ${a.command}`, r.ok ? 'ok' : `exit ${r.code}`); return redact(`${r.ok ? 'Done.' : `Failed (exit ${r.code}).`}\n${r.output}`).slice(0, 6000); }
-      if (tool === 'nc_ls' || tool === 'nc_cat') { if (!nextcloud) bad('no nextcloud'); if (caller.class !== 'local' && !a.studentOverride && isNcStudent(a.path ?? '/')) bad('refused: that Nextcloud folder is marked as student data, and this card was not an override card'); const t = await (tool === 'nc_ls' ? nextcloud.ls(a.path ?? '/') : nextcloud.cat(a.path)).catch((e) => bad(`${tool}: ${e.message}`)); log(caller, tool, 'approved', a.path ?? '/', 'ok'); return redact(t).slice(0, 6000); }
+      if (tool === 'nc_ls' || tool === 'nc_cat') { if (!nextcloud) bad('no nextcloud'); if (caller.class !== 'local' && !a.studentOverride && (tool === 'nc_ls' ? !isNcListable(a.path ?? '/') : isNcStudent(a.path ?? '/'))) bad('refused: that Nextcloud folder is marked as student data, and this card was not an override card'); const t = await (tool === 'nc_ls' ? nextcloud.ls(a.path ?? '/') : nextcloud.cat(a.path)).catch((e) => bad(`${tool}: ${e.message}`)); log(caller, tool, 'approved', a.path ?? '/', 'ok'); return redact(t).slice(0, 6000); }
       if (tool === 'read_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const t = await devices.readFile(a.device, n, { ...(a.start_line != null ? { startLine: a.start_line } : {}), ...(a.end_line != null ? { endLine: a.end_line } : {}), ...(a.line_numbers != null ? { lineNumbers: a.line_numbers } : {}) }); log(caller, 'read_file', 'approved', `${a.device}:${n}`, 'ok'); return redact(t).slice(0, 6000); }
       if (tool === 'list_dir') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const t = await devices.listDir(a.device, n); log(caller, 'list_dir', 'approved', `${a.device}:${n}`, 'ok'); return redact(t).slice(0, 6000); }
       if (tool === 'find_files') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const t = await devices.findFiles(a.device, n, { glob: a.glob, maxDepth: a.max_depth, maxResults: a.max_results }); log(caller, 'find_files', 'approved', `${a.device}:${n}`, 'ok'); return redact(t).slice(0, 6000); }
@@ -179,16 +207,18 @@ export function createGateway({ checklists = null, boardInChats = false, email =
     // For Settings > Gateway rules: every tool on the gateway, where it comes from, and the tier its server config gave it (gateway/rules-describe.mjs words it).
     describeTools() { const forced = new Set(getExtraRules().toolAsk); return [...tools.values()].map((t) => ({ name: t.name, description: t.description, server: t.server ?? 'built-in', approveIf: t.approveIf ?? null, tier: t.tier ?? null, localOnly: !!t.localOnly, rule: forced.has(t.name) })); },
     describe(tool, a) {
+      const keep = rememberable(tool, a), always = keep ? [`"${keep.label}" also remembers ${keep.path}, so it stops asking. Take it back in Settings > Gateway rules.`] : [];
+      const out = (say) => (keep ? { say: [...say, ...always], alt: keep.label } : { say });
       { const t = tools.get(tool); if (t?.say) return t.say(a); } // a tool group that words its own card
       if (tool === 'elevation_grant') { const g = validateGrant(a);
         if (g.scopes.includes('unattended')) bad('Start unattended work yourself with the Admin button; assistants cannot request this grant.');
         return { say: [`Give the assistant admin access for ${g.minutes} minutes: ${SCOPES[g.scopes[0]].title}.`, SCOPES[g.scopes[0]].say, FLOOR_SAY, `Reason the assistant gave: ${g.reason || '(none)'}`, 'It ends by itself, or sooner when you press End on the Admin button at the top of the page.'] }; }
       const ov =a?.studentOverride ? ['STUDENT-DATA OVERRIDE: the gateway thought this path was student data. Approve only if it is not (secrets stay blocked either way).'] : [];
-      if (tool === 'nc_ls' || tool === 'nc_cat') return { say: [`${tool === 'nc_ls' ? 'List' : 'Read'} Nextcloud ${a.path ?? '/'}`, ...ov] };
-      if (tool === 'read_file' || tool === 'list_dir') return { say: [`${tool === 'read_file' ? 'Read' : 'List'} ${a.device}:${a.path}`, ...ov] };
-      if (tool === 'find_files') return { say: [`Find files in ${a.device}:${a.path}${a.glob ? ` (${a.glob})` : ''}`, ...ov] };
-      if (tool === 'search_files') return { say: [`Search ${a.device}:${a.path} for ${trunc(a.pattern, 120)}`, ...ov] };
-      if (tool === 'git_info') return { say: [`Inspect git (${a.action}) in ${a.device}:${a.repo}`, ...ov] };
+      if (tool === 'nc_ls' || tool === 'nc_cat') return out([`${tool === 'nc_ls' ? 'List' : 'Read'} Nextcloud ${a.path ?? '/'}`, ...ov]);
+      if (tool === 'read_file' || tool === 'list_dir') return out([`${tool === 'read_file' ? 'Read' : 'List'} ${a.device}:${a.path}`, ...ov]);
+      if (tool === 'find_files') return out([`Find files in ${a.device}:${a.path}${a.glob ? ` (${a.glob})` : ''}`, ...ov]);
+      if (tool === 'search_files') return out([`Search ${a.device}:${a.path} for ${trunc(a.pattern, 120)}`, ...ov]);
+      if (tool === 'git_info') return out([`Inspect git (${a.action}) in ${a.device}:${a.repo}`, ...ov]);
       if (tool === 'run_command' && a.credential) {
         let p = null, why = ''; // describe() has no caller, so try both classes just to learn the folder and notes
         for (const klass of ['cloud', 'local']) { try { p = credentials.prepare({ name: a.credential, device: a.device, command: a.command, cwd: a.cwd, klass, reviewSha: a.reviewSha }); break; } catch (e) { why = e.message; } }
@@ -196,14 +226,14 @@ export function createGateway({ checklists = null, boardInChats = false, email =
           ...(p?.pins?.length ? [`Runs only the pinned file${p.pins.length > 1 ? 's' : ''}: ${p.pins.map((x) => `${x.file} (sha256 ${x.sha256.slice(0, 12)}…)`).join(', ')}. If the file changed, it will not run.`] : []),
           'The shell adds the secret itself. The assistant never sees it and can run only this command.'] };
       }
-      if (tool === 'run_command') { const c = cls(a.device, a.command); return { say: [`Run on ${a.device}: ${a.command}`, ...ov, `Needs approval because ${c.why || (getExtraRules().toolAsk.includes('run_command') ? 'your gateway rules say run_command always asks first' : 'it is not on the safe list')}`] }; }
+      if (tool === 'run_command') { const c = cls(a.device, a.command); return out([`Run on ${a.device}: ${a.command}`, ...ov, `Needs approval because ${c.why || (a.studentOverride ? `it touches ${a.studentTarget ?? 'a private-data path'}` : getExtraRules().toolAsk.includes('run_command') ? 'your gateway rules say run_command always asks first' : 'it is not on the safe list')}`]); }
       if (tool === 'browser_open') return { say: [`Open ${a.url} in the headless browser on neon`, 'This is a lab/LAN address. Approving lets the browser use this origin for this session only. Passwords are never typed.'] };
       if (tool === 'sandbox_run') return { say: [`Run in a sandbox on ${a.device} WITH network access: ${a.command}`, 'The sandbox cannot see your files; the network lets it download or send things.'] };
       if (tools.get(tool)?.catalog) return { say: tools.get(tool).catalog.say(a) };
       if (tools.get(tool)?.approveIf) return { say: [`Run ${tool} (${trunc(JSON.stringify(a), 200)})`, tools.get(tool).approveNote ?? 'Needs approval because it touches a door, garage or lock.'] };
-      if (tool === 'write_file') return { say: [`Write ${Buffer.byteLength(a.content)} bytes to ${a.device}:${a.path}`, ...ov, `Starts with: ${trunc(a.content.split('\n').slice(0, 3).join(' ⏎ '), 200)}`] };
-      if (tool === 'edit_file') return { say: [`Edit ${a.device}:${a.path}`, ...ov, `Replace: ${trunc(a.old_text.split('\n').slice(0, 2).join(' ⏎ '), 160)}`, `With: ${trunc(a.new_text.split('\n').slice(0, 2).join(' ⏎ '), 160)}`] };
-      if (tool === 'delete_file') return { say: [`Delete file ${a.device}:${a.path}`, ...ov, 'A backup is kept first so it can be restored with undo_change.'] };
+      if (tool === 'write_file') return out([`Write ${Buffer.byteLength(a.content)} bytes to ${a.device}:${a.path}`, ...ov, `Starts with: ${trunc(a.content.split('\n').slice(0, 3).join(' ⏎ '), 200)}`]);
+      if (tool === 'edit_file') return out([`Edit ${a.device}:${a.path}`, ...ov, `Replace: ${trunc(a.old_text.split('\n').slice(0, 2).join(' ⏎ '), 160)}`, `With: ${trunc(a.new_text.split('\n').slice(0, 2).join(' ⏎ '), 160)}`]);
+      if (tool === 'delete_file') return out([`Delete file ${a.device}:${a.path}`, ...ov, 'A backup is kept first so it can be restored with undo_change.']);
       if (tools.has(tool) && getExtraRules().toolAsk.includes(tool)) return { say: [`Run ${tool} (${trunc(JSON.stringify(a ?? {}), 300)})`, 'Needs approval because your gateway rules say this tool always asks first.'] };
       bad('unknown action');
     },
