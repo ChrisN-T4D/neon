@@ -64,6 +64,18 @@ test('recursive results from private folders are left out for cloud engines only
   assert.equal(dropPrivate('(no matches)', '/home/owner', 'cloud', 'search'), '(no matches)');
 });
 
+test('a search that waited on a card for another reason is filtered too; an override card for the private folder itself is not', async (t) => {
+  const s = boot(t);
+  s.rules.save({ delta: { toolAsk: { add: ['search_files'] } } });
+  const r = await s.gateway.call('search_files', { device: 'mainhost', path: '/home/owner', pattern: 'hello' }, cloud);
+  const done = await s.asks.answer(r.ev.data.askId, { choice: 'Approve' }, 'owner');
+  assert.doesNotMatch(done.followUp, /roster/); assert.match(done.followUp, /left out/);
+  s.asks.release('codex');
+  const o = await s.gateway.call('search_files', { device: 'mainhost', path: '/home/owner/students', pattern: 'hello' }, cloud);
+  const ok = await s.asks.answer(o.ev.data.askId, { choice: 'Approve' }, 'owner');
+  assert.match(ok.followUp, /notes\/b\.md/); assert.doesNotMatch(ok.followUp, /left out/);
+});
+
 test('"Always" on a card remembers the path, and the next call needs no card', async (t) => {
   const s = boot(t), path = '/home/owner/workspace/nextcloud/syllabus.md';
   s.rules.save({ delta: { studentPaths: { add: ['re:(^|[\\\\/])nextcloud([\\\\/]|$)'] } } });
