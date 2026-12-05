@@ -572,7 +572,10 @@ const pipelineAgent = createAgentWorker({ forRun: rr.forRun, allowedTools: rr.cl
 // A second model reads each Herdr build's report against what changed before its Ship card (core/pipeline/herdr-review.mjs).
 const pipelineReviewer = createReportReviewer({ config: () => pipelineStore.get().config, quota: pipelineQuota, text: pipelineText, agent: pipelineAgent,
   keys: { mint: (a) => pipelineRunner.mcp.keys.mint(a), revokeRun: (r) => pipelineRunner.mcp.keys.revokeRun(r) }, log: (m) => console.log(m) }); // both only used once a job reports
-const pipelinePorts = createPorts({ devices, device: HOST_DEVICE, shipper: pipelineShipper, quota: pipelineQuota, credentials, rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
+const pipelinePorts = createPorts({ devices, device: HOST_DEVICE, shipper: pipelineShipper, quota: pipelineQuota, credentials,
+  rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need
+  log: (m) => console.log(m),
+  projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
   reviewer: pipelineReviewer,
   text: pipelineText,
   agent: pipelineAgent,
