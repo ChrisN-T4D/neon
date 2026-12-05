@@ -23,9 +23,9 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 // The message goes in as octal escapes that printf turns back into the text: a step called "ntfy-token" written out in the command
 // tripped the device's name rule (job-b37d458dc6, 2026-12-01), and only digits and backslashes can't spell any of its words.
 const msgArg = (message) => `"$(printf '${[...Buffer.from(String(message), 'utf8')].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}')"`;
-const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${msgArg(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${msgArg(message)}; fi`;
+export const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${msgArg(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${msgArg(message)}; fi`;
 
-export function createPorts({ devices, device = HOST_DEVICE, jobsDir = null, text, agent, shipper = null, credentials = null, rules = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
+export function createPorts({ devices, device = HOST_DEVICE, jobsDir = null, text, agent, shipper = null, credentials = null, rules = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null, reviewer = null }) {
   const home = () => devices.homeOf?.(device) ?? HOST_HOME;
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   // lift: the job's permissions (permissions.mjs), for a command that names its files in its working copy.
@@ -61,6 +61,9 @@ export function createPorts({ devices, device = HOST_DEVICE, jobsDir = null, tex
     // A file that is a "secret" only by a word in its name (ChangePasswordForm.js) isn't walled for planning: the job's permissions card
     // asks the user for it (permissions.mjs), and until they allow it the walls refuse it as before.
     isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs) && !secretByWordOnly(abs)) return 'secrets'; if (!job.local && !job.notPrivate && isStudentPath(abs)) return 'student data'; return null; },
+    // The second model's check of a Herdr build's report against what changed (herdr-review.mjs). Only there when a reviewer is set up.
+    // A local job, or any changed file the walls call student data, is checked by the local model and nothing else.
+    ...(reviewer ? { reviewReport: ({ job, report, changes, signal }) => reviewer.review({ job, report, changes, signal, student: !!job.local || (!job.notPrivate && changes.paths.some((p) => isStudentPath(`${job.repo ?? ''}/${p}`))) }) } : {}),
     // The owner's way out for a repo the private-data rules match by its path (core/policy/overrides.mjs): never for grading records.
     mayReopen(repo) { return !!rules?.addException && !!exceptionLine(repo) && mayRemember(repo); },
     reopen(repo) { if (!ports.mayReopen(repo)) throw new Error(`${repo} can't be taken out of the private-data rules from a card`); rules.addException(exceptionLine(repo), 'owner (job card)'); },

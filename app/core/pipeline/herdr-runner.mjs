@@ -10,10 +10,12 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { DEFAULT_PROFILES } from './ship.mjs';
+import { commitCmd } from './ports.mjs';
 import { redact } from '../policy/policy.mjs';
 import { ENGINES } from './config.mjs';
 import { CONTEXT_CAP, CLAUDE_COMPACT_WINDOW } from '../engines/context-cap.mjs';
-import { REPORT_FILE, REPORT_LIMIT, itemLine, openItems, parseReport, reportRules, unfinishedOf, unfinishedPrefix } from './herdr-report.mjs';
+import { REPORT_FILE, REPORT_LIMIT, disputedItems, itemLine, openItems, parseReport, reportRules, unfinishedOf, unfinishedPrefix } from './herdr-report.mjs';
+import { claimsDone, readChanges, reviewKey, snapshotTree } from './herdr-review.mjs';
 
 export const HERDR_FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -22,7 +24,6 @@ const head = (s, n = 160) => { const t = String(s ?? '').replace(/\s+/g, ' ').tr
 const tail = (s, n = 1500) => { const t = String(s ?? '').trim(); return t.length > n ? `…${t.slice(-n)}` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
 const cleanLines = (s, maxLines = 18) => String(s ?? '').split('\n').map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-maxLines).join('\n');
-const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
 
 const LEAD_CONFIG = {
   claude: { kind: 'claude', args: ['--permission-mode', 'auto', '--autocompact', String(CLAUDE_COMPACT_WINDOW)] },
@@ -76,8 +77,13 @@ ${reportRules()}`;
 
 // Sent when the person sends an unfinished job back from its card.
 function finishPrompt(job, note) {
-  const open = openItems(job.report);
-  const left = open.length ? `Still open:\n${open.map((a) => `- ${itemLine(a)}`).join('\n')}` : 'You stopped without saying what is done. Carry on until the request is carried out.';
+  const open = openItems(job.report), disputed = disputedItems(job.review, job.report), missing = job.review?.missing ?? [];
+  const found = [
+    open.length ? `Still open:\n${open.map((a) => `- ${itemLine(a)}`).join('\n')}` : '',
+    disputed.length ? `Marked done, but a second check of the changes does not bear it out (if it is wrong, say where in the changes the work is):\n${disputed.map((d) => `- ${d.item}: ${d.why}`).join('\n')}` : '',
+    missing.length ? `Asked for, but left out of your report:\n${missing.map((m) => `- ${m.what} (the request says: "${m.words}")`).join('\n')}` : '',
+  ].filter(Boolean);
+  const left = found.length ? found.join('\n') : 'You stopped without saying what is done. Carry on until the request is carried out.';
   return `Neon: this job is not finished.
 ${left}${note ? `\nFrom the person: ${note}` : ''}
 
@@ -87,6 +93,9 @@ Do the open parts now. If something truly cannot be done from here, say exactly 
 
 ${reportRules()}`;
 }
+
+// After a finished job's outcome, when the second check does not stand behind it. No item text, for the same reason as the prefix.
+const checkSuffix = (r) => (r?.status === 'not_checked' ? ' No second model checked this report.' : r?.stale ? ' The work changed after the second check, so the newest changes were not checked.' : '');
 
 export function createHerdrRunner({
   dir,
@@ -106,6 +115,7 @@ export function createHerdrRunner({
   mkdirSync(dir, { recursive: true });
   const jobs = new Map();
   const tails = new Map();
+  const checks = new Map(); // job id -> { ac, done }: the second-model check of its report that is running now
   let pollTimer = null;
   let polling = false;
   let repoCache = { at: 0, list: [] };
@@ -234,6 +244,7 @@ export function createHerdrRunner({
   }
 
   async function failOrBlock(job, reason) {
+    abandonCheck(job);
     job.blocked = { reason };
     to(job, 'blocked', reason);
     await raise(job, 'blocked', { reason, lane: job.lane, backend: 'herdr', whole: true }, ['retry', 'cancel']);
@@ -347,6 +358,8 @@ export function createHerdrRunner({
     await dropReport(job); // nothing left from the base branch or an earlier lead may speak for this one
     job.report = null;
     job.unfinished = null;
+    abandonCheck(job);
+    job.review = null;
     const lead = await pickLead(job);
     if (lead.none) return failOrBlock(job, `Every engine that could lead this build is out of quota (${lead.none}). Retry after a reset.`);
     const label = `job-${short(job.id)}`;
@@ -396,8 +409,70 @@ export function createHerdrRunner({
     return presentShipCard(job, { read });
   }
 
-  async function presentShipCard(job, { note = '', manual = false, read = null, closed = false } = {}) {
+  // The work moved on (or the job ended) while its report was being checked: that run's answer is no longer wanted.
+  function abandonCheck(job) {
+    checks.get(job.id)?.ac.abort();
+    checks.delete(job.id);
+    job.checking = null;
+  }
+
+  const treeKey = async (job, report) => reviewKey(await snapshotTree({ sh, root: job.worktree.root, outside: outside(job) }), report);
+
+  // -> the second check that goes with this report (null when there is nothing to check), or undefined when one has to run first.
+  // A check holds for exactly the work and report it saw. checked: one has just answered, so none is started again from here.
+  async function reviewFor(job, report, { checked, manual }) {
+    if (!ports.reviewReport || !claimsDone(report)) return null; // nothing is claimed done, so there is nothing to dispute
+    if (checked && !job.review.key) return job.review; // it failed before it saw the work
+    let key;
+    try { key = await treeKey(job, report); }
+    catch (e) { return checked ? { ...job.review, stale: true } : { status: 'not_checked', why: head(redact(e.message), 500), key: null }; }
+    if (job.review?.key === key && (checked || !(manual && job.review.status === 'not_checked'))) return job.review; // asking by hand tries a failed one again
+    return checked ? { ...job.review, stale: true } : undefined;
+  }
+
+  // A second model reads the changes against the report (herdr-review.mjs). That can take minutes, so it runs outside the job's
+  // queue: the job stays "working" with no card, and the answer comes back through the queue, which then shows the card.
+  function startCheck(job, report, opts) {
+    if (job.card) {
+      const old = job.card.id;
+      job.card = null;
+      tell(job, { type: 'card-retired', card: old, why: 'Checking the report first.' });
+    }
+    job.blocked = null;
+    job.review = null;
+    job.checking = { at: iso(), ...opts };
+    const run = { ac: new AbortController() };
+    checks.set(job.id, run);
+    to(job, 'working', 'checking the report against the changes');
+    tell(job, { type: 'report-checking' }); // a check can take minutes: say why no card is up yet
+    const shot = snapshot(job);
+    run.done = (async () => {
+      let result, key = null;
+      try {
+        const changes = await readChanges({ sh, root: shot.worktree.root, repo: shot.repo, base: shot.worktree.base, outside: outside(shot) });
+        key = reviewKey(changes.tree, report);
+        result = { ...(await ports.reviewReport({ job: shot, report, changes, signal: run.ac.signal })), key };
+      } catch (e) { result = { status: 'not_checked', why: head(redact(String(e?.message ?? e)), 500), key }; }
+      await enqueue(job.id, async () => {
+        if (checks.get(job.id) !== run) return; // abandoned
+        checks.delete(job.id);
+        const { at, ...asked } = job.checking;
+        job.checking = null;
+        job.review = result;
+        event(job, 'report-checked', { status: result.status, by: result.by?.engine, unsupported: result.unsupported?.length, missing: result.missing?.length, why: result.why });
+        await presentShipCard(job, { ...asked, checked: true });
+      });
+    })().catch((e) => log(`herdr ${job.id}: report check failed: ${e.stack ?? e}`));
+    ensurePoller();
+  }
+
+  async function presentShipCard(job, { note = '', manual = false, read = null, closed = false, checked = false } = {}) {
     if (job.state === 'awaiting_ship_card' && job.card) return;
+    if (checks.has(job.id)) { // the card comes when the check answers; keep what this call knew
+      job.checking = { ...job.checking, ...(note ? { note } : {}), manual: job.checking.manual || manual, closed: job.checking.closed || closed };
+      save(job);
+      return;
+    }
     const wt = await inspectWorktree(job);
     let got = read;
     if (!got) {
@@ -405,8 +480,11 @@ export function createHerdrRunner({
       catch (e) { got = { report: null }; note = [note, e.message].filter(Boolean).join(' '); } // not confirmed, so not finished
     }
     const { report } = got;
+    const review = await reviewFor(job, report, { checked, manual });
     job.report = report;
-    job.unfinished = unfinishedOf(report);
+    if (review === undefined) { job.unfinished = unfinishedOf(report); return startCheck(job, report, { note, manual, closed }); }
+    job.review = review;
+    job.unfinished = unfinishedOf(report, review);
     let screen = ''; // the terminal is shown only when the lead gave no account of its own
     if (!report && !job.local && !closed && job.herdr?.leadPaneId) {
       try {
@@ -417,7 +495,8 @@ export function createHerdrRunner({
     job.herdr.lastDiff = wt;
     const why = manual ? 'ready for review (requested)'
       : !job.unfinished ? 'Herdr lead finished'
-        : job.unfinished.reported ? 'Herdr lead stopped with parts not done' : 'Herdr lead stopped without a report';
+        : !job.unfinished.reported ? 'Herdr lead stopped without a report'
+          : job.unfinished.disputed || job.unfinished.missing ? 'the report check found parts not done' : 'Herdr lead stopped with parts not done';
     to(job, 'awaiting_ship_card', why);
     const shipText = ports.shipDescribe?.(snapshot(job)) ?? null;
     const canFinish = !!job.unfinished && !closed && !job.herdr.closedAt && !!job.herdr.leadName && !!job.herdr.workspaceId;
@@ -430,6 +509,7 @@ export function createHerdrRunner({
       dirtyCount: wt.dirtyCount,
       hasChanges: wt.hasChanges,
       report,
+      review,
       unfinished: job.unfinished,
       note,
       screen: screen ? tail(screen, 600) : '',
@@ -447,7 +527,11 @@ export function createHerdrRunner({
       if (job.worktree) { // read again: this is what the outcome and the project's checklist go by
         const { report } = await readReport(job);
         job.report = report;
-        job.unfinished = unfinishedOf(report);
+        if (job.review?.key) {
+          const same = await treeKey(job, report).then((key) => key === job.review.key, () => false);
+          if (!same) job.review = { ...job.review, stale: true }; // what it disputed still counts
+        } else if (!job.review && ports.reviewReport && claimsDone(report)) job.review = { status: 'not_checked', why: 'the report changed after the card was shown', key: null };
+        job.unfinished = unfinishedOf(report, job.review);
       }
       await commitPendingInWorktree(job);
       await closeWorkspace(job);
@@ -471,10 +555,11 @@ export function createHerdrRunner({
   }
 
   async function finish(job, state, text) {
+    abandonCheck(job);
     job.op = null;
     job.card = null;
     job.blocked = null;
-    job.outcome = { status: state, text: state === 'done' ? `${unfinishedPrefix(job.unfinished)}${text}` : text, at: iso() };
+    job.outcome = { status: state, text: state === 'done' ? `${unfinishedPrefix(job.unfinished)}${text}${checkSuffix(job.review)}` : text, at: iso() };
     to(job, state, job.outcome.text);
     try { await ports.report?.(snapshot(job)); } catch (e) { log(`herdr ${job.id}: report failed: ${e.message}`); }
     maybeStopPoller();
@@ -509,6 +594,11 @@ export function createHerdrRunner({
         await enqueue(job.id, async () => {
           if (!['working', 'blocked', 'awaiting_ship_card'].includes(job.state)) return;
           const ws = wsById.get(job.herdr.workspaceId);
+          if (job.checking && !ws) { // the card the check leads to says so
+            job.herdr.panes = [];
+            Object.assign(job.checking, { closed: true, note: 'Herdr workspace was closed; changes remain on the job branch.' });
+            return;
+          }
           if (!ws) {
             if (job.state === 'awaiting_ship_card') { job.herdr.panes = []; return; }
             const wt = job.worktree ? await inspectWorktree(job).catch(() => ({ hasChanges: false })) : { hasChanges: false };
@@ -538,6 +628,13 @@ export function createHerdrRunner({
           if (working) {
             job.herdr.sawWorking = true;
             job.herdr.idlePolls = 0;
+          }
+
+          if (job.checking) {
+            if (job.checking.manual || !(blocked || working)) return; // nothing to decide until the check answers
+            event(job, 'report-check-dropped', { why: blocked ? 'a pane is waiting for input' : 'a pane is working again' });
+            abandonCheck(job);
+            save(job);
           }
 
           if (blocked) {
@@ -617,7 +714,7 @@ export function createHerdrRunner({
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
       run: ['working', 'starting', 'blocked'].includes(job.state)
-        ? { purpose: 'herdr', role: 'Lead', engine: job.herdr?.leadKind ?? 'herdr', local: !!job.local, model: null, startedAt: job.herdr?.promptedAt ?? job.createdAt, calls: panes.length, lastTool: blockedPane ? `${blockedPane.agent} blocked` : activeCount ? `${activeCount} working` : 'idle', lastAt: job.herdr?.lastPollAt ?? job.updatedAt }
+        ? { purpose: 'herdr', role: 'Lead', engine: job.herdr?.leadKind ?? 'herdr', local: !!job.local, model: null, startedAt: job.herdr?.promptedAt ?? job.createdAt, calls: panes.length, lastTool: job.checking ? 'checking the report' : blockedPane ? `${blockedPane.agent} blocked` : activeCount ? `${activeCount} working` : 'idle', lastAt: job.herdr?.lastPollAt ?? job.updatedAt }
         : null,
       herdr: job.herdr ? { workspaceId: job.herdr.workspaceId, label: job.herdr.label, leadKind: job.herdr.leadKind, panes } : null,
       steps: { done: 0, total: 0, current: null },
@@ -627,25 +724,30 @@ export function createHerdrRunner({
       blocked: job.blocked?.reason ?? null,
       outcome: job.outcome ?? null,
       unfinished: !!job.unfinished && ['awaiting_ship_card', 'shipping', 'done'].includes(job.state),
+      checking: !!job.checking && job.state === 'working',
       plan: null,
       canCancel: !HERDR_FINAL.includes(job.state),
     };
   }
 
-  async function doSteer(job, { text = '', pane = null, keys = null } = {}) {
+  // said: the person's own words in this message; the report check holds the builder to those too.
+  async function doSteer(job, { text = '', pane = null, keys = null } = {}, said = text) {
     if (HERDR_FINAL.includes(job.state)) throw toModel(`Job ${short(job.id)} has already ended (${job.state}).`);
     const target = pane || job.blocked?.paneId || job.herdr?.leadName || job.herdr?.leadPaneId;
     if (!target) throw toModel(`Job ${short(job.id)} has no Herdr pane yet.`);
 
     if (Array.isArray(keys) && keys.length) {
+      abandonCheck(job); // anything sent to the builder may change the work, so a check running on it is dropped
       await herdr.paneSendKeys(pane || job.blocked?.paneId || job.herdr.leadPaneId, keys);
       event(job, 'steer-keys', { target, keys });
     } else {
       const msg = String(text ?? '').trim();
       if (!msg) throw toModel('Provide text or keys to send to Herdr.');
+      abandonCheck(job);
       await dropReport(job); // an earlier report must not speak for what is asked now
       job.report = null;
       job.unfinished = null;
+      job.review = null;
       if (job.herdr) job.herdr.nudgedAt = null;
       const isBlocked = (job.herdr?.panes ?? []).some((p) => (p.paneId === target || p.name === target) && p.status === 'blocked');
       if (isBlocked) {
@@ -656,6 +758,8 @@ export function createHerdrRunner({
         await herdr.agentPrompt(target, msg);
       }
       event(job, 'steer', { target, text: head(msg, 300) });
+      const words = String(said ?? '').trim();
+      if (words) job.followUps = [...(job.followUps ?? []), words.slice(0, 4000)].slice(-20);
     }
     if (job.card) {
       const oldCard = job.card.id;
@@ -668,6 +772,8 @@ export function createHerdrRunner({
     ensurePoller();
     return { state: job.state, target };
   }
+
+  async function settled(id) { let t; do { t = tails.get(id); await t; await new Promise((r) => setImmediate(r)); } while (t !== tails.get(id)); }
 
   return {
     owns: (jobId) => jobs.has(jobId),
@@ -698,6 +804,9 @@ export function createHerdrRunner({
         outcome: null,
         report: null, // the lead's own account of what it did (herdr-report.mjs)
         unfinished: null,
+        followUps: [], // what the person asked after the request
+        review: null, // a second model's check of the report (herdr-review.mjs)
+        checking: null, // set while that check runs
       };
       jobs.set(job.id, job);
       event(job, 'created', { lane: job.lane });
@@ -758,7 +867,8 @@ export function createHerdrRunner({
             return;
           }
           if (choice === 'finish') {
-            await doSteer(job, { text: finishPrompt(job, String(note ?? '').trim()) });
+            const said = String(note ?? '').trim();
+            await doSteer(job, { text: finishPrompt(job, said) }, said);
             return;
           }
           job.landOnly = choice === 'skip_ship';
@@ -817,7 +927,7 @@ export function createHerdrRunner({
         if (HERDR_FINAL.includes(job.state)) throw toModel(`Job ${short(jobId)} has already ended (${job.state}).`);
         if (!job.worktree) throw toModel(`Job ${short(jobId)} has no worktree yet.`);
         await presentShipCard(job, { manual: true });
-        return { state: job.state };
+        return { state: job.state, ...(job.checking ? { checking: true } : {}) }; // checking: the card follows the report check
       });
     },
 
@@ -832,6 +942,7 @@ export function createHerdrRunner({
       return enqueue(jobId, async () => {
         const job = jobs.get(jobId);
         if (!job || HERDR_FINAL.includes(job.state)) return;
+        abandonCheck(job);
         await closeWorkspace(job);
         if (job.worktree) await ports.worktree.discard(snapshot(job));
         return finish(job, 'cancelled', why);
@@ -851,6 +962,12 @@ export function createHerdrRunner({
           }
           if (job.op?.name === 'ship' || job.state === 'shipping') {
             return failOrBlock(job, 'Neon restarted while shipping. Check the target before retrying.');
+          }
+          if (job.checking) { // that run ended with the old process; the poller finds the stopped lead and checks again
+            job.checking = null;
+            if (!job.herdr?.workspaceId) return failOrBlock(job, 'Neon restarted while the report was being checked.');
+            Object.assign(job.herdr, { sawWorking: true, idlePolls: 0 });
+            save(job);
           }
           if (job.card) {
             const c = job.card;
@@ -873,7 +990,8 @@ export function createHerdrRunner({
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
       .map(statusOf),
     events: (id) => { const f = `${dir}/${id}/events.jsonl`; return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; },
-    async settled(id) { let t; do { t = tails.get(id); await t; await new Promise((r) => setImmediate(r)); } while (t !== tails.get(id)); },
+    settled, // the job's queue is empty; a report check may still be running
+    async checked(id) { do { await checks.get(id)?.done; await settled(id); } while (checks.has(id)); }, // also past any report check
   };
 }
 

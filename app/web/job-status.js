@@ -38,6 +38,7 @@
     const name = STATE[j.state] ?? j.state.replace(/_/g, ' ');
     if (FINAL.includes(j.state)) return j.state === 'done' && j.unfinished ? { k: 'ended', name: 'Not finished', since: j.outcome?.at } : { k: j.state === 'done' ? 'done' : 'ended', name, since: j.outcome?.at };
     if (j.state === 'blocked') return { k: 'stuck', name };
+    if (j.checking) return { k: 'work', name: 'Checking report', since: j.updatedAt };
     if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : j.state === 'awaiting_ship_card' ? (j.unfinished ? 'Not finished' : 'Ready to ship') : j.state === 'awaiting_repo_card' ? 'Pick repo' : j.state === 'awaiting_private_card' ? 'Student data?' : 'Needs you', since: j.updatedAt };
     if (j.backend === 'herdr') {
       const panes = j.herdr?.panes ?? [];

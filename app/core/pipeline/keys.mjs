@@ -19,6 +19,7 @@ export const TOOLSETS = Object.freeze({
   fix: [...READ_TOOLS, ...EDIT_TOOLS, 'submit_result'],
   think: [...READ_TOOLS, 'submit_brief'],
   consult: [...READ_TOOLS], // a panel member or a model named in a brainstorm: one read-only answer
+  judge: [], // checking a Herdr build's report (herdr-review.mjs): everything it needs is in its prompt, so it gets no gateway tool
 });
 const EDITS = new Set(['work', 'fix']);
 

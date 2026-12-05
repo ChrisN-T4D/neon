@@ -5,7 +5,7 @@
 import { HOST_DEVICE, HOST_REPO } from '../config/host.mjs';
 import { randomBytes } from 'node:crypto';
 import { ENGINES, KIND_LABELS } from './config.mjs';
-import { itemLine, openItems } from './herdr-report.mjs';
+import { disputedItems, itemLine, openItems } from './herdr-report.mjs';
 
 const ACTOR = { kind: 'system', id: 'pipeline' };
 const CHOICES = { // the buttons on each kind of card, and the runner's choice each one means
@@ -26,14 +26,30 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
 const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
-// A Herdr build's report in lines: what is still open comes first, then what was done and what is left for the person.
-const reportLines = (r) => {
+// A Herdr build's report in lines: what is still open comes first (the builder's own account, then what the second check of
+// the changes disputes or finds left out), then what was done, what is left for the person, and how far the check reached.
+const some = (list, n, line, rest) => [...list.slice(0, n).map(line), ...(list.length > n ? [`…and ${list.length - n} more ${rest}`] : [])];
+const checkLines = (review, disputed) => {
+  if (!review) return [];
+  if (review.status !== 'checked') return [cut(`NOT CHECKED by a second model: ${review.why}`, 500)];
+  const open = new Set(disputed.map((u) => u.item)), unsure = review.unverified.filter((u) => !open.has(u.item));
+  return [`Second check: ${review.by.label} read the request and the changes against this report. It is a model's judgement, not proof.`,
+    ...(unsure.length ? [cut(`It could not confirm from the changes alone: ${unsure.slice(0, 6).map((u) => u.item).join(' · ')}${unsure.length > 6 ? ` · and ${unsure.length - 6} more` : ''}`, 600)] : []),
+    ...(review.cut.length ? [cut(`It did not see all of: ${review.cut.slice(0, 6).join(', ')}${review.cut.length > 6 ? ` and ${review.cut.length - 6} more` : ''}`, 500)] : []),
+    ...(review.stale ? ['The work changed after this check, so the newest changes were not checked.'] : [])];
+};
+const reportLines = (r, review = null) => {
   if (!r) return [];
-  const open = openItems(r), done = r.asked.filter((a) => a.status === 'done');
+  const open = openItems(r), disputed = disputedItems(review, r), missing = review?.missing ?? [];
+  const doubted = new Set(disputed.map((u) => u.item)), done = r.asked.filter((a) => a.status === 'done' && !doubted.has(a.item));
   return [cut(r.summary, 900),
-    ...open.slice(0, 8).map((a) => cut(`Still open: ${itemLine(a)}`, 400)), ...(open.length > 8 ? [`…and ${open.length - 8} more parts still open`] : []),
+    ...some(open, 8, (a) => cut(`Still open: ${itemLine(a)}`, 400), 'parts still open'),
+    ...some(disputed, 8, (u) => cut(`Marked done, but the changes don't show it: ${u.item} (${u.why})`, 500), 'parts marked done that the changes don\'t show'),
+    ...some(missing, 5, (m) => cut(`Left out of the report: ${m.what} (you asked: "${m.words}")`, 500), 'parts left out of the report'),
+    ...(review?.maybe?.length ? [cut(`The check also wondered about: ${review.maybe.slice(0, 3).join(' · ')}`, 500)] : []),
     ...(done.length ? [cut(`Done: ${done.map((a) => a.item).join(' · ')}`, 600)] : []),
-    ...r.you_do.slice(0, 6).map((t) => cut(`You still need to: ${t}`, 300))];
+    ...r.you_do.slice(0, 6).map((t) => cut(`You still need to: ${t}`, 300)),
+    ...checkLines(review, disputed)];
 };
 // The file list stays out of the card: how much changed is enough to decide on, and the branch has the rest.
 const changeLine = (data) => {
@@ -46,15 +62,17 @@ const changeLine = (data) => {
 // The Ship card of a Herdr build. It says first whether the job is finished, from the builder's report (herdr-report.mjs).
 // A card stored before there were reports has neither field, and keeps its old wording.
 function herdrShipCard(j, data, choices) {
-  const u = data.unfinished, r = data.report, tail = data.hasChanges ? ' Ship what there is?' : ' It changed no files.';
+  const u = data.unfinished, r = data.report, review = data.review, tail = data.hasChanges ? ' Ship what there is?' : ' It changed no files.';
+  // A job that reads as finished says so in its first line when the second check did not cover what would ship.
+  const unchecked = review?.status === 'not_checked' ? ' (not checked by a second model)' : review?.stale ? ' (changed since the second check)' : '';
   const question = u?.reported ? `Job ${j} is NOT finished: ${u.open} of ${u.total} parts of your request are still open.${tail}`
     : u ? `Job ${j} stopped without saying what it did, so it does not count as finished.${tail}`
-      : data.hasChanges ? `Job ${j} finished in Herdr. Review and ship?` : `Job ${j} finished in Herdr with no file changes.`;
+      : data.hasChanges ? `Job ${j} finished in Herdr${unchecked}. Review and ship?` : `Job ${j} finished in Herdr with no file changes${unchecked}.`;
   const changes = changeLine(data), note = data.note ?? (data.summary ? `Last output: ${data.summary}` : ''), canFinish = choices?.includes('finish');
   return {
     question,
     details: [
-      ...reportLines(r),
+      ...reportLines(r, review),
       ...(r?.checks.length ? [cut(`Checked: ${r.checks.join(' · ')}`, 600)] : []),
       ...(note ? [cut(note, 500)] : []),
       ...(data.screen ? [cut(`Last lines on its screen: ${data.screen}`, 600)] : []),
@@ -70,7 +88,7 @@ const ENDED = { done: 'is done', failed: 'failed', stopped: 'stopped', cancelled
 const closing = (job, to) => {
   const unfinished = job.backend === 'herdr' && to === 'done' && job.unfinished;
   const head = `${job.lane === 'fix' ? 'Fix' : 'Job'} ${short(job.id)} ${unfinished ? 'ended' : ENDED[to]}: ${job.outcome?.text ?? ''}`; // an unfinished outcome opens with NOT FINISHED
-  const lines = job.backend === 'herdr' && to === 'done' ? reportLines(job.report) : [];
+  const lines = job.backend === 'herdr' && to === 'done' ? reportLines(job.report, job.review) : [];
   return [head, ...lines].join('\n\n');
 };
 // The buttons a card shows: its kind's, less any the runner left out (a blocked card whose error came straight back has no
@@ -285,6 +303,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }
+      if (change.type === 'report-checking') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j}: the builder has reported. A second model is checking that against the changes; the Ship card opens when it's done.`); return; }
       const { from, to } = change;
       // A brainstorm thread talks for itself (core/pipeline/brainstorm.mjs); here only its cards are closed when it ends.
       if (job.lane === 'brainstorm') { if (FINAL.includes(to)) for (const [askId, c] of open) if (c.job === job.id) this.retire(askId, 'No longer needed: the brainstorm ended.'); return; }

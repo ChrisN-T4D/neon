@@ -1,7 +1,8 @@
 // A Herdr build's own account of what it did. The lead writes it as a file in its working copy; Neon reads it, checks its
 // shape and decides from it what the Ship card, the closing message and the project checklist say. No valid report, or any
-// part of the request not done, means the job is not finished: code enforces that (here and in herdr-runner.mjs). Whether
-// the lead tells the truth in it is not something this can check.
+// part of the request not done, means the job is not finished: code enforces that (here and in herdr-runner.mjs). The
+// report is only the lead's word, so a second model reads the changes against it (herdr-review.mjs); a part it disputes,
+// or one the report leaves out, counts as not done too. That is a model's judgement of a diff, not proof.
 import { redact } from '../policy/policy.mjs';
 
 export const REPORT_FILE = '.neon-report.json';
@@ -51,11 +52,16 @@ export function parseReport(text) {
 
 export const openItems = (report) => (report?.asked ?? []).filter((a) => a.status !== 'done');
 
-// null when the report says everything asked for was done; otherwise why the job does not count as finished.
-export function unfinishedOf(report) {
+// Parts the second check says are not borne out, leaving out any the report itself already has as open.
+export const disputedItems = (review, report) => { const open = new Set(openItems(report).map((a) => a.item)); return (review?.unsupported ?? []).filter((u) => !open.has(u.item)); };
+
+// null when the report says everything asked for was done and the second check (if any) disputes none of it; otherwise
+// why the job does not count as finished.
+export function unfinishedOf(report, review = null) {
   if (!report) return { reported: false };
-  const open = openItems(report).length;
-  return open ? { reported: true, open, total: report.asked.length } : null;
+  const disputed = disputedItems(review, report).length, missing = review?.missing?.length ?? 0;
+  const open = openItems(report).length + disputed + missing;
+  return open ? { reported: true, open, total: Math.max(open, report.asked.length + missing), ...(disputed ? { disputed } : {}), ...(missing ? { missing } : {}) } : null;
 }
 
 // Goes in front of a finished job's outcome. Counts only: the outcome is quoted in places the item text should not reach.

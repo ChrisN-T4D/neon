@@ -22,6 +22,7 @@ import { createHerdrRunner, createHybridPipelineControl } from '../core/pipeline
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
+import { createReportReviewer } from '../core/pipeline/herdr-review.mjs';
 import { createQuotaGuard } from '../core/pipeline/quota.mjs';
 import { createAgentWorker, createTextWorker } from '../core/pipeline/workers.mjs';
 import { createIntake } from '../core/pipeline/intake.mjs';
@@ -565,10 +566,16 @@ const pipelineRecords = createRecords({ goals, board: null, file: `${DATA}/pipel
 const pipelineShipper = createShipper({ devices, device: HOST_DEVICE, log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
   waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
 const pipelineQuota = createQuotaGuard({ file: `${DATA}/pipeline/quota-cooldowns.json`, readUsage: { claude: claudeUsage, codex: codexUsage, agy: agyUsage }, tz: TZ, log: (m) => console.log(m) });
+const pipelineText = lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
+    : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) };
+const pipelineAgent = createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) });
+// A second model reads each Herdr build's report against what changed before its Ship card (core/pipeline/herdr-review.mjs).
+const pipelineReviewer = createReportReviewer({ config: () => pipelineStore.get().config, quota: pipelineQuota, text: pipelineText, agent: pipelineAgent,
+  keys: { mint: (a) => pipelineRunner.mcp.keys.mint(a), revokeRun: (r) => pipelineRunner.mcp.keys.revokeRun(r) }, log: (m) => console.log(m) }); // both only used once a job reports
 const pipelinePorts = createPorts({ devices, device: HOST_DEVICE, shipper: pipelineShipper, quota: pipelineQuota, credentials, rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
-  text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
-    : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
-  agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),
+  reviewer: pipelineReviewer,
+  text: pipelineText,
+  agent: pipelineAgent,
   // A job's cards and progress show in the main chat (core/pipeline/chat.mjs); /pipeline/jobs can answer them too.
   cards: (c) => { console.log(`pipeline ${c.job.id}: ${c.kind} card ${c.id} is waiting`); srv?.pipelineChat?.card(c); },
   progress: (job, change) => {

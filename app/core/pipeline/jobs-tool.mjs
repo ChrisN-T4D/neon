@@ -68,11 +68,12 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
     if ((j.state === 'blocked' && !(j.blocked?.transient || /is out of quota\b/i.test(j.blocked?.reason ?? ''))) || j.state === 'awaiting_plan_card' || j.state === 'awaiting_permissions_card') actions.push('replan (with a note)');
     else if (['failed', 'stopped', 'cancelled'].includes(j.state) && j.lane !== 'brainstorm') actions.push('restart (with a note)');
     return JSON.stringify({
-      id: short(j.id), lane: j.lane, ...(j.backend ? { backend: j.backend } : {}), ...(j.projectId ? { projectId: j.projectId } : {}), state: j.state, stateText: stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
+      id: short(j.id), lane: j.lane, ...(j.backend ? { backend: j.backend } : {}), ...(j.projectId ? { projectId: j.projectId } : {}), state: j.state, stateText: j.checking ? 'having its report checked against the changes' : stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
       steps: (j.steps ?? []).map((s) => ({ id: s.id, title: s.title, state: s.state, files: s.files, ...(s.defects?.length && s.state !== 'passed' ? { lastProblem: cut(s.defects[0].what, 400) } : {}) })),
       ...(j.herdr ? { herdr: { workspaceId: j.herdr.workspaceId, leadName: j.herdr.leadName, leadKind: j.herdr.leadKind, panes: j.herdr.panes ?? [] } } : {}),
-      // What the builder says it did, part by part; unfinished is set while a part is open or when it left no report.
-      ...(j.backend === 'herdr' ? { unfinished: j.unfinished ?? null, builderReport: j.report ?? null } : {}),
+      // What the builder says it did, part by part, and what a second model made of that against the changes. unfinished is set
+      // while a part is open or disputed, or when it left no report.
+      ...(j.backend === 'herdr' ? { unfinished: j.unfinished ?? null, builderReport: j.report ?? null, reportCheck: j.review ? { ...j.review, key: undefined } : null } : {}),
       ...(j.plan ? { planVersion: j.plan.version ?? 1, adjustments: j.counters?.adjustments ?? 0, planHistory: (j.planLog ?? []).slice(-5).map((h) => `v${h.version}: ${h.ops} (because ${h.reason})`) } : {}),
       ...(j.blocked ? { stuckBecause: j.blocked.reason } : {}), ...(j.outcome ? { outcome: j.outcome } : {}), ...(j.redo ? { replannedBecause: j.redo } : {}), ...(j.from ? { picksUp: short(j.from.job) } : {}),
       card: j.card ? { kind: j.card.kind, choices: j.card.choices ?? null } : null, workingCopy: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
@@ -100,7 +101,8 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
     const j = pick();
     if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can trigger its ship card.');
     if (!control.markReady) throw new Error('Manual ship-card trigger is only available for Herdr jobs.');
-    await control.markReady(j.id);
+    const r = await control.markReady(j.id);
+    if (r?.checking) return `A second model is checking job ${short(j.id)}'s report against its changes; the Review & Ship card opens in the chat when that is done. Tell the user in a line.`;
     return `Opened the Review & Ship card for job ${short(j.id)} in the chat. Tell the user in a line.`;
   }
   if (args.action === 'cancel') {

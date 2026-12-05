@@ -40,6 +40,18 @@ export function parseVerdict(text) {
   try { const v = JSON.parse(m[0]); return v && (v.verdict === 'pass' || v.verdict === 'fail') ? { verdict: v.verdict, defects: Array.isArray(v.defects) ? v.defects : [] } : null; } catch { return null; }
 }
 
+// Runs fn with a signal that stops when the caller aborts or after `ms`; the error says which it was.
+async function within(signal, ms, who, fn) {
+  if (signal?.aborted) throw new Error('cancelled');
+  const ac = new AbortController(), stop = () => ac.abort(new Error('cancelled'));
+  signal?.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(() => ac.abort(new Error(`${who} did not finish within ${Math.round(ms / 60000)} minutes`)), ms);
+  const gone = new Promise((_, reject) => ac.signal.addEventListener('abort', () => reject(ac.signal.reason), { once: true }));
+  try { return await Promise.race([fn(ac.signal), gone]); }
+  catch (e) { throw ac.signal.aborted ? ac.signal.reason : e; }
+  finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
+}
+
 export function createTextWorker({ llm, readFile, submit, fetchImpl = fetch, timeoutMs = 900000, maxTokens = null, log = () => {} }) {
   let tail = Promise.resolve();
   const ask = async (messages, signal, roleModel = 'strata') => {
@@ -93,6 +105,12 @@ You may only change: ${s.files.join(', ')}.`;
     await submit(scope, 'submit_review', { verdict: v.verdict, defects: v.defects.filter((d) => d && typeof d.what === 'string').map((d) => ({ severity: ['blocker', 'major', 'minor'].includes(d.severity) ? d.severity : 'major', what: String(d.what).slice(0, 1000), ...(typeof d.file === 'string' && d.file ? { file: d.file.slice(0, 300) } : {}), ...(Number.isInteger(d.line) && d.line > 0 ? { line: d.line } : {}) })) });
   }
   return {
+    // One question, one answer (herdr-review.mjs). It waits its turn behind the other runs on the local model.
+    answer({ system, prompt, signal = null, roleModel = 'strata:low', timeoutMs: ms = timeoutMs }) {
+      const done = tail.then(() => within(signal, ms, 'the local model', (s) => ask([{ role: 'system', content: system }, { role: 'user', content: prompt }], s, roleModel)));
+      tail = done.then(() => {}, () => {});
+      return done;
+    },
     run({ job, run, role, task, scope }) {
       const ac = new AbortController(), go = run.purpose === 'work' ? work : run.purpose === 'review' ? review : null;
       if (!go) return { done: Promise.resolve({ ok: false, error: `a text worker can't do a ${run.purpose} run; give that role an agent engine` }), cancel: () => {} };
@@ -117,6 +135,28 @@ export const ENGINE_USERS = ['claude', 'codex', 'opencode', 'qwen', 'agy', 'dire
 // forRun(id, tokens) -> { factories, cleanup } (runners.mjs). Every engine's config gets this run's key; only one is used.
 export function createAgentWorker({ forRun, allowedTools = ['mcp__shell'], log = () => {} }) {
   return {
+    // One question, one answer, from a run of its own on a key that opens no gateway tools (herdr-review.mjs).
+    async answer({ job, run, role, key, system, prompt, signal = null, timeoutMs = 5 * 60000 }) {
+      const rid = RUNNER_ID[role.engine]; if (!rid) throw new Error(`no agent runner for the ${role.engine} engine`);
+      const { factories, cleanup } = forRun(run, Object.fromEntries(ENGINE_USERS.map((u) => [u, key])));
+      let h = null;
+      const stop = () => { try { h?.cancel?.(); } catch {} };
+      try {
+        return await within(signal, timeoutMs, `the ${role.engine} engine`, async (s) => {
+          const runner = factories[rid](); if (!runner) throw new Error(`the ${role.engine} engine is not available here`);
+          h = runner.start({ prompt, systemPrompt: system, session: `pipeline-${run}`, workspace: 'pipeline', dataClass: 'normal', allowedTools, ...(role.model && role.model !== 'default' ? { model: role.model } : {}) });
+          s.addEventListener('abort', stop, { once: true });
+          const said = []; let error = null;
+          for await (const ev of h.events) {
+            if (ev?.type === 'message' && ev.data?.role === 'assistant' && ev.data?.text) said.push(ev.data.text);
+            if (ev?.type === 'run.error') error = ev.data?.message ?? ev.data?.error ?? 'the engine reported an error';
+          }
+          if (error) throw new Error(String(error).slice(0, 500));
+          if (!said.length) throw new Error(`the ${role.engine} engine gave no answer`);
+          return said.join('\n');
+        });
+      } finally { try { cleanup(); } catch (e) { log(`pipeline ${job.id}: cleanup failed: ${e.message}`); } }
+    },
     run({ job, run, role, key, task }) {
       const rid = RUNNER_ID[role.engine]; if (!rid) throw new Error(`no agent runner for the ${role.engine} engine`);
       const { factories, cleanup } = forRun(run.id, Object.fromEntries(ENGINE_USERS.map((u) => [u, key])));
