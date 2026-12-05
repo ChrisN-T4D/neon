@@ -304,15 +304,15 @@
   // ---- Preview: what this project's own conversation put there (core/projects/previews.mjs): the outline it drew (show_diagram) and its mockups
   // (open_workspace adds one to the project). The thing it showed last comes up first; the row of buttons switches between them. On a computer a new
   // outline or mockup turns the pane to Preview; on a phone the chat stays on screen and its line has a Show button (window.neonProjects.showPreview).
-  const previews = {}; // project id -> { diagram, show, mockups, sel (the user's pick, or what Neon showed last), zoom, loaded }
-  const blankPreview = (id) => ({ diagram: null, show: null, mockups: byId(id)?.mockups ?? [], sel: null, zoom: { scale: 1 }, loaded: false });
+  const previews = {}; // project id -> { diagram, show, mockups, blocked (page -> what it asks for that its wall refuses), sel (the user's pick, or what Neon showed last), zoom, loaded }
+  const blankPreview = (id) => ({ diagram: null, show: null, mockups: byId(id)?.mockups ?? [], blocked: {}, sel: null, zoom: { scale: 1 }, loaded: false });
   const samePick = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'diagram' || a.name === b.name);
   async function loadPreview(id) {
     const pv = previews[id] ?? (previews[id] = blankPreview(id));
     try {
       const r = await get(`/projects/${encodeURIComponent(id)}/preview`);
       if (pv.loaded && r.show && !samePick(r.show, pv.show)) pv.sel = null; // Neon showed something new since the last read (on another screen): it comes up first
-      Object.assign(pv, { diagram: r.diagram, show: r.show, mockups: r.mockups ?? [], loaded: true });
+      Object.assign(pv, { diagram: r.diagram, show: r.show, mockups: r.mockups ?? [], blocked: r.blocked ?? {}, loaded: true });
     } catch { /* keep what we have */ }
     return pv;
   }
@@ -329,7 +329,9 @@
     let body;
     if (src) { const old = paneEl.querySelector('iframe.pj-pv-frame'); body = old && old.getAttribute('src') === src ? old : el('iframe', { class: 'pj-pv-frame', src, title: `${p.name}: ${sel.label}` }); } // the same page is not reloaded
     else { body = el('div', { class: 'pj-pv-dia' }); if (window.neonStage?.renderDiagram) window.neonStage.renderDiagram(body, pv.diagram, pv.zoom); else body.append(el('p', { class: 'pj-muted', text: 'The outline could not be drawn (the drawing code did not load). Reload the page.' })); }
-    paneEl.classList.add('frame'); paneEl.replaceChildren(bar, body);
+    const asks = sel.kind === 'mockup' ? pv.blocked[sel.name] : null; // say why a page is blank, instead of leaving a white square
+    const why = asks ? el('p', { class: 'pj-pv-why', role: 'note', text: `This page may come up blank: it asks for ${asks.join(', ')}, and a page Neon wrote cannot load anything. Ask ${p.name}'s chat to put it all in one page, or to show a GIF or video of it. For a 3D model, ask it to show the .glb file itself.` }) : null;
+    paneEl.classList.add('frame'); paneEl.replaceChildren(...[bar, why, body].filter(Boolean));
   }
   function previewPane(p) {
     const pv = previews[p.id];
@@ -341,7 +343,7 @@
     const { project, ev } = e.detail ?? {}; if (!project || !ev) return;
     const pv = previews[project] ?? (previews[project] = blankPreview(project));
     if (ev.type === 'diagram.set') { pv.diagram = ev.data; pv.show = { kind: 'diagram' }; pv.sel = { kind: 'diagram' }; pv.zoom = { scale: 1 }; }
-    else if (ev.type === 'workspace.open' && ev.data?.workspace === 'mockup') { const name = String(ev.data.link ?? '').replace(/^\/mockups\//, ''); if (!pv.mockups.includes(name)) pv.mockups = [...pv.mockups, name]; pv.show = { kind: 'mockup', name }; pv.sel = { kind: 'mockup', name }; }
+    else if (ev.type === 'workspace.open' && ev.data?.workspace === 'mockup') { const name = String(ev.data.link ?? '').replace(/^\/mockups\//, ''); if (!pv.mockups.includes(name)) pv.mockups = [...pv.mockups, name]; delete pv.blocked[name]; pv.show = { kind: 'mockup', name }; pv.sel = { kind: 'mockup', name }; } // it was just checked
     else return;
     if (!visible || st.active !== project) return; // it shows first when that project's Preview is opened
     if (innerWidth >= 1000 && paneOf(project) !== 'preview') { st.pane[project] = 'preview'; save(); paintPanebar(); }

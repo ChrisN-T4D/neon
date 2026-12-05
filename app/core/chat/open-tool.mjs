@@ -1,17 +1,18 @@
 import { isStudentPath } from '../policy/policy.mjs'; // the same private-data walls the gateway uses (Settings > Gateway rules)
 import { addon, config } from '../config/index.mjs';
+import { mediaType } from '../server/mockups.mjs'; // which file names are a picture or a video
 // The MCP tool the chat assistants use to switch the user's screen. It does not switch anything itself: it publishes a workspace.open event
 // and every connected screen shows a 5-second prompt that the user can cancel.
 // 'code' is the Job Board; write/grade are the Writing module; cad and rental only when those modules are on
 const WORKSPACES = ['home', 'write', 'grade', 'code', 'coding', 'chat', 'project', 'web', 'mockup', ...(addon('cad') ? ['cad'] : []), ...(addon('rental') ? ['rental'] : [])];
 const DEV_IDS = addon('devPreviews') ? (config.modules?.devPreviews?.apps ?? []).map((a) => a?.id).filter((id) => /^[a-z][a-z0-9-]{0,39}$/.test(id ?? '')) : [];
-const MOCKUP = /^[a-z0-9-]{1,60}$/; // a design mockup is web/mockups/<name>.html, served by the shell itself
+const MOCKUP = /^[a-z0-9-]{1,60}$/; // a design mockup is a page, <name>.html, served by the shell itself; a picture, video or model goes by its whole file name
 const MAX_DRAFT = 4000;
 const bad = (m) => { throw Object.assign(new Error(m), { tool: true }); };
 
 export const TOOL = {
   name: 'open_workspace',
-  description: 'Ask to open a screen for the user: Home (home), a document in the Writing module (write, or grade for the Grading view; with doc), the Job Board (code, optionally one card), the Coding page with the chat beside a terminal (coding), the full-page chat (chat, optionally with a handoff message), another registered project tab and chat (project, with project ID or name and optional message handoff draft), a web page beside the chat (web, with url; a dev preview is /dev/<id>/), one of Neon\'s design mockups beside the chat (mockup, with name), a CadQuery part in the CAD viewer (cad, with name; CAD module) or the rental app (rental; Rental module). The user gets a 5-second prompt they can cancel.',
+  description: 'Ask to open a screen for the user: Home (home), a document in the Writing module (write, or grade for the Grading view; with doc), the Job Board (code, optionally one card), the Coding page with the chat beside a terminal (coding), the full-page chat (chat, optionally with a handoff message), another registered project tab and chat (project, with project ID or name and optional message handoff draft), a web page beside the chat (web, with url; a dev preview is /dev/<id>/), one of Neon\'s design mockups, or a picture, video or 3D model, beside the chat (mockup, with name), a CadQuery part in the CAD viewer (cad, with name; CAD module) or the rental app (rental; Rental module). The user gets a 5-second prompt they can cancel.',
   inputSchema: { type: 'object', properties: {
     workspace: { type: 'string', enum: WORKSPACES },
     project: { type: 'string', description: 'Project ID, name or alias (project), like "methods-market" or "Methods Market"' },
@@ -19,7 +20,7 @@ export const TOOL = {
     doc: { type: 'string', description: 'Path of a document in the Writing module, like Documents/report.docx (write or grade)' },
     card: { type: 'string', description: 'Board card as <projectId>/<cardId> (code)' },
     url: { type: 'string', description: 'A web page to show beside the chat (web): https, or http on the local network. No passwords in the URL.' },
-    name: { type: 'string', description: 'Design mockup name (mockup): lowercase letters, digits and dashes; or a CadQuery part name (cad): letters, digits, - and _.' },
+    name: { type: 'string', description: 'Design mockup name (mockup): lowercase letters, digits and dashes, for a page; or a picture, video or model file name like walk.gif or robot.glb (gif, png, jpg, webp, mp4, webm, glb; Neon has its own viewer for a .glb, so write no page for a model). A page you write must hold everything in itself: it cannot load other files or the network. Or a CadQuery part name (cad): letters, digits, - and _.' },
     reason: { type: 'string', description: 'Short reason shown in the prompt, under 120 characters' } }, required: ['workspace'] },
 };
 
@@ -27,10 +28,10 @@ export const TOOL = {
 // switch to another registered project's tab and chat (with an optional handoff draft), or return to the main chat. It never switches other screens.
 export const PROJECT_TOOL = {
   name: 'open_workspace',
-  description: 'In a project conversation: (1) workspace "mockup" shows a design mockup in this project\'s Preview pane beside this conversation and adds it to the project\'s mockups (write workspace:/home/neon/workspace/mockups/<name>.html first, then call with workspace "mockup" and name); (2) workspace "project" asks to switch the user to another registered project\'s tab and chat (pass project ID, name or alias, and optional message to prefill its message box with a handoff note); (3) workspace "chat" asks to switch to the main Neon chat (optional message). For an outline or mind map, use show_diagram. Cannot switch to other screens like Home, Writing or web pages.',
+  description: 'In a project conversation: (1) workspace "mockup" shows a design mockup in this project\'s Preview pane beside this conversation and adds it to the project\'s mockups (write workspace:/home/neon/workspace/mockups/<name>.html first, then call with workspace "mockup" and name; the page must hold everything in itself, because it cannot load other files or anything from the network, and one that tries is refused with the reason). To show a picture, video or 3D model as it is, pass its file name, such as walk.gif or robot.glb, as name: preview_media copies one from a computer, and Neon has its own viewer for a .glb (turn, zoom, animations), so write no page for a model. (2) workspace "project" asks to switch the user to another registered project\'s tab and chat (pass project ID, name or alias, and optional message to prefill its message box with a handoff note); (3) workspace "chat" asks to switch to the main Neon chat (optional message). For an outline or mind map, use show_diagram. Cannot switch to other screens like Home, Writing or web pages.',
   inputSchema: { type: 'object', properties: {
     workspace: { type: 'string', enum: ['mockup', 'project', 'chat'] },
-    name: { type: 'string', description: 'The mockup\'s name (mockup): lowercase letters, digits and dashes (the file is <name>.html).' },
+    name: { type: 'string', description: 'The mockup\'s name (mockup): lowercase letters, digits and dashes (the file is <name>.html), or a picture, video or model file name like walk.gif or robot.glb.' },
     project: { type: 'string', description: 'Target project ID, name or alias (project), like "methods-market" or "Methods Market".' },
     message: { type: 'string', description: 'Optional handoff prompt (up to 4000 chars) prefilled into the destination chat box (project or chat).' },
     reason: { type: 'string', description: 'Short reason, under 120 characters' } }, required: ['workspace'] },
@@ -48,10 +49,10 @@ export function parseWebUrl(raw) {
   return u;
 }
 
-// "avatar", "avatar.html" or "/mockups/avatar.html" -> "avatar". The link built from it is always relative, so the page loads from Neon's own origin.
+// "avatar", "avatar.html" or "/mockups/avatar.html" -> "avatar"; "walk.gif" and "robot.glb" stay as they are. The link built from it is always relative, so it loads from Neon's own origin.
 export function parseMockupName(raw) {
   const n = String(raw).trim().replace(/^\/?mockups\//, '').replace(/\.html$/, '');
-  if (!MOCKUP.test(n)) bad('a mockup name is lowercase letters, digits and dashes, like "avatar"');
+  if (!MOCKUP.test(n) && !mediaType(n)) bad('a mockup name is lowercase letters, digits and dashes, like "avatar", or a picture, video or model file name like "walk.gif" or "robot.glb"');
   return n;
 }
 
@@ -84,7 +85,7 @@ export function buildOpen(args, who, now = new Date(), { projects = null, curren
   } else if (url != null) bad('url only applies to web');
   if (ws === 'mockup') {
     if (name == null) bad('mockup needs a name');
-    const n = parseMockupName(name); link = `/mockups/${n}.html`; label = `the ${n} mockup`;
+    const n = parseMockupName(name), media = !!mediaType(n); link = `/mockups/${media ? n : `${n}.html`}`; label = media ? n : `the ${n} mockup`;
   } else if (ws === 'cad') {
     if (name != null && !/^[A-Za-z0-9_-]{1,60}$/.test(name)) bad('a CAD part name is letters, digits, - and _');
     link = name ? `/cad?part=${encodeURIComponent(name)}` : ''; label = name ? `the ${name} part` : 'CAD';

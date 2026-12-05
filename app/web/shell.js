@@ -131,7 +131,7 @@
   // where there is no Stage (the phone app). Relative URL, so it loads from Neon's own origin with the same sign-in.
   let mockFrame = null, mockName = null;
   function showMockup(params) {
-    const n = /^[a-z0-9-]{1,60}$/.test(params.get('name') ?? '') ? params.get('name') : 'avatar', src = `/mockups/${n}.html`;
+    const n = /^[a-z0-9-]{1,60}(\.(gif|png|jpe?g|webp|mp4|webm|glb))?$/.test(params.get('name') ?? '') ? params.get('name') : 'avatar', src = `/mockups/${n.includes('.') ? n : `${n}.html`}`;
     if (!mockFrame) {
       mockFrame = mk('iframe', { title: 'Design mockup', sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads' });
       views.mockup.replaceChildren(mk('div', { class: 'frame-bar' }, mk('span', { text: 'Design mockup' }), mk('a', { class: 'btn', id: 'mock-open', target: '_blank', rel: 'noopener', text: 'Open in a new tab ↗' })), mockFrame);

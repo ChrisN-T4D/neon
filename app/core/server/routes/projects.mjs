@@ -23,7 +23,7 @@
 //                                       the plan and log, and the builds under way
 //   POST  /projects/ID/next             change it (owner only): { action: add|tick|edit|move|remove|now|build, ref, text, list, to, done }
 import { NEXT } from './next.mjs';
-import { findMockup } from '../mockups.mjs';
+import { findMockup, reviewMockup } from '../mockups.mjs';
 import { isStudentPath } from '../../policy/policy.mjs';
 import { exceptionLine, mayRemember } from '../../policy/overrides.mjs';
 import { addItem, editItem, moveItem, removeItem, sameText, setDone, setNow, cleanText } from '../../projects/checklist.mjs';
@@ -84,7 +84,7 @@ function nextPane({ checklists, checklistKeeper, pipeline, pipelineChat, project
 }
 
 export async function projectsRoutes(ctx, { req, res, parts, who }) {
-  const { projects, projectSessions, projectRouting, projectState, projectGrants, projectPreviews, checklists, webDir, mockupsDir, json, body } = ctx;
+  const { projects, projectSessions, projectRouting, projectState, projectGrants, projectPreviews, checklists, webDir, mockupsDir, mediaDir, json, body } = ctx;
   if (parts[0] !== 'projects') return NEXT;
   if (!projects) return json(res, 404, { error: 'the project registry is not running' });
   const read = req.method === 'GET', owner = who.kind === 'ui';
@@ -133,8 +133,9 @@ export async function projectsRoutes(ctx, { req, res, parts, who }) {
     }
     if (parts[2] === 'preview' && read) { // core/projects/previews.mjs; a mockup whose file is gone is left out (the list itself is the project's to edit)
       if (!owner) return json(res, 403, { error: 'a project\'s Preview is for the signed-in user only' });
-      const pv = projectPreviews?.get(p.id) ?? { diagram: null, show: null }, mockups = p.mockups.filter((m) => findMockup({ webDir, mockupsDir }, m));
-      return json(res, 200, { id: p.id, diagram: pv.diagram, show: pv.show?.kind === 'mockup' && !mockups.includes(pv.show.name) ? null : pv.show, mockups });
+      const pv = projectPreviews?.get(p.id) ?? { diagram: null, show: null }, dirs = { webDir, mockupsDir, mediaDir }, mockups = p.mockups.filter((m) => findMockup(dirs, m));
+      const blocked = Object.fromEntries(mockups.map((m) => [m, reviewMockup(dirs, m).breaks]).filter(([, b]) => b)); // a page listed before it was changed, or before Neon checked: say why it is blank
+      return json(res, 200, { id: p.id, diagram: pv.diagram, show: pv.show?.kind === 'mockup' && !mockups.includes(pv.show.name) ? null : pv.show, mockups, ...(Object.keys(blocked).length ? { blocked } : {}) });
     }
     if (parts[2] === 'next' && !parts[3]) {
       if (!owner) return json(res, 403, { error: 'a project\'s checklist is for the signed-in user only' });

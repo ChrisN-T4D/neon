@@ -27,7 +27,7 @@
     return (LAN.test(host) ? 'http://' : 'https://') + t;
   }
   // a design mockup: always a relative path on this origin (never a typed host), so the sign-in cookie is the shell's own
-  const mockName = (raw) => { const n = String(raw ?? '').trim().replace(/^\/?mockups\//, '').replace(/\.html$/, ''); return /^[a-z0-9-]{1,60}$/.test(n) ? n : null; };
+  const mockName = (raw) => { const n = String(raw ?? '').trim().replace(/^\/?mockups\//, '').replace(/\.html$/, ''); return /^[a-z0-9-]{1,60}(\.(gif|png|jpe?g|webp|mp4|webm|glb))?$/.test(n) ? n : null; }; // a page's name, or a picture, video or model file
   const sandbox = 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads';
   const frameFor = (key, src, title) => {
     if (!frames[key]) { frames[key] = el('iframe', { src, title, sandbox, allow: 'clipboard-read; clipboard-write' }); if (key === 'web') panels[key].append(frames[key]); else panels[key].replaceChildren(frames[key]); }
@@ -244,12 +244,12 @@
 
   function drawMock(link) {
     const asked = link != null ? mockName(link) : null; if (asked) st.mock = asked; // asked = Neon (or a link) wants this one shown now, so reload it
-    const path = (n) => `/mockups/${n}.html`;
+    const path = (n) => `/mockups/${n.includes('.') ? n : `${n}.html`}`;
     const input = el('input', { class: 'stage-url', type: 'text', placeholder: 'mockup name, e.g. avatar', 'aria-label': 'Mockup name', value: st.mock, autocapitalize: 'none', spellcheck: 'false' });
     const open = el('a', { class: 'btn', href: path(st.mock), target: '_blank', rel: 'noopener', text: 'Open in a tab ↗' });
     const note = el('small', { class: 'stage-note', role: 'status', text: 'Design mockups served by this shell (shell/web/mockups).' });
     const go = (raw, force) => {
-      const n = mockName(raw); if (!n) { note.textContent = 'A mockup name is lowercase letters, digits and dashes, like “avatar”.'; return; }
+      const n = mockName(raw); if (!n) { note.textContent = 'A mockup name is lowercase letters, digits and dashes, like “avatar”, or a picture, video or 3D model like “walk.gif” or “robot.glb”.'; return; }
       note.textContent = ''; st.mock = n; input.value = n; open.href = path(n); persist();
       if (!frames.mockup) frameFor('mockup', path(n), 'Design mockup'); else if (force || new URL(frames.mockup.src, location.href).pathname !== path(n)) frames.mockup.src = path(n);
       frames.mockup.hidden = false;
