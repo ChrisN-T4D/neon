@@ -38,12 +38,12 @@ test('no .env or side-config file is tracked', (t) => {
 });
 
 // Names, host names and domains that must never be published are listed on the owner's machine, not here (listing them would publish them):
-// ~/.config/neon/private-words.txt, or the file NEON_PRIVATE_WORDS names. One per line, whole words, any case.
+// ~/.config/neon/private-words.txt, or the file NEON_PRIVATE_WORDS names. One per line, any case; a word ends where letters and digits end, so name_x counts.
 test('no tracked file contains a word from the local private list', (t) => {
   const list = process.env.NEON_PRIVATE_WORDS || `${homedir()}/.config/neon/private-words.txt`;
   if (!existsSync(list) || !existsSync(`${root}.git`)) return t.skip('no local private list on this machine');
   const words = readFileSync(list, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  const pattern = words.map((w) => `${/^\w/.test(w) ? '\\b' : ''}${w.replace(/[.[\]{}()*+?^$|\\]/g, '\\$&')}${/\w$/.test(w) ? '\\b' : ''}`);
+  const pattern = words.map((w) => `${/^[A-Za-z0-9]/.test(w) ? '(?<![A-Za-z0-9])' : ''}${w.replace(/[.[\]{}()*+?^$|\\]/g, '\\$&')}${/[A-Za-z0-9]$/.test(w) ? '(?![A-Za-z0-9])' : ''}`);
   if (!pattern.length) return t.skip('the local private list is empty');
   let found = '';
   try { found = execFileSync('git', ['-C', root, 'grep', '-I', '-n', '-i', '-P', pattern.join('|')], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }); }
