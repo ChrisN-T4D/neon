@@ -1,5 +1,4 @@
 import { TZ } from '../config/index.mjs';
-import { mcpCall } from '../home/mcp.mjs';
 import { isNcStudent, isNcListable, ncSafeProblem, markNcSafe, markNcListable } from './nextcloud-policy.mjs';
 import { exceptionLine, isGradingRecords, mayRemember, dropPrivate } from '../policy/overrides.mjs';
 import { createCatalog } from './catalog.mjs';
@@ -24,7 +23,7 @@ import { register as webTools } from './tools/web.mjs';
 import { register as machinesTools } from './tools/machines.mjs';
 import { register as clockTools } from './tools/clock.mjs';
 import { register as homeTools } from './tools/home.mjs';
-import { register as upstreamsTools } from './tools/upstreams.mjs';
+import { register as upstreamsTools, upstreamCall } from './tools/upstreams.mjs';
 import { register as catalogsTools } from './tools/catalogs.mjs';
 import { register as boardTools } from './tools/board.mjs';
 import { register as railwayTools } from './tools/railway.mjs';
@@ -32,11 +31,12 @@ import { register as sitemapTools } from './tools/sitemap.mjs';
 import { register as roomorgTools } from './tools/roomorg.mjs';
 import { register as goalsTools } from './tools/goals.mjs';
 import { register as emailTools } from './tools/email.mjs';
+import { register as mediaTools } from './tools/media.mjs';
 import { register as projectsTools } from './tools/projects.mjs';
 import { register as checklistTools } from './tools/checklist.mjs';
 import { checkFence } from '../pipeline/fence.mjs';
 
-export function createGateway({ rules = null, ncFiles = {}, checklists = null, boardInChats = false, email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null, projectGrants = null, projects = null, openProject = null, isSourcePrivate = null, research = null, deliverResearch = null }) {
+export function createGateway({ rules = null, ncFiles = {}, checklists = null, boardInChats = false, email = null, goals = null, roomorg = null, siteMapFile = null, railway = false, cad = undefined, devices, ha, upstreams, asks, audit = () => {}, home, now = () => new Date(), vision = null, scheduler = null, web = null, nextcloud = null, browser = null, credentials = null, elevation = null, adminCode = null, autoReview = null, skills = null, cardGate = null, workbench = null, catalogs = null, slots = () => [], projectFence = null, projectGrants = null, projects = null, openProject = null, isSourcePrivate = null, research = null, deliverResearch = null, mediaDir = null, mockupsDir = null }) {
   const tools = new Map();
   // Tools that take a device default to the one the user is using right now (presence), when there is one.
   const add = (name, description, properties, required, handler) => {
@@ -141,8 +141,8 @@ export function createGateway({ rules = null, ncFiles = {}, checklists = null, b
     log(caller, tool, 'student-always', r.path, 'approved');
   };
 
-  const ctx = { rules, checklists, boardInChats, projectGrants, projects, openProject, isSourcePrivate, research, deliverResearch, email, goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
-  for (const register of [documentsTools, elevationTools, devicesTools, researchTools, projectsTools, checklistTools, sandboxTools, credentialsTools, desktopTools, cadTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools, goalsTools, emailTools]) register(ctx);
+  const ctx = { mediaDir, mockupsDir, rules, checklists, boardInChats, projectGrants, projects, openProject, isSourcePrivate, research, deliverResearch, email, goals, roomorg, siteMapFile, railway, cad, devices, ha, upstreams, asks, audit, home, now, vision, scheduler, web, nextcloud, browser, credentials, elevation, adminCode, autoReview, skills, cardGate, workbench, catalogs, slots, tools, add, CODE_NOTE, approve, askFirst, clock, cls, codeRequired, credLog, credRun, dev, elevationText, infoOf, log, pathRules, policyDiagnostic, posixInfo, studentCard, upToken, withStudentCard };
+  for (const register of [documentsTools, elevationTools, devicesTools, researchTools, projectsTools, checklistTools, sandboxTools, credentialsTools, desktopTools, cadTools, mediaTools, browserTools, skillsTools, webTools, machinesTools, clockTools, homeTools, upstreamsTools, catalogsTools, boardTools, railwayTools, sitemapTools, roomorgTools, goalsTools, emailTools]) register(ctx);
 
   return {
     boardInChats: !!boardInChats,
@@ -166,7 +166,7 @@ export function createGateway({ rules = null, ncFiles = {}, checklists = null, b
         log(caller, name, "refused", "", "refused:personal"); bad("refused: " + name + " reads personal data (phone or PC screen), which only the private (local) model may see. Switch to Private mode.");
       }
       if (asks && caller?.user !== 'scheduler' && getExtraRules().toolAsk.includes(name)) {
-        if (['run_command', 'read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'write_file', 'edit_file', 'delete_file', 'nc_put'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
+        if (['run_command', 'read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'write_file', 'edit_file', 'delete_file', 'nc_put', 'preview_media'].includes(name)) return t.handler(args ?? {}, { ...caller, forceAsk: true });
         return askFirst(caller, name, args ?? {}, trunc(JSON.stringify(args ?? {}), 160));
       }
       return t.handler(args ?? {}, caller); },
@@ -215,7 +215,7 @@ export function createGateway({ rules = null, ncFiles = {}, checklists = null, b
       if (tool === 'edit_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const w = await devices.editFile(a.device, n, a.old_text, a.new_text, { replaceAll: !!a.replace_all, by: caller.user }); log(caller, 'edit_file', 'approved', `${a.device}:${n}`, 'ok', { undoId: w.undoId }); return `Edited (${w.replacements} replacement${w.replacements === 1 ? '' : 's'}, ${w.bytes} bytes). Undo id: ${w.undoId}`; }
       if (tool === 'delete_file') { const n = pathRules(a.path, caller, a.device, !!a.studentOverride); const w = await devices.deleteFile(a.device, n, { by: caller.user }); log(caller, 'delete_file', 'approved', `${a.device}:${n}`, 'ok', { undoId: w.undoId }); return `Deleted ${n}. Undo id: ${w.undoId}`; }
       { const t = tools.get(tool); if (t?.catalog) return t.catalog.runApproved(a ?? {}, caller); }
-      { const t = tools.get(tool); if (t?.upstreamCfg && t.approveIf) { if (t.localOnly && caller.class !== 'local') bad('refused: this tool requires Private mode'); const text = await mcpCall({ url: t.upstreamCfg.url, token: await upToken(t.upstreamCfg, tool), name: t.upstreamName, args: a ?? {}, timeoutMs: t.upstreamCfg.timeoutMs ?? 30000, session: !!t.upstreamCfg.session }); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(text).slice(0, 4000)}`; } }
+      { const t = tools.get(tool); if (t?.upstreamCfg && t.approveIf) { if (t.localOnly && caller.class !== 'local') bad('refused: this tool requires Private mode'); const text = await upstreamCall(t, a ?? {}, upToken); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(text).slice(0, 4000)}`; } }
       { const t = tools.get(tool); if (t && getExtraRules().toolAsk.includes(tool)) { const r = await t.handler(a ?? {}, caller); log(caller, tool, 'approved', trunc(JSON.stringify(a ?? {}), 160), 'ok'); return `Done.\n${redact(r?.text ?? '').slice(0, 4000)}`; } } // a tool the user marked "always ask": run it as asked, now that they approved
       bad(`cannot execute '${tool}'`);
     },
@@ -233,6 +233,7 @@ export function createGateway({ rules = null, ncFiles = {}, checklists = null, b
       const ov =a?.studentOverride ? ['STUDENT-DATA OVERRIDE: the gateway thought this path was student data. Approve only if it is not (secrets stay blocked either way).'] : [];
       if (tool === 'nc_ls' || tool === 'nc_cat') return out([`${tool === 'nc_ls' ? 'List' : 'Read'} Nextcloud ${a.path ?? '/'}`, ...ov]);
       if (tool === 'read_file' || tool === 'list_dir') return out([`${tool === 'read_file' ? 'Read' : 'List'} ${a.device}:${a.path}`, ...ov]);
+      if (tool === 'preview_media') return out([`Copy ${a.device}:${a.path} into Neon so it can be shown to you`, ...ov, 'The assistant is told only its name, never what is in it.']);
       if (tool === 'find_files') return out([`Find files in ${a.device}:${a.path}${a.glob ? ` (${a.glob})` : ''}`, ...ov]);
       if (tool === 'search_files') return out([`Search ${a.device}:${a.path} for ${trunc(a.pattern, 120)}`, ...ov]);
       if (tool === 'git_info') return out([`Inspect git (${a.action}) in ${a.device}:${a.repo}`, ...ov]);

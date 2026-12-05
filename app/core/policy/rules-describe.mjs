@@ -40,6 +40,7 @@ const NATIVE = {
   schedule_add: 'Runs.', schedule_list: 'Runs.', schedule_update: 'Runs.', schedule_remove: 'Runs.', schedule_pause: 'Runs.', schedule_run: 'Runs.',
   todo_list: 'Runs.', todo_add: 'Runs.', todo_complete: 'Runs.', calendar_events: 'Runs.', calendar_add: 'Always asks.', calendar_change: 'Always asks.', calendar_delete: 'Always asks.', skill_save: 'Always asks, with the exact text.', skill_remove: 'Always asks.',
   nc_organize: 'Always asks; the card says when something leaves a private folder. Grading records: private model only.',
+  preview_media: 'Runs; secrets never, private-data paths ask (cloud). The assistant gets only the file name.',
   project_list: 'Runs.', project_create: 'Always asks; you choose on the card whether the project is private.', project_update: 'Always asks.', project_remove: 'Always asks; only takes it off the list.',
 };
 const sentence = (d) => { const s = String(d ?? '').replace(/\s+/g, ' ').trim(), m = /^(.{20,160}?[.!?])(\s|$)/.exec(s); return m ? m[1] : s.slice(0, 160); };

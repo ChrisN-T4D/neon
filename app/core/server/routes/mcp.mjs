@@ -4,7 +4,7 @@ import { DIAGRAM_TOOL, buildDiagram } from '../../chat/diagram-tool.mjs';
 import { HISTORY_TOOL, readConversation } from '../../chat/history-tool.mjs';
 import { TOOL as OPEN_TOOL, PROJECT_TOOL as PROJECT_OPEN_TOOL, ASK_TOOL, buildOpen } from '../../chat/open-tool.mjs';
 import { projectOfSession } from '../../projects/sessions.mjs';
-import { findMockup } from '../mockups.mjs';
+import { reviewMockup } from '../mockups.mjs';
 import { cleanText } from '../../projects/checklist.mjs';
 import { pausedText, redact } from '../../policy/policy.mjs';
 import { NEXT } from './next.mjs';
@@ -28,7 +28,7 @@ const HANDOFF_TOOL = {
     task: { type: 'string', description: 'Optional: the exact text of the project checklist task this builds (checklist_show). Neon ticks it when the build ships.' } }, required: ['lane', 'request'] },
 };
 
-export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, forSession, publish, json, body, pipeline, pipelineChat, projects, projectSessions, projectPreviews, webDir, mockupsDir }, { req, res, parts, who }) {
+export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, store, attachments, asPrivate, forSession, publish, json, body, pipeline, pipelineChat, projects, projectSessions, projectPreviews, webDir, mockupsDir, mediaDir }, { req, res, parts, who }) {
       if (parts[0] === 'mcp' && parts[1] === 'shell') { // the screen-switching tool for the chat assistants (JSON-RPC over HTTP)
         if (who.kind !== 'agent') return json(res, 403, { error: 'this endpoint is for the assistants' });
         if (req.method !== 'POST') return json(res, 405, { error: 'POST only' });
@@ -120,12 +120,13 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
             if (a.workspace !== 'mockup') return out(`In a project conversation, open_workspace can show a design mockup in ${p?.name ?? 'this project'}'s Preview pane (workspace "mockup", with name), switch to another project (workspace "project", with project and optional message), or go to the main chat (workspace "chat"); it cannot switch the user's other screens. For an outline, use show_diagram.`, true);
             if (!p || !projectPreviews) return out('This project has no Preview pane on this Neon. Answer in text here.', true);
             const ev = buildOpen(a, who), file = ev.data.link.slice('/mockups/'.length);
-            if (!findMockup({ webDir, mockupsDir }, file)) return out(`There is no mockup ${file} yet. Write it first, as one self-contained HTML page, to workspace:/home/neon/workspace/mockups/${file}, then call open_workspace again.`, true);
+            const seen = reviewMockup({ webDir, mockupsDir, mediaDir }, file); // missing, or a page that would come up blank: say so to its writer
+            if (!seen.ok) return out(seen.why, true);
             const added = !p.mockups.includes(file);
             if (added) projects.update(p.id, { mockups: [...p.mockups, file] });
             projectPreviews.showMockup(p.id, file);
             if (!publishTool(ev)) throw new Error('could not publish');
-            return out(`Showing ${ev.data.label} in ${p.name}'s Preview pane, beside this conversation${added ? ', and added it to the project\'s mockups' : ''}.`, false);
+            return out(`Showing ${ev.data.label} in ${p.name}'s Preview pane, beside this conversation${added ? ', and added it to the project\'s mockups' : ''}.${seen.note}`, false);
           } catch (e) { return out(String(e.message), true); }
         }
         if (rq.method === 'tools/call' && toolSession !== 'main' && ['open_workspace', 'show_diagram'].includes(rq.params?.name)) return rpc({ content: [{ type: 'text', text: 'This tool changes the main Neon screens, so it is not available in a document chat. Answer in text here.' }], isError: true });
@@ -133,8 +134,11 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           try {
             const sourcePrivate = who.class === 'local' || !!chatMgr?.isStudent;
             const ev = buildOpen(rq.params.arguments ?? {}, who, new Date(), { projects, sourcePrivate });
+            const mock = ev.data.link?.startsWith('/mockups/') ? ev.data.link.slice('/mockups/'.length) : null;
+            const seen = mock && (webDir || mockupsDir || mediaDir) ? reviewMockup({ webDir, mockupsDir, mediaDir }, mock) : null;
+            if (seen && !seen.ok) throw Object.assign(new Error(seen.why), { tool: true });
             if (!publishTool(ev)) throw Object.assign(new Error('could not publish'), { tool: true });
-            return rpc({ content: [{ type: 'text', text: ev.data.draft ? `Asked the user's screen to open ${ev.data.label} with your handoff note prefilled in its message box. They see a 5-second prompt (which they can cancel) and a handoff card in this chat.` : `Asked the user's screen to open ${ev.data.label}. They see a 5-second prompt and can cancel it.` }], isError: false });
+            return rpc({ content: [{ type: 'text', text: ev.data.draft ? `Asked the user's screen to open ${ev.data.label} with your handoff note prefilled in its message box. They see a 5-second prompt (which they can cancel) and a handoff card in this chat.` : `Asked the user's screen to open ${ev.data.label}. They see a 5-second prompt and can cancel it.${seen?.note ?? ''}` }], isError: false });
           } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message) }], isError: true }); }
         }
         if (rq.method === 'tools/call' && rq.params?.name === 'show_diagram') {

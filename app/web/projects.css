@@ -484,6 +484,7 @@
 .pj-pv-pick[aria-pressed="true"] { border-color: transparent; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .pj-pv-bar .pj-btn { margin-left: auto; text-decoration: none; }
 .pj-pv-dia { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pj-pv-why { flex: none; margin: 0; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
 @media (max-width: 999px) { .pj-pv-bar { flex-wrap: nowrap; overflow-x: auto; } .pj-pv-pick, .pj-pv-bar .pj-btn { flex: none; } } /* a phone: one row that scrolls sideways */
 /* The Show button on a project chat's line about its outline or mockup (web/overlay.js). */
 .neon-act .neon-link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }

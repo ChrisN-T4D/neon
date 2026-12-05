@@ -6,7 +6,7 @@
   const SECONDS = 5, STALE_MS = 30000;
   const NAMES = { web: 'a web page', write: 'Writing', grade: 'Grading', code: 'Job Board', coding: 'Coding', chat: 'Chatting', project: 'a project', home: 'Home', mockup: 'a mockup', cad: 'CAD', rental: 'Rental' };
   const mk = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'text') n.textContent = v; else if (k === 'class') n.className = v; else if (typeof v === 'function') n[k] = v; else n.setAttribute(k, v); } n.append(...kids); return n; };
-  const mockName = (link) => /^\/mockups\/([a-z0-9-]+)\.html$/.exec(link ?? '')?.[1] ?? null; // mockups are Neon's own pages: always a relative link
+  const mockName = (link) => { const m = /^\/mockups\/(?:([a-z0-9-]+)\.html|([a-z0-9-]+\.(?:gif|png|jpe?g|webp|mp4|webm|glb)))$/.exec(link ?? ''); return m ? m[1] ?? m[2] : null; }; // mockups are served by Neon itself: always a relative link
   const targetOf = (d) => {
     if (d.workspace === 'write' || d.workspace === 'grade') return d.link ? `#/write?${d.link.replace(/^#/, '')}` : '#/write';
     if (d.workspace === 'code') return d.link ? `#/code?card=${encodeURIComponent(d.link)}` : '#/code';
