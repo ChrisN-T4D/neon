@@ -27,7 +27,7 @@ export class CodexAppRunner {
     const q = new EventQueue();
     const tools = new Map();
     const pending = new Map();
-    let seq = 0, buffer = '', stderr = '', threadId = null, turnId = null, finished = false, cancelled = false;
+    let seq = 0, buffer = '', stderr = '', threadId = null, turnId = null, finished = false, cancelled = false, context = 0;
     let readyResolve, readyReject;
     const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     ready.catch(() => {});
@@ -55,6 +55,7 @@ export class CodexAppRunner {
       if (p.threadId && threadId && p.threadId !== threadId) return;
       if (p.turnId && turnId && p.turnId !== turnId) return;
       if (method === 'turn/started' && p.turn?.id) turnId = p.turn.id;
+      else if (method === 'thread/tokenUsage/updated') { if (p.tokenUsage?.last?.totalTokens > 0) context = p.tokenUsage.last.totalTokens; } // the last call's total = how full the thread is
       else if (method === 'item/agentMessage/delta' && p.delta) q.push(emit('message.delta', { messageId: p.itemId, text: p.delta }));
       else if (method === 'item/started') {
         const item = p.item;
@@ -73,7 +74,7 @@ export class CodexAppRunner {
       } else if (method === 'turn/completed' && p.turn) {
         const status = p.turn.status;
         if (cancelled && status === 'interrupted') finish(emit('run.finished', { reason: 'cancelled' }));
-        else if (status === 'completed') finish(emit('run.finished', { reason: 'done' }));
+        else if (status === 'completed') finish(emit('run.finished', { reason: 'done', ...(context ? { usage: { contextTokens: context } } : {}) })); // what the chat's context budget reads (manager.mjs)
         else finish(emit('run.error', errorData(p.turn.error?.message ?? `Codex turn ${status}`, { source: 'provider', error: p.turn.error ?? {} })));
       }
     };

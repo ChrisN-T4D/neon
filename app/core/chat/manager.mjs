@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { errorData, makeDiagnostic, saveDiagnostic } from '../engines/runners/diagnostics.mjs';
 import { makeBrief, fallbackBrief } from './brief.mjs';
 import { route } from '../engines/router.mjs';
+import { CONTEXT_CAP } from '../engines/context-cap.mjs';
+import { isQuotaError } from '../pipeline/quota.mjs';
 import { ENGINE_OF, routeLine } from '../engines/engine-roles.mjs';
 import { clientContextBlock } from './client-context.mjs';
 import { CommandCache, matchCommand } from './commands.mjs';
@@ -13,6 +15,8 @@ import { PROMPT_BUDGETS, boundedSection, boundCatchUp, promptMeasurements } from
 
 import { TZ } from '../config/index.mjs';
 const clock = (ms) => new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: TZ }).format(ms);
+const resetClock = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: TZ });
+const resetsAt = (iso) => (Number.isFinite(Date.parse(iso)) ? resetClock.format(new Date(iso)) : String(iso));
 const human = (s) => (s < 90 ? 'moments ago' : s < 5400 ? `${Math.round(s / 60)} minutes ago` : s < 172800 ? `${Math.round(s / 3600)} hours ago` : `${Math.round(s / 86400)} days ago`);
 
 // What a project chat is told about its list (the Next pane). Keeping builds' lines is Neon's code (core/projects/checklist-keeper.mjs), not the model's.
@@ -22,7 +26,7 @@ const CHECKLIST_NOTE = 'The project\'s checklist (the user sees it in the Next p
 // when it has had many turns; the next one starts with a brief of the last, not its transcript. The user never manages this.
 export class ChatManager {
   // runnerFactories: { id: () => runner }; runnerInfo: [{ id, label, klass, ok, reason?, note }] for the UI. allowedTools applies to Claude (other CLIs carry their own config).
-  constructor({ publish, history, runnerFactories, runnerInfo = [], defaultRunner, routing = () => ({}), persona, dir, brief = makeBrief, now = Date.now, session = 'main', cwd, allowedTools = [], idleCloseMs = 2 * 3600e3, maxTurns = 40, maxContext = 120000, maxContextLocal = 48000, stallLocalMs = 12 * 60e3, stallMs = 15 * 60e3, switchStopMs = 8000, presence = () => null, sessions = () => null, briefKeepMs = 30 * 86400e3, briefWaitMs = 1500, attachments = null, asks = null, workbench = null, holdGraceMs = 30000, refuseGraceMs = 1500, onRoute = () => {}, roles = () => null, binding = null, project = null, projectState = null, checklist = null }) {
+  constructor({ publish, history, runnerFactories, runnerInfo = [], defaultRunner, routing = () => ({}), persona, dir, brief = makeBrief, now = Date.now, session = 'main', cwd, allowedTools = [], idleCloseMs = 2 * 3600e3, maxTurns = 40, maxContext = CONTEXT_CAP, maxContextLocal = 48000, stallLocalMs = 12 * 60e3, stallMs = 15 * 60e3, switchStopMs = 8000, presence = () => null, sessions = () => null, briefKeepMs = 30 * 86400e3, briefWaitMs = 1500, attachments = null, asks = null, workbench = null, holdGraceMs = 30000, refuseGraceMs = 1500, onRoute = () => {}, onLimit = null, roles = () => null, binding = null, project = null, projectState = null, checklist = null }) {
     // binding: { path, user } makes this a Writing document session (chat/document-sessions.mjs makes one per user and exact document path). It only ever
     // talks about that one document (a message naming another is refused) and every event it publishes is tagged private, so no cloud agent reading the
     // event stream sees document chat. Without a binding this is the main chat, which refuses any document context. Nothing else is shared between managers.
@@ -37,7 +41,7 @@ export class ChatManager {
     this.checklist = checklist; this.checklistNow = null;
     this.onRoute = onRoute; // every routing decision (and refusal) as "role → engine/model (reason)"; serve.mjs writes it to the audit log
     this.roles = roles; // () => the role table (chat/engine-roles.mjs), read on every turn so a change saved in Settings applies to the next message
-    Object.assign(this, { publish, history, runnerFactories, runnerInfo, persona, brief, now, session, cwd, allowedTools, idleCloseMs, maxTurns, maxContext, maxContextLocal, stallLocalMs, stallMs, switchStopMs, presence, sessions, briefKeepMs, briefWaitMs, attachments, asks, workbench, holdGraceMs, refuseGraceMs });
+    Object.assign(this, { publish, history, runnerFactories, runnerInfo, persona, brief, now, session, cwd, allowedTools, idleCloseMs, maxTurns, maxContext, maxContextLocal, stallLocalMs, stallMs, switchStopMs, presence, sessions, briefKeepMs, briefWaitMs, attachments, asks, workbench, holdGraceMs, refuseGraceMs, onLimit });
     this.defaultRunner = defaultRunner ?? Object.keys(runnerFactories)[0];
     this.routing = routing;
     this.labels = Object.fromEntries(runnerInfo.map((r) => [r.id, r.label]));
@@ -257,10 +261,10 @@ export class ChatManager {
       const available = Object.fromEntries(['claude-code', 'codex', 'agy', 'opencode', 'direct-local'].map((id) => [id, !!this.runnerFactories[id] && this.runnerInfo.find((r) => r.id === id)?.ok !== false]));
       const reasons = Object.fromEntries(this.runnerInfo.filter((r) => r.ok === false && r.reason).map((r) => [r.id, r.reason]));
       let roles = null; try { roles = this.roles(); } catch {} // a saved change in Settings is read here, so it applies to this very turn
-      const decision = route({ ...snapshot, text, cleared: notStudent, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode' });
+      const decision = route({ ...snapshot, text, cleared: notStudent, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode', now: this.now(), when: resetsAt });
       try { this.onRoute({ where: 'chat', session: this.session, runner: decision.runner ?? null, role: decision.role ?? null, model: decision.model ?? null, kind: decision.kind ?? null, reason: decision.reason ?? decision.error, refused: !!decision.error }); } catch {}
       if (decision.error) throw Object.assign(new Error(decision.error), { status: 409, ...(decision.kind === 'student' ? { code: 'student-data' } : decision.refused ? { code: 'engine-unavailable' } : {}) });
-      studentTurn = decision.kind === 'student'; rid = decision.runner; meta = { role: decision.role ?? null, model: decision.model ?? '', klass: decision.klass ?? null };
+      studentTurn = decision.kind === 'student'; rid = decision.runner; meta = { role: decision.role ?? null, model: decision.model ?? '', klass: decision.klass ?? null, notice: decision.notice ?? null };
     } else { try { this.onRoute({ where: 'chat', session: this.session, runner: requested, role: 'explicit pick', model: '', kind: 'manual', reason: routeLine({ role: 'explicit pick', engine: ENGINE_OF[requested] ?? requested, model: '', reason: 'you picked the assistant' }), refused: false }); } catch {} }
     if (!this.runnerFactories[rid]) throw Object.assign(new Error(`unknown assistant '${rid}'`), { status: 400 });
     const info = this.runnerInfo.find((r) => r.id === rid);
@@ -316,7 +320,7 @@ export class ChatManager {
     this.asks?.release(rid, this.session);
     this.seg.lastRunner = rid; this.#save();
     this.runner = this.runnerFactories[rid]();
-    const runMeta = { role: meta.role, engine: ENGINE_OF[rid] ?? rid, model: meta.model || '', runner: rid, klass }; this.runMeta = runMeta;
+    const runMeta = { role: meta.role, engine: ENGINE_OF[rid] ?? rid, model: meta.model || '', runner: rid, klass, ...(meta.notice ? { notice: meta.notice } : {}) }; this.runMeta = runMeta;
     // A resumed model session keeps its ORIGINAL system prompt, so the fresh time line travels with the message instead.
     const thread = this.seg.threads?.[rid], cu = this.#catchUp(rid, userEv?.seq ?? Infinity, klass === 'local'), catchUp = cu.text;
     const hint = (note && !this.binding ? `${String(note).slice(0, 2400)}\n` : '') + (voice ? '[Spoken to you through the phone assistant: reply in one or two short plain sentences that sound natural read aloud; no markdown, lists or links. If you did something, say what in a few words. If it needs their approval, say an approval card is waiting on their screen.]\n' : '');
@@ -380,6 +384,10 @@ export class ChatManager {
         if (ev.type === 'message' && ev.data?.role === 'assistant' && /^This request was blocked by (?:our )?safety systems\./i.test(ev.data.text ?? ''))
           ev = { ...ev, type: 'run.error', data: errorData(ev.data.text, { source: 'provider' }) };
         if (ev.type === 'run.error') {
+          // A cloud plan that just said it is out: remembered, so the next message goes elsewhere until it resets.
+          if (this.onLimit && (runMeta?.klass ?? run.klass) !== 'local' && ['provider', 'runner'].includes(ev.data?.diagnosticHint?.source ?? 'runner') && isQuotaError(ev.data?.message)) {
+            try { Promise.resolve(this.onLimit(rid, ev.data.message)).catch(() => {}); } catch {} // not awaited: the error must not wait on a usage read
+          }
           const diagnostic = makeDiagnostic(ev.data, { runner: rid, at: ev.at, eventId: ev.id });
           const saved = saveDiagnostic(this.diagnosticDir, diagnostic);
           ev = { ...ev, data: { ...ev.data, diagnostic: { ...diagnostic, saved } } };
@@ -388,7 +396,7 @@ export class ChatManager {
         if (ev.type === 'run.started' && ev.data.thread) (seg.threads ??= {})[rid] = ev.data.thread;
         if (ev.type === 'run.started' && runMeta) { // the started event says which role answered, on which engine and model (the model the CLI reports wins over the one asked for)
           const model = ev.data.model || runMeta.model || '';
-          ev = { ...ev, data: { ...ev.data, ...(runMeta.role ? { role: runMeta.role } : {}), engine: runMeta.engine, ...(model ? { model } : {}), class: runMeta.klass } };
+          ev = { ...ev, data: { ...ev.data, ...(runMeta.role ? { role: runMeta.role } : {}), engine: runMeta.engine, ...(model ? { model } : {}), class: runMeta.klass, ...(runMeta.notice ? { notice: runMeta.notice } : {}) } };
           this.lastRun = { role: runMeta.role, engine: runMeta.engine, model, runner: rid, klass: runMeta.klass }; this.#save();
         }
         if (ev.type === 'run.finished' && Number.isFinite(ev.data?.usage?.contextTokens)) seg.contextTokens = ev.data.usage.contextTokens; // how much the model just read: the segment is closed (and carried on by a brief) before this grows without bound

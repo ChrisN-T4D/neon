@@ -290,7 +290,7 @@
       case 'plan.set': add(el('div', { class: 'neon-plan' }, d.steps.map((s) => el('span', { class: `step ${s.status ?? ''}`, text: s.text ?? s })))); break;
       case 'ask.question': { const c = askCard(ev); st.asks.set(d.askId, c); add(c.el); break; }
       case 'ask.answer': st.asks.get(d.askId)?.settle(d); break;
-      case 'run.started': setRunning(true); st.live = null; showEngine(d.runner, d); break;
+      case 'run.started': setRunning(true); st.live = null; showEngine(d.runner, d); if (d.notice) add(el('div', { class: 'neon-act', text: d.notice })); break; // notice: quota moved this turn to another engine
       case 'run.finished': setRunning(false); st.live = null; if (face && d.reason !== 'cancelled' && fresh(ev)) { setNeonState('done'); setTimeout(() => neonNow === 'done' && setNeonState('idle'), 3500); } if (d.reason === 'cancelled') add(el('div', { class: 'neon-act', text: 'stopped' })); break;
       case 'run.error': {
         setRunning(false); st.live = null;

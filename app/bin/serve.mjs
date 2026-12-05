@@ -42,7 +42,7 @@ import { ChatManager } from '../core/chat/manager.mjs';
 import { makeBrief } from '../core/chat/brief.mjs';
 import { createRoutingSnapshot } from '../core/engines/routing-snapshot.mjs';
 import { createSlots } from '../core/engines/slots.mjs';
-import { createRolesStore } from '../core/engines/engine-roles.mjs';
+import { createRolesStore, ENGINE_OF, RUNNER_OF } from '../core/engines/engine-roles.mjs';
 import { createPersonaStore } from '../core/chat/persona-store.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
 import { createElevation } from '../core/policy/elevation.mjs';
@@ -55,10 +55,12 @@ import { doneSource } from '../core/home/done.mjs';
 import { createLabDevices } from '../core/home/lab-devices.mjs';
 import { claudeUsageSource } from '../core/home/claude-usage.mjs';
 import { codexUsageSource } from '../core/home/codex-usage.mjs';
+import { agyUsageSource } from '../core/home/agy-usage.mjs';
+import { createUsageMemory } from '../core/quotas/memory.mjs';
 import { createQuotas } from '../core/quotas/quotas.mjs';
 import { createHistory } from '../core/quotas/history.mjs';
 import { CLI_DEFS, createDetector, serverPlace, statusPlace, nodePlace } from '../core/quotas/detect.mjs';
-import { claudeReader, codexReader } from '../core/quotas/readers.mjs';
+import { agyReader, claudeReader, codexReader } from '../core/quotas/readers.mjs';
 import { createDismissals } from '../core/home/dismissed.mjs';
 import { upcomingSource, chatSource, moneySource } from '../core/home/sources.mjs';
 import { HomeAssistant, loadHaConfig } from '../core/home/ha.mjs';
@@ -460,11 +462,17 @@ setInterval(() => devices.sandboxSweep(24).then((r) => r.length && console.log(`
 
 // ---- CLI quotas: which coding CLIs exist (here, in the engines container, on paired PCs) and their quota windows. See core/quotas/.
 // To add a CLI: a definition in core/quotas/detect.mjs, and a reader here if it exposes a quota. One without a reader shows "not reported".
-const claudeUsage = claudeUsageSource(), codexUsage = codexUsageSource({ remote: DOCKER ? () => engineControl.codexUsage() : null }); // in Docker Codex is signed in inside the engines container // shared with the router's snapshot: one cache, one call per 5 min
+// Shared by Home, the router's snapshot and the pipeline: one cache, one call per 5 min. A reading that cannot be refreshed is remembered until its
+// window resets (core/quotas/memory.mjs). In Docker Codex is signed in inside the engines container. Antigravity's reading comes from `agy usage`
+// on the build machine (the same account Herdr's agy builds use), read only while Antigravity is signed in here.
+const usageMemory = createUsageMemory({ file: `${DATA}/quota-last-known.json`, log: (m) => console.log(m) });
+const claudeUsage = usageMemory.wrap('claude', claudeUsageSource()), codexUsage = usageMemory.wrap('codex', codexUsageSource({ remote: DOCKER ? () => engineControl.codexUsage() : null }));
+const agyUsage = usageMemory.wrap('agy', agyUsageSource({ enabled: () => { try { return rr.info.some((r) => r.id === 'agy' && r.ok !== false); } catch { return false; } }, // rr is built further down
+  run: (cmd) => devices.runCommand(projectsDevice, cmd, { approved: true, timeout: 45000 }) })); // projectsDevice (the build machine) is set further down
 const ENGINE_MODULES = process.env.NEON_ENGINE_MODULES || `${HOME}/.local/lib/node_modules`;
 const quotas = createQuotas({
   defs: CLI_DEFS, history: createHistory({ file: `${DATA}/quota-history.json` }),
-  readers: { claude: [claudeReader(claudeUsage)], codex: [codexReader(codexUsage)] },
+  readers: { claude: [claudeReader(claudeUsage)], codex: [codexReader(codexUsage)], agy: [agyReader(agyUsage)] },
   detector: createDetector({
     defs: CLI_DEFS,
     places: () => [
@@ -556,7 +564,7 @@ const pipelineRecords = createRecords({ goals, board: null, file: `${DATA}/pipel
 // Quiet = the chat isn't answering and no other pipeline job has a model run going (a restart would cut both off).
 const pipelineShipper = createShipper({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
   waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
-const pipelineQuota = createQuotaGuard({ file: `${DATA}/pipeline/quota-cooldowns.json`, readUsage: { claude: claudeUsage, codex: codexUsage }, tz: TZ, log: (m) => console.log(m) });
+const pipelineQuota = createQuotaGuard({ file: `${DATA}/pipeline/quota-cooldowns.json`, readUsage: { claude: claudeUsage, codex: codexUsage, agy: agyUsage }, tz: TZ, log: (m) => console.log(m) });
 const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, quota: pipelineQuota, credentials, rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
@@ -656,10 +664,13 @@ const addonControl = createAddonControl({ signin: moneyMattersSignin, email: goo
     maintenance: async () => (maintenance ? maintenance.probe() : { ok: false, detail: 'No address saved yet.' }) } }); // the channel's own /health, the same check Settings > Maintenance shows
 const attachments = new AttachmentStore({ dir: DATA, ocr }); // possibly-private until marked otherwise, swept after 14 days
 setInterval(() => { try { const n = attachments.sweep(14); if (n) console.log(`attachments sweep removed ${n}`); } catch {} }, 3600e3).unref();
-const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, slots: () => slots.list(), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
+const routing = createRoutingSnapshot({ claude: sources.claude, codex: sources.codex, agy: agyUsage, slots: () => slots.list(),
+  cooldowns: () => Object.fromEntries(Object.entries(pipelineQuota.active()).map(([engine, c]) => [RUNNER_OF[engine] ?? engine, c])), queue: async () => { if (!(await brokerUp())) throw new Error('local model not answering'); return null; } });
 routing.refresh(); setInterval(() => routing.refresh(), 60e3).unref();
 const brief = (events) => makeBrief(events, lm ? { url: `${lm.baseUrl.replace(/\/$/, '')}/chat/completions`, model: lm.model, apiKey: lm.apiKey } : { url: null });
-const chat = ({ publish, history }) => new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), publish, history, attachments, asks, persona, brief,
+// A chat turn that hit a plan limit is remembered with the pipeline's own cooldowns, so Auto, role picks and builds all stay off that engine.
+const onLimit = (runner, message) => { const engine = ENGINE_OF[runner]; return engine ? pipelineQuota.recordError(engine, message) : null; };
+const chat = ({ publish, history }) => new ChatManager({ onLimit, onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), publish, history, attachments, asks, persona, brief,
   dir: DATA, cwd: `${DATA}/chat-cwd`, allowedTools: rr.claudeTools, runnerFactories: rr.factories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read(), sessions: () => null, presence: () => null });
 
 // ---- add-on: the Coding page's terminal (ttyd + tmux) under /term/: a shell as the service user, for the signed-in person only.
@@ -670,7 +681,7 @@ const documentChat = WB ? ({ publish, history, session, user, path, dir, mintTok
   mkdirSync(`${dir}/cwd`, { recursive: true });
   let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
   const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
-  return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), workbench, binding: { path, user }, session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
+  return new ChatManager({ onLimit, onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), workbench, binding: { path, user }, session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
 } : null;
 // One project's own conversation (core/projects/sessions.mjs): its own state, working folder, event log, model threads and tool tokens, and a
 // project-state block built from git and Neon's records before every turn (core/projects/state.mjs).
@@ -682,7 +693,7 @@ const projectChat = ({ publish, history, session, project, dir, mintToken }) => 
   mkdirSync(`${dir}/cwd`, { recursive: true });
   let scoped = null; const engines = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', 'direct-local': 'directlocal' };
   const runnerFactories = Object.fromEntries(Object.entries(engines).map(([rid, engine]) => [rid, () => { scoped ??= rr.forSession(session, Object.fromEntries(Object.values(engines).map((e) => [e, mintToken(e)]))); return scoped[rid](); }]));
-  return new ChatManager({ onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), project, projectState: () => projectState(project.id), checklist: () => checklists.brief(project.id), session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
+  return new ChatManager({ onLimit, onRoute: (d) => audit({ at: new Date().toISOString(), tool: 'chat_route', ...d }), roles: () => rolesStore.config(), project, projectState: () => projectState(project.id), checklist: () => checklists.brief(project.id), session, publish, history, attachments, asks, persona, brief, dir, cwd: `${dir}/cwd`, allowedTools: rr.claudeTools, runnerFactories, runnerInfo: rr.info, defaultRunner: 'auto', routing: () => routing.read() });
 };
 // the Dev previews module: your dev servers under /dev/<id>/, behind Neon's sign-in (proxy/dev-proxy.mjs)
 const dev = addon('devPreviews') ? devApps(config.modules?.devPreviews, { tokenOf: (n) => tokenStore.get(n), users: [OWNER_ID] }) : { apps: [], problems: [] };

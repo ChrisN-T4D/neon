@@ -3,6 +3,7 @@ import { stopChild } from './stop.mjs';
 import { errorData } from './diagnostics.mjs';
 import { readFileSync } from 'node:fs';
 import { checkPolicy, makeEmitter, EventQueue, modelArgs, keepPlain, exitMessage } from './types.mjs';
+import { CLAUDE_COMPACT_WINDOW } from '../context-cap.mjs';
 
 const trunc = (s, n = 160) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const inputSummary = (inp) => {
@@ -111,7 +112,8 @@ export class ClaudeRunner {
     if (resume) args.push('--resume', resume); else if (!persist) args.push('--no-session-persistence');
     if (allowedTools.length) args.push('--allowedTools', allowedTools.join(','));
     if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
-    const child = spawnImpl(this.bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    // A long run compacts itself at the context cap (context-cap.mjs); a window set in the environment wins.
+    const child = spawnImpl(this.bin, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(CLAUDE_COMPACT_WINDOW), ...process.env } });
     child.stdin.on('error', () => {}); // a CLI that exits while a steer is being written must not crash the shell with an unhandled EPIPE (audit F28)
     const q = new EventQueue();
     const state = { tools: new Map(), streamed: new Set(), streamThinking: wantsSummarizedThinking(args) };

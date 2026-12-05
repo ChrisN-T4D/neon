@@ -245,6 +245,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (change.type === 'herdr-blocked') { say(`Job ${j} needs attention in Herdr (${change.pane?.agent ?? 'agent'} is blocked). Open the project's Terminal pane to answer, or tell me here what to send.${!job.local && change.snippet ? `\n${cut(change.snippet, 360)}` : ''}`); return; }
       if (change.type === 'card-retired') { this.retire(change.card, change.why ?? 'Shown again below (Neon restarted).'); return; }
       if (change.type === 'amended') { showRow(job); say(cut(`Job ${j}, plan v${change.version}: ${change.ops}, because ${change.reason}`, 700)); return; }
+      if (change.type === 'lead-switched') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j}: ${change.from} isn't leading this build (${cut(change.why, 300)}), so ${change.to} leads it.`); return; }
       if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }

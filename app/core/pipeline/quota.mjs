@@ -42,51 +42,64 @@ export function fmtReset(iso, { now = Date.now(), tz = 'America/Chicago' } = {})
   }
 }
 
-// Parse a CLI quota/rate-limit error message into { scope, until } (epoch ms).
-export function parseQuotaError(text, now = Date.now()) {
+// Does this run error say the engine is out of quota (a plan limit or a rate limit), rather than that something else broke?
+export const isQuotaError = (text) => /hit your .{0,30}limit|usage limit|individual quota|quota (?:reached|exceeded|exhausted)|resource_exhausted|rate.?limit(?:ed| exceeded| reached)|too many requests|\b429\b|credit balance/i.test(String(text ?? ''));
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// The wall clock of `t` in `tz`, as if it were UTC.
+function wallClock(t, tz) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(new Date(t)).map((x) => [x.type, Number(x.value)]));
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+}
+// The moment a clock in `tz` shows this date and time (two passes settle a daylight-saving edge).
+function zoned(wall, tz) { let t = wall; for (let i = 0; i < 2; i += 1) t += wall - wallClock(t, tz); return t; }
+
+// "resets Dec 4, 3am (America/Chicago)", "resets 12pm (America/Chicago)", "try again at 10:27 PM", "try again at Nov 29th, 2026 1:35 AM".
+function clockReset(s, now, defaultTz) {
+  const m = /(?:resets?|try again)\s+(?:on\s+|at\s+)?(?:([A-Z][a-z]{2,8})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?(?:,?\s+(?:at\s+)?|\s+(?:at\s+)?))?(?:(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\b\.?)?(?:\s*\(([A-Za-z_]+\/[A-Za-z0-9_+\/-]+)\))?/i.exec(s);
+  const dated = m?.[1] ? m : /(?:resets?|try again)\s+(?:on\s+|at\s+)?([A-Z][a-z]{2,8})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(20\d{2}))?/i.exec(s);
+  const hit = m && (m[1] || m[4]) ? m : dated;
+  if (!hit) return null;
+  let tz = hit[7] ?? defaultTz;
+  try { wallClock(now, tz); } catch { tz = defaultTz; }
+  const today = new Date(wallClock(now, tz));
+  const month = hit[1] ? MONTHS.indexOf(hit[1].slice(0, 3).toLowerCase()) : today.getUTCMonth();
+  if (month < 0) return null;
+  const day = hit[1] ? Number(hit[2]) : today.getUTCDate(), year = Number(hit[3]) || today.getUTCFullYear();
+  const hour = hit[4] ? (Number(hit[4]) % 12) + (String(hit[6]).toLowerCase() === 'p' ? 12 : 0) : 12, minute = Number(hit[5] || 0);
+  let t = zoned(Date.UTC(year, month, day, hour, minute), tz);
+  if (t <= now && !hit[3]) t = hit[1] ? zoned(Date.UTC(year + 1, month, day, hour, minute), tz) : zoned(Date.UTC(year, month, day + 1, hour, minute), tz);
+  return t > now && t - now <= 14 * DAY_MS ? t : null;
+}
+
+// "try again in 42 minutes", "wait 2 hours", "resets in 3h 15m", "Resets in 110h38m12s".
+function durationReset(s, now) {
+  const m = /\b(?:in|after|wait)\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])(?:\s*,?\s*(?:and\s+)?(?=\d))?)+)/i.exec(s);
+  if (!m) return null;
+  const unit = { d: DAY_MS, h: HOUR_MS, m: 60_000, s: 1000 };
+  const ms = [...m[1].matchAll(/(\d+)\s*([a-z])/gi)].reduce((sum, [, n, u]) => sum + Number(n) * unit[u.toLowerCase()], 0);
+  return ms >= 60_000 && ms <= 14 * DAY_MS ? now + ms : null;
+}
+
+// Parse a CLI quota/rate-limit error message into { scope, until } (epoch ms). `tz` reads a clock time the message gives without a zone.
+export function parseQuotaError(text, now = Date.now(), { tz = 'America/Chicago' } = {}) {
   const s = String(text ?? '');
   const weekly = /\bweekly\b|\b7[\s-]?day\b|\bthis week\b/i.test(s);
   const fiveHour = /\b5[\s-]?hour\b|\bsession limit\b|\b5h\b/i.test(s);
-  const scope = weekly ? 'weekly' : fiveHour ? '5h' : 'rate';
-
-  // Explicit relative duration: "try again in 42 minutes", "wait 2 hours", "resets in 3h 15m"
-  const rel = /\b(?:in|after|wait)\s+(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?|r)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?)?\b/i.exec(s);
-  if (rel && (rel[1] || rel[2] || rel[3])) {
-    const ms = (Number(rel[1] || 0) * DAY_MS) + (Number(rel[2] || 0) * HOUR_MS) + (Number(rel[3] || 0) * 60_000);
-    if (ms >= 60_000 && ms <= 14 * DAY_MS) return { scope, until: now + ms };
-  }
-
-  // ISO timestamp in message
-  const isoM = /\b(20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/.exec(s);
-  if (isoM) {
-    const t = Date.parse(isoM[1]);
-    if (Number.isFinite(t) && t > now && t - now <= 14 * DAY_MS) return { scope, until: t };
-  }
-
-  // Month Day (e.g. "resets Dec 7" or "resets Dec 7, 2pm" or "resets Dec 7 at 2:30pm")
-  const md = /resets?\s+(?:on\s+)?([A-Z][a-z]{2,8}\s+\d{1,2})(?:[,\s]+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm))?/i.exec(s);
-  if (md) {
-    const year = new Date(now).getUTCFullYear();
-    const base = Date.parse(`${md[1]}, ${year}`);
-    if (Number.isFinite(base)) {
-      const d = new Date(base);
-      if (md[2]) {
-        let hr = Number(md[2]) % 12;
-        if (String(md[4]).toLowerCase() === 'pm') hr += 12;
-        d.setHours(hr, Number(md[3] || 0), 0, 0);
-      } else {
-        d.setHours(12, 0, 0, 0);
-      }
-      if (d.getTime() <= now) d.setFullYear(year + 1);
-      if (d.getTime() > now && d.getTime() - now <= 14 * DAY_MS) return { scope: weekly ? 'weekly' : '5h', until: d.getTime() };
-    }
-  }
-
-  // Defaults when provider error gives no parseable reset time:
-  // weekly -> 6h probe cooldown (live usage endpoint will supply exact resetsAt for claude/codex anyway);
+  const named = weekly ? 'weekly' : fiveHour ? '5h' : null;
+  const iso = () => {
+    const m = /\b(20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b/.exec(s);
+    const t = m ? Date.parse(m[1]) : NaN;
+    return Number.isFinite(t) && t > now && t - now <= 14 * DAY_MS ? t : null;
+  };
+  const until = durationReset(s, now) ?? iso() ?? clockReset(s, now, tz);
+  // A message that names no window: a wait longer than five hours can only be the weekly one; a plan limit is otherwise the 5-hour one.
+  const plan = /usage limit|individual quota/i.test(s);
+  if (until) return { scope: named ?? (until - now > 5.5 * HOUR_MS ? 'weekly' : plan ? '5h' : 'rate'), until };
+  // No reset time in the message: weekly -> 6h probe cooldown (the live usage reading supplies the exact reset where there is one);
   // 5h -> 30m probe cooldown; generic 429/rate -> 10m.
-  const fallbackMs = scope === 'weekly' ? 6 * HOUR_MS : scope === '5h' ? 30 * 60_000 : 10 * 60_000;
-  return { scope, until: now + fallbackMs };
+  const scope = named ?? 'rate';
+  return { scope, until: now + (scope === 'weekly' ? 6 * HOUR_MS : scope === '5h' ? 30 * 60_000 : 10 * 60_000) };
 }
 
 function normalizeWindows(raw, now) {
@@ -176,23 +189,25 @@ export function createQuotaGuard({ file = null, readUsage = {}, now = () => Date
     return { fiveHour, weekly };
   }
 
-  // Record a quota error returned by an engine run. If live usage already has a later resetsAt for the matching window, prefer it.
+  // Record a quota error returned by an engine run. The cooldown holds from the first moment, on what the message says (reading live usage can be
+  // slow); when live usage then gives the matching window's own reset time, that is used instead. An earlier, longer cooldown is never shortened.
   async function recordError(engine, errorText) {
     const t = now();
-    const parsed = parseQuotaError(errorText, t);
-    let until = parsed.until, scope = parsed.scope;
+    const parsed = parseQuotaError(errorText, t, { tz });
+    const before = cooldowns[engine];
+    const put = (until, scope) => {
+      const finalUntil = before && before.until > until ? before.until : until;
+      cooldowns[engine] = { scope, until: finalUntil, resetsAt: new Date(finalUntil).toISOString(), reason: String(errorText ?? '').slice(0, 240), at: new Date(t).toISOString() };
+      save();
+      return cooldowns[engine];
+    };
+    const first = put(parsed.until, parsed.scope);
     const live = await liveWindows(engine, t);
-    const matching = live.windows.find((w) => (scope === 'weekly' ? w.kind === 'weekly' : w.kind === '5h') && w.percent >= 95 && w.resetsAt)
+    const matching = live.windows.find((w) => (parsed.scope === 'weekly' ? w.kind === 'weekly' : w.kind === '5h') && w.percent >= 95 && w.resetsAt)
       ?? live.windows.find((w) => w.percent >= 99 && w.resetsAt);
-    if (matching?.resetsAt) {
-      const rt = Date.parse(matching.resetsAt);
-      if (Number.isFinite(rt) && rt > t) { until = rt; scope = matching.kind; }
-    }
-    const prev = cooldowns[engine];
-    const finalUntil = prev && prev.until > until ? prev.until : until;
-    cooldowns[engine] = { scope, until: finalUntil, resetsAt: new Date(finalUntil).toISOString(), reason: String(errorText ?? '').slice(0, 240), at: new Date(t).toISOString() };
-    save();
-    return cooldowns[engine];
+    const rt = Date.parse(matching?.resetsAt ?? '');
+    if (cooldowns[engine] !== first) return cooldowns[engine] ?? first; // changed or cleared while we were reading
+    return Number.isFinite(rt) && rt > t ? put(rt, matching.kind) : first;
   }
 
   function setCooldown(engine, { until, scope = 'manual', reason = 'Marked on cooldown by user' } = {}) {
@@ -248,6 +263,18 @@ export function createQuotaGuard({ file = null, readUsage = {}, now = () => Date
       }
     }
     return { ok: true, windows: live.windows };
+  }
+
+  // Only "used up": a full window or a limit error still running. null when the engine can take a run, whatever the pipeline's reserve ceilings say.
+  async function blocked(engine, { model = '' } = {}) {
+    const st = await check(engine, { model, reserve: { fiveHour: 101, weekly: 101 } });
+    return st.ok ? null : st;
+  }
+
+  // The limit-error cooldowns still running, for readers that cannot wait (the chat router): { engine: { scope, until, resetsAt } }.
+  function active() {
+    const t = now();
+    return Object.fromEntries(Object.entries(cooldowns).filter(([, c]) => c?.until > t).map(([e, c]) => [e, { scope: c.scope, until: c.until, resetsAt: c.resetsAt }]));
   }
 
   // Human-readable engineDown map for Settings > Pipeline (only engines that are truly exhausted or on cooldown).
@@ -356,5 +383,5 @@ export function createQuotaGuard({ file = null, readUsage = {}, now = () => Date
     return { lines, warnings, engines };
   }
 
-  return { check, recordError, setCooldown, clearCooldown, downMap, summary, planPacing, _cooldowns: () => ({ ...cooldowns }) };
+  return { check, blocked, active, recordError, setCooldown, clearCooldown, downMap, summary, planPacing, _cooldowns: () => ({ ...cooldowns }) };
 }

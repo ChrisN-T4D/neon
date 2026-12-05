@@ -22,3 +22,5 @@ export const claudeReader = (fn) => fromUsageSource('claude-oauth-usage', 'Claud
   (r) => [...pctWindow('5h', r.session), ...pctWindow('weekly', r.weekly), ...pctWindow('weekly-sonnet', r.sonnet, { label: 'Sonnet week' })]);
 export const codexReader = (fn) => fromUsageSource('codex-wham-usage', 'Codex usage endpoint', fn,
   (r) => [...pctWindow('5h', r.session), ...pctWindow('weekly', r.weekly)]);
+export const agyReader = (fn) => fromUsageSource('agy-usage', 'agy usage command', fn,
+  (r) => [...pctWindow('5h', r.session), ...pctWindow('weekly', r.weekly)]);

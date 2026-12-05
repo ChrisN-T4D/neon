@@ -8,6 +8,7 @@ import { QwenRunner } from './runners/qwen.mjs';
 import { AgyRunner } from './runners/agy.mjs';
 import { OpenCodeV2Runner } from './runners/opencode-v2.mjs';
 import { DirectLocalRunner, createThreadStore } from './runners/direct-local.mjs';
+import { CONTEXT_CAP } from './context-cap.mjs';
 
 const SANDBOX = new URL('./runners/sandbox.sh', import.meta.url).pathname;
 const SAFE_PATH = '/usr/local/bin:/usr/bin:/bin';
@@ -61,7 +62,7 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
 
     // ---- Codex: its own CODEX_HOME, run in the sandbox (home hidden), gateway only
     mkdirSync(codexHome, { recursive: true });
-    const toml = ['approval_policy = "never"', 'sandbox_mode = "read-only"', 'model_reasoning_summary = "auto"', '', '[mcp_servers.shell]', `url = ${JSON.stringify(shellMcp.url)}`, `http_headers = { "Authorization" = ${JSON.stringify(shellHeaders('codex').Authorization)} }`];
+    const toml = ['approval_policy = "never"', 'sandbox_mode = "read-only"', 'model_reasoning_summary = "auto"', `model_auto_compact_token_limit = ${CONTEXT_CAP}`, '', '[mcp_servers.shell]', `url = ${JSON.stringify(shellMcp.url)}`, `http_headers = { "Authorization" = ${JSON.stringify(shellHeaders('codex').Authorization)} }`];
     // Codex runs with approvals off and rejects any tool not approved here by name, so a pipeline run's own tools (submit_*) are listed too.
     for (const t of [...toolNames, ...extraTools]) toml.push(`[mcp_servers.shell.tools.${t}]`, 'approval_mode = "approve"');
     writeFileSync(`${codexHome}/config.toml`, `${toml.join('\n')}\n`, { mode: 0o600 });

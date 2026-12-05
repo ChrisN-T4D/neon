@@ -10,6 +10,8 @@ import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { DEFAULT_PROFILES } from './ship.mjs';
 import { redact } from '../policy/policy.mjs';
+import { ENGINES } from './config.mjs';
+import { CONTEXT_CAP, CLAUDE_COMPACT_WINDOW } from '../engines/context-cap.mjs';
 
 export const HERDR_FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -21,14 +23,18 @@ const cleanLines = (s, maxLines = 18) => String(s ?? '').split('\n').map((l) => 
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${q(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${q(message)}; fi`;
 
 const LEAD_CONFIG = {
-  claude: { kind: 'claude', args: ['--permission-mode', 'auto'] },
-  codex: { kind: 'codex', args: [] },
+  claude: { kind: 'claude', args: ['--permission-mode', 'auto', '--autocompact', String(CLAUDE_COMPACT_WINDOW)] },
+  codex: { kind: 'codex', args: ['-c', `model_auto_compact_token_limit=${CONTEXT_CAP}`] },
   opencode: { kind: 'opencode', args: [] },
   agy: { kind: 'agy', args: [] },
   qwen: { kind: 'qwen', args: [] },
 };
 
-function leadPrompt(job) {
+// The pipeline role's model, for the CLIs that take --model with the names Settings > Pipeline offers.
+const modelArgs = (engine, model) => (['claude', 'codex', 'agy'].includes(engine) && model && model !== 'default' ? ['--model', model] : []);
+
+function leadPrompt(job, out = []) {
+  const outNote = out.length ? `\n- Out of quota right now, so start no panes for them: ${out.join('; ')}.` : '';
   const brief = job.request?.brief;
   const briefLines = brief
     ? `\n\nSettled in brainstorm:\n- Goal: ${brief.goal ?? ''}${brief.decided?.length ? `\n- Decided:\n${brief.decided.map((d) => `  - ${d}`).join('\n')}` : ''}${brief.open?.length ? `\n- Open:\n${brief.open.map((o) => `  - ${o}`).join('\n')}` : ''}`
@@ -46,7 +52,7 @@ Request: ${job.request.text}${briefLines}
 Working environment:
 - Isolated git worktree: ${job.worktree.root}
 - Git branch: ${job.worktree.branch} (branched from ${job.worktree.baseBranch || 'HEAD'} in ${job.repo})
-- You have full local CLI tools here: read, search, edit, run tests, and build freely inside this worktree.${laneNote}${localNote}
+- You have full local CLI tools here: read, search, edit, run tests, and build freely inside this worktree.${laneNote}${localNote}${job.local ? '' : outNote}
 
 Finishing rules:
 - Run the relevant tests/checks before finishing.
@@ -165,10 +171,29 @@ export function createHerdrRunner({
     return { repo: null, candidates: repos };
   }
 
-  function pickLead(job) {
-    if (job.local) return LEAD_CONFIG.opencode;
-    const eng = store?.get?.()?.config?.roles?.orchestrator?.engine ?? 'claude';
-    return LEAD_CONFIG[eng] ?? LEAD_CONFIG.claude;
+  // Who leads a build: the orchestrator's engine and model, unless that plan is out of quota or past the pipeline's reserve ceiling; then its
+  // fallback role, then any other cloud engine a role uses. A reserve ceiling is soft (used when nothing healthier exists), a full window is not.
+  // Returns { kind, args, engine, why (null unless it moved), out: [engines with nothing left] }, or { none: reason, out }.
+  async function pickLead(job) {
+    const lead = (engine, model) => ({ kind: LEAD_CONFIG[engine].kind, args: [...LEAD_CONFIG[engine].args, ...modelArgs(engine, model)], engine });
+    if (job.local) return { ...lead('opencode'), why: null, out: [] };
+    const cfg = store?.get?.()?.config, roles = cfg?.roles ?? {};
+    const orch = LEAD_CONFIG[roles.orchestrator?.engine] ? roles.orchestrator : { engine: 'claude', model: '' };
+    const candidates = [];
+    for (const r of [orch, roles[orch.fallback], ...Object.values(roles).filter((x) => ENGINES[x.engine]?.cls === 'cloud')]) {
+      if (r && LEAD_CONFIG[r.engine] && !candidates.some((c) => c.engine === r.engine)) candidates.push(r);
+    }
+    const seen = [];
+    for (const r of candidates) {
+      let st = { ok: true };
+      try { st = (await ports.quota?.check?.(r.engine, { model: r.model, reserve: cfg?.quota })) ?? st; } catch (e) { log(`herdr ${job.id}: quota check for ${r.engine} failed: ${e.message}`); }
+      seen.push({ r, st });
+      if (st.ok) break;
+    }
+    const out = seen.filter((x) => !x.st.ok && x.st.kind !== 'reserve').map((x) => x.st.reason);
+    const chosen = seen.find((x) => x.st.ok) ?? seen.find((x) => x.st.kind === 'reserve');
+    if (!chosen) return { none: seen.map((x) => x.st.reason).join('; '), out };
+    return { ...lead(chosen.r.engine, chosen.r.model), why: chosen.r.engine === orch.engine ? null : seen[0].st.reason, wanted: orch.engine, out };
   }
 
   async function raise(job, kind, data, choices) {
@@ -266,7 +291,8 @@ export function createHerdrRunner({
     to(job, 'starting', `creating worktree and Herdr workspace for ${repo}`);
 
     if (!job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
-    const lead = pickLead(job);
+    const lead = await pickLead(job);
+    if (lead.none) return failOrBlock(job, `Every engine that could lead this build is out of quota (${lead.none}). Retry after a reset.`);
     const label = `job-${short(job.id)}`;
     const leadName = `lead-${short(job.id).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 12)}`;
     const created = await herdr.workspaceCreate({ cwd: job.worktree.root, label, focus: false });
@@ -288,7 +314,8 @@ export function createHerdrRunner({
 
     await herdr.agentStart({ name: leadName, kind: lead.kind, paneId, args: lead.args, timeoutMs: 60000 });
     await waitForLeadReady(job, paneId, lead.kind);
-    await herdr.agentPrompt(leadName, leadPrompt(job));
+    await herdr.agentPrompt(leadName, leadPrompt(job, lead.out));
+    if (lead.why) { event(job, 'lead-switched', { from: lead.wanted, to: lead.engine, why: lead.why }); tell(job, { type: 'lead-switched', from: ENGINES[lead.wanted]?.label ?? lead.wanted, to: ENGINES[lead.engine]?.label ?? lead.engine, why: lead.why }); }
     job.herdr.promptedAt = iso();
     to(job, 'working', `Herdr lead (${lead.kind}) started in ${job.worktree.root}`);
     ensurePoller();
