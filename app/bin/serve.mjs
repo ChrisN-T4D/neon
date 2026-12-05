@@ -457,8 +457,7 @@ const RESEARCH_RUNNER = { claude: 'claude-code', codex: 'codex', opencode: 'open
 const research = lm ? createResearch({ nextcloud, devices, readPdf: pdfText, llm: () => lm, log: (m) => console.log(m) }) : null;
 gateway = createGateway({ rules: gatewayRulesStore, checklists: () => checklistsRef, research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args, opts) => srv?.openProjectFor?.(caller, args, opts), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
   nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
-const toolNames = ['conversation_history', 'open_workspace', 'show_diagram', 'ask_user', ...gateway.list().map((t) => t.name)];
-console.log(`gateway: ${toolNames.length} tools for every engine`);
+console.log(`gateway: ${gateway.list().length} tools for every engine`);
 setInterval(() => devices.sandboxSweep(24).then((r) => r.length && console.log(`sandbox sweep removed: ${r.join(', ')}`)).catch(() => {}), 3600e3).unref();
 
 // ---- CLI quotas: which coding CLIs exist (here, in the engines container, on paired PCs) and their quota windows. See core/quotas/.
@@ -547,7 +546,7 @@ if (DOCKER && readSecret('/run/secrets/engines/token')) {
   engines = { ...ec, spawn: makeRemoteSpawn(ec), status: st, poll: () => engineStatus(ec) };
 }
 const gatewayUrl = process.env.NEON_GATEWAY_URL || `http://127.0.0.1:${PORT}/mcp/shell`;
-const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`, cfgDir: CFG, shellMcp: { url: gatewayUrl, tokens: tt }, toolNames, localModel: lm, engines });
+const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`, cfgDir: CFG, shellMcp: { url: gatewayUrl, tokens: tt }, localModel: lm, engines });
 
 // ---- the build pipeline (core/pipeline, docs/NEON-PIPELINE-PLAN.md): Neon's code runs jobs, quick fixes and brainstorms; models fill slots.
 // Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (the host).

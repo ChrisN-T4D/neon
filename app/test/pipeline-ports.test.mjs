@@ -12,7 +12,6 @@ import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { buildChatRunners } from '../core/engines/runners.mjs';
-import { SUBMIT_TOOLS } from '../core/pipeline/contracts.mjs';
 
 const bash = (cmd, cwd) => { const r = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', cwd }); if (r.status !== 0) throw new Error(`${cmd}: ${r.stderr}`); return r.stdout; };
 function localDevices(home) {
@@ -160,15 +159,15 @@ test('end to end on a real repo: a hand-written 2-step plan, Strata (stand-in) w
   assert.equal(bash('git status --porcelain', r).trim(), '', 'the real checkout was never touched');
 });
 
-test('a pipeline run\'s Codex config approves its submit tools by name (Codex rejects any other); the chat\'s config doesn\'t list them', (t) => {
+test('a pipeline run\'s Codex config trusts the gateway on that run\'s own key, and is removed with the run', (t) => {
   const d = mkdtempSync(join(tmpdir(), 'pipeline-forrun-')); t.after(() => rmSync(d, { recursive: true, force: true }));
   const home = join(d, 'home'), cfgDir = join(d, 'cfg'), dataDir = join(d, 'data'); mkdirSync(home); mkdirSync(cfgDir);
-  const r = buildChatRunners({ home, dataDir, cwd: join(dataDir, 'cwd'), cfgDir, shellMcp: { url: 'http://127.0.0.1:8791/mcp/shell', tokens: { claude: 'A', codex: 'B', opencode: 'C' } }, toolNames: ['read_file'] });
-  const { cleanup } = r.forRun('run-7', { claude: 'K', codex: 'K', opencode: 'K', qwen: 'K', agy: 'K', directlocal: 'K' }, { tools: SUBMIT_TOOLS });
+  const r = buildChatRunners({ home, dataDir, cwd: join(dataDir, 'cwd'), cfgDir, shellMcp: { url: 'http://127.0.0.1:8791/mcp/shell', tokens: { claude: 'A', codex: 'B', opencode: 'C' } } });
+  const { cleanup } = r.forRun('run-7', { claude: 'K', codex: 'K', opencode: 'K', qwen: 'K', agy: 'K', directlocal: 'K' });
   const toml = readFileSync(join(dataDir, 'pipeline-runs/run-7/codex/config.toml'), 'utf8');
-  for (const tool of ['read_file', ...SUBMIT_TOOLS]) assert.match(toml, new RegExp(`\\[mcp_servers\\.shell\\.tools\\.${tool}\\]\\napproval_mode = "approve"`));
+  assert.match(toml, /^default_tools_approval_mode = "approve"$/m); // what the key may call is the gateway's scope check (routes/mcp.mjs)
   assert.match(toml, /Bearer K/);
-  assert.ok(!/submit_/.test(readFileSync(join(dataDir, 'codex-home/config.toml'), 'utf8')), 'the main chat\'s Codex never sees pipeline tools');
+  assert.ok(!/Bearer K/.test(readFileSync(join(dataDir, 'codex-home/config.toml'), 'utf8')), 'the main chat\'s Codex never gets a run\'s key');
   cleanup();
   assert.equal(existsSync(join(dataDir, 'pipeline-runs/run-7')), false); assert.equal(existsSync(join(cfgDir, 'chat-mcp-run-run-7.json')), false);
 });

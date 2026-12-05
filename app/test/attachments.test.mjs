@@ -189,7 +189,7 @@ test('the Codex launcher in runners.mjs maps just the upload files read-only', a
   const { buildChatRunners } = await import('../core/engines/runners.mjs');
   const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data');
   mkdirSync(join(home, '.config/opencode'), { recursive: true }); writeFileSync(join(home, '.config/opencode/opencode.json'), '{"provider":{}}');
-  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } }, toolNames: [] });
+  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } } });
   assert.deepEqual(r.info.map((i) => [i.id, i.attach]), [['claude-code', 'native'], ['codex', 'path'], ['opencode', 'text'], ['qwen', 'text'], ['agy', 'path'], ['direct-local', 'text']]);
   const runner = r.factories.codex(); let argv; const child = fakeChild(); child.stdout.end();
   runner.start({ prompt: 'p', attachments: [{ kind: 'pdf', path: '/up/main/x.pdf' }], spawnImpl: (b, a) => { argv = a; return child; } });
@@ -230,7 +230,7 @@ test('the engines-container OpenCode gets image paths as plain files on the loca
   const { buildChatRunners } = await import('../core/engines/runners.mjs');
   const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data'), spawned = [];
   const engines = { status: { opencode: { installed: true } }, spawn: (bin, args, opts) => { const c = fakeChild(); let sent = ''; c.stdin.on('data', (d) => { sent += d; }); spawned.push({ bin, opts, sent: () => sent }); return c; } };
-  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, localModel: { baseUrl: 'http://local/v1', model: 'm' }, engines, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } }, toolNames: [] });
+  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, localModel: { baseUrl: 'http://local/v1', model: 'm' }, engines, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c' } } });
   assert.equal(r.info.find((i) => i.id === 'opencode').attach, 'vision');
   const atts = [{ kind: 'image', name: 'a.png', mime: 'image/png', path: '/up/main/a.png' }, { kind: 'pdf', name: 'b.pdf', mime: 'application/pdf', path: '/up/main/b.pdf' }];
   r.factories.opencode().start({ prompt: 'p', attachments: atts });
@@ -247,7 +247,7 @@ test('the engines-container Antigravity (agy) ships attachment files, allows rea
   const { buildChatRunners } = await import('../core/engines/runners.mjs');
   const home = mkdtempSync(join(tmpdir(), 'home-')), data = join(home, 'data'), spawned = [];
   const engines = { status: { agy: { installed: true, loggedIn: true } }, spawn: (bin, args, opts) => { const c = fakeChild(); c.stdout.end(); spawned.push({ bin, args, opts }); return c; } };
-  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, engines, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c', qwen: 'd', agy: 'e' } }, toolNames: [] });
+  const r = buildChatRunners({ home, dataDir: data, cwd: join(data, 'cwd'), cfgDir: home, engines, shellMcp: { url: 'http://x/mcp', tokens: { claude: 'a', codex: 'b', opencode: 'c', qwen: 'd', agy: 'e' } } });
   assert.equal(r.info.find((i) => i.id === 'agy').attach, 'path');
   const imgPath = `${data}/uploads/main/a.png`, pdfPath = `${data}/uploads/main/b.pdf`;
   r.factories.agy().start({ prompt: 'what is this?', attachments: [{ kind: 'image', name: 'a.png', mime: 'image/png', path: imgPath }, { kind: 'pdf', name: 'b.pdf', mime: 'application/pdf', path: pdfPath }] });

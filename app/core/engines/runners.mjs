@@ -31,7 +31,7 @@ export const RUNNER_INFO = {
 // localModel = { baseUrl, model, apiKey } from config (null = no local model): it becomes OpenCode's `local` provider and the private engine.
 // engines = { spawn, status }: Codex and OpenCode run in the `engines` container (Docker). spawn is runner/remote-spawn.mjs; status is the agent's /status.
 // Then no namespace sandbox is used: that container holds nothing but the engines' own sign-ins, so it is the sandbox.
-export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shellMcp = null, toolNames = [], localModel = null, engines = null }) {
+export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shellMcp = null, localModel = null, engines = null }) {
   if (!shellMcp) throw new Error('the gateway (shellMcp) is required: the assistants have no other tools');
   const NODE_MODULES = process.env.NEON_ENGINE_MODULES || `${home}/.local/lib/node_modules`; // where the engine CLIs are installed (the image uses /opt/engines/lib/node_modules)
   const bins = { codex: `${NODE_MODULES}/@openai/codex/bin/codex.js`, opencode: `${NODE_MODULES}/opencode-ai/bin/opencode.exe`, ...which };
@@ -50,7 +50,7 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
   // One set of engine factories for one set of tokens. The main chat uses the shell's own three tokens; each Writing document session gets its OWN
   // config files and tokens (forSession below), so every tool call an engine makes can be traced to the session it belongs to (a document's
   // tools, approval cards and answers never reach the main chat). A document session also gets its own Codex home, so its model threads are its own.
-  const build = (tokens, { suffix = '', codexHome = `${dataDir}/codex-home`, ocConfig = `${dataDir}/opencode-home/opencode.json`, qwenDir = `${dataDir}/qwen-home`, workdir = cwd, extraTools = [] } = {}) => {
+  const build = (tokens, { suffix = '', codexHome = `${dataDir}/codex-home`, ocConfig = `${dataDir}/opencode-home/opencode.json`, qwenDir = `${dataDir}/qwen-home`, workdir = cwd } = {}) => {
     mkdirSync(workdir, { recursive: true }); // the sandbox's working folder and HOME: one per document session, so no writable folder is shared between conversations
     const shellHeaders = (who) => ({ Authorization: `Bearer ${tokens[who]}` });
     const b64 = (t) => Buffer.from(t).toString('base64');
@@ -62,9 +62,10 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
 
     // ---- Codex: its own CODEX_HOME, run in the sandbox (home hidden), gateway only
     mkdirSync(codexHome, { recursive: true });
-    const toml = ['approval_policy = "never"', 'sandbox_mode = "read-only"', 'model_reasoning_summary = "auto"', `model_auto_compact_token_limit = ${CONTEXT_CAP}`, '', '[mcp_servers.shell]', `url = ${JSON.stringify(shellMcp.url)}`, `http_headers = { "Authorization" = ${JSON.stringify(shellHeaders('codex').Authorization)} }`];
-    // Codex runs with approvals off and rejects any tool not approved here by name, so a pipeline run's own tools (submit_*) are listed too.
-    for (const t of [...toolNames, ...extraTools]) toml.push(`[mcp_servers.shell.tools.${t}]`, 'approval_mode = "approve"');
+    // Codex runs with approvals off and rejects any MCP call it would have to ask about, so it trusts the gateway as a whole (like Qwen and
+    // Antigravity below). What an engine may call is enforced by the gateway on each call. Never list tools by name here: a list built at
+    // startup missed pipeline_jobs and hand_off, and any add-on connected later ("MCP tool call requires approval", 2026-12-05).
+    const toml = ['approval_policy = "never"', 'sandbox_mode = "read-only"', 'model_reasoning_summary = "auto"', `model_auto_compact_token_limit = ${CONTEXT_CAP}`, '', '[mcp_servers.shell]', `url = ${JSON.stringify(shellMcp.url)}`, `http_headers = { "Authorization" = ${JSON.stringify(shellHeaders('codex').Authorization)} }`, 'default_tools_approval_mode = "approve"'];
     writeFileSync(`${codexHome}/config.toml`, `${toml.join('\n')}\n`, { mode: 0o600 });
     // `files` are this turn's uploads: each one (and only that file, not the upload folder) appears read-only at its real path inside the sandbox.
     // `-C` must name a folder that exists INSIDE the sandbox: a document session's manager cwd (document-chats/<id>/cwd) is not mounted there, so point it at the sandbox workdir.
@@ -150,10 +151,10 @@ export function buildChatRunners({ home, dataDir, cwd, cfgDir, which = {}, shell
   };
   // Factories for one pipeline run (core/pipeline/workers.mjs): `tokens` are that run's key for every engine. Its configs live in their own
   // folder, removed with cleanup() when the run ends (the key in them is revoked by then anyway).
-  const forRun = (id, tokens, { tools = [] } = {}) => {
+  const forRun = (id, tokens) => {
     if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) throw new Error('bad run id');
     const base = `${dataDir}/pipeline-runs/${id}`; mkdirSync(base, { recursive: true, mode: 0o700 });
-    const factories = build(tokens, { suffix: `-run-${id}`, codexHome: `${base}/codex`, ocConfig: `${base}/opencode.json`, qwenDir: `${base}/qwen`, workdir: `${base}/cwd`, extraTools: tools });
+    const factories = build(tokens, { suffix: `-run-${id}`, codexHome: `${base}/codex`, ocConfig: `${base}/opencode.json`, qwenDir: `${base}/qwen`, workdir: `${base}/cwd` });
     return { factories, cleanup: () => { rmSync(base, { recursive: true, force: true }); rmSync(`${cfgDir}/chat-mcp-run-${id}.json`, { force: true }); } };
   };
   const remoteAvail = (st) => ({

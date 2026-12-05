@@ -10,7 +10,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { ENGINES, ENGINE_MODELS } from './config.mjs';
-import { SUBMIT_TOOLS } from './contracts.mjs';
 import { ENGINE_USERS, RUNNER_ID } from './workers.mjs';
 import { makeEmitter } from '../engines/runners/types.mjs';
 
@@ -74,7 +73,7 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
   // An agent engine on a pipeline key. stream: its events show in the chat like any reply (working, tools, the answer).
   async function agentRun(job, { run, key, engine, model, system, text, stream, role }) {
     const rid = RUNNER_ID[engine]; if (!rid) throw new Error(`${modelLabel(engine, model)} can't run here`);
-    const { factories, cleanup } = forRun(run, Object.fromEntries(ENGINE_USERS.map((u) => [u, key])), { tools: SUBMIT_TOOLS });
+    const { factories, cleanup } = forRun(run, Object.fromEntries(ENGINE_USERS.map((u) => [u, key])));
     let h;
     try {
       const runner = factories[rid](); if (!runner) throw new Error(`${ENGINE_NAME[engine] ?? engine} isn't available here`);

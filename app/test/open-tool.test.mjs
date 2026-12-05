@@ -47,12 +47,12 @@ test('every assistant has exactly one MCP server, the gateway, with its own tool
   const d = mkdtempSync(join(tmpdir(), 'rcfg-')), home = join(d, 'home'); mkdirSync(join(home, '.config/opencode'), { recursive: true });
   writeFileSync(join(home, '.config/opencode/opencode.json'), JSON.stringify({ provider: { x: {} }, mcp: { registry: { type: 'remote', url: 'http://127.0.0.1:1/r', headers: { Authorization: 'Bearer UP-REGISTRY' } }, board: { type: 'remote', url: 'http://127.0.0.1:3/b', headers: { Authorization: 'Bearer UP-BOARD' } } } }));
   const tokens = { claude: 'T-CLAUDE', codex: 'T-CODEX', opencode: 'T-OPENCODE' }, cfgDir = join(d, 'cfg'), dataDir = join(d, 'data'); mkdirSync(cfgDir);
-  const toolNames = ['open_workspace', 'ask_user', 'run_command'];
-  const r = buildChatRunners({ home, dataDir, cwd: join(dataDir, 'cwd'), cfgDir, shellMcp: { url: 'http://127.0.0.1:8791/mcp/shell', tokens }, toolNames });
+  const r = buildChatRunners({ home, dataDir, cwd: join(dataDir, 'cwd'), cfgDir, shellMcp: { url: 'http://127.0.0.1:8791/mcp/shell', tokens } });
   const claude = JSON.parse(readFileSync(join(cfgDir, 'chat-mcp.json'), 'utf8')).mcpServers, codex = readFileSync(join(dataDir, 'codex-home/config.toml'), 'utf8'), oc = JSON.parse(readFileSync(join(dataDir, 'opencode-home/opencode.json'), 'utf8'));
   assert.deepEqual(Object.keys(claude), ['shell']); assert.equal(claude.shell.headers.Authorization, 'Bearer T-CLAUDE');
   assert.deepEqual([...codex.matchAll(/^\[mcp_servers\.(\w+)\]/gm)].map((m) => m[1]), ['shell']); assert.match(codex, /Bearer T-CODEX/); assert.ok(!/T-CLAUDE|T-OPENCODE/.test(codex));
-  for (const t of toolNames) assert.match(codex, new RegExp(`\\[mcp_servers\\.shell\\.tools\\.${t}\\]`));
+  // The whole gateway is trusted, never a list of names: a list missed tools and Codex then refused them ("requires approval").
+  assert.match(codex, /^\[mcp_servers\.shell\]\n(?:[^\[\n].*\n)*default_tools_approval_mode = "approve"$/m); assert.ok(!/mcp_servers\.shell\.tools\./.test(codex));
   assert.deepEqual(Object.keys(oc.mcp), ['shell']); assert.equal(oc.mcp.shell.headers.Authorization, 'Bearer T-OPENCODE'); assert.equal(oc.tools.bash, false);
   assert.equal(oc.tools.question, false); assert.equal(oc.permission.question, 'deny'); // OpenCode's own question form hangs unseen in Neon: ask_user instead
   assert.ok(![JSON.stringify(claude), codex, JSON.stringify(oc)].some((x) => /UP-REGISTRY|UP-BOARD/.test(x)), 'no upstream credential in any CLI config');
