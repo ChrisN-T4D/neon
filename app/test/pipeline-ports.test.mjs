@@ -93,7 +93,7 @@ test('the text worker: files in, full files out in a fixed format, handed in wit
   const fetchImpl = async (url, o) => { const body = JSON.parse(o.body); asked.push(body); return { ok: true, json: async () => ({ choices: [{ message: { content: answers.shift() }, finish_reason: 'stop' }] }) }; };
   const submitted = [];
   const w = createTextWorker({ llm: () => ({ baseUrl: 'http://strata:8085/v1/', model: 'strata' }), readFile: async (d, p) => { if (p.endsWith('greet.js')) throw new Error('no such file'); return 'x'; }, submit: async (scope, name, args) => { submitted.push({ name, args }); return 'ok'; }, fetchImpl });
-  const task = { root: '/w', device: 'mainhost', goal: 'greet', step: { id: 's1', title: 'Add greet', spec: 'greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test' }] } };
+  const task = { root: '/w', device: 'host', goal: 'greet', step: { id: 's1', title: 'Add greet', spec: 'greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test' }] } };
   const res = await w.run({ job: { id: 'j' }, run: { purpose: 'work' }, task, scope: {} }).done;
   assert.deepEqual(res, { ok: true });
   assert.equal(asked.length, 2); assert.equal(asked[0].chat_template_kwargs.enable_thinking, false); assert.equal(asked[0].model, 'strata');
@@ -110,10 +110,10 @@ test('the agent worker: the engine starts with the run\'s key and prompt, its en
   const forRun = (id, tokens) => ({ cleanup: () => { seen.cleanups += 1; }, factories: { codex: () => ({ start(opts) { seen.opts = opts; seen.token = tokens.codex; let stop; const finished = new Promise((r) => { stop = r; });
     return { cancel: () => { seen.cancelled = true; stop('cancelled'); }, events: (async function* () { yield { type: 'run.started' }; const why = await finished; if (why === 'error') yield { type: 'run.error', data: { message: 'quota exceeded' } }; yield { type: 'run.finished' }; })(), finish: stop }; } }) } });
   const w = createAgentWorker({ forRun });
-  const task = { root: '/home/owner/neon-jobs/j1', device: 'mainhost', goal: 'g', step: { id: 's1', title: 'T', spec: 'S', files: ['a.js'], checks: [{ type: 'command', run: 'npm test' }] } };
+  const task = { root: '/home/owner/neon-jobs/j1', device: 'host', goal: 'g', step: { id: 's1', title: 'T', spec: 'S', files: ['a.js'], checks: [{ type: 'command', run: 'npm test' }] } };
   const h = w.run({ job: { id: 'j1', local: false }, run: { id: 'run-1', purpose: 'work' }, role: { name: 'Codex coder', engine: 'codex', model: 'gpt-6-sol' }, key: 'KEY', task });
   assert.equal(seen.token, 'KEY'); assert.equal(seen.opts.model, 'gpt-6-sol'); assert.equal(seen.opts.dataClass, 'normal');
-  assert.match(seen.opts.prompt, /\/home\/owner\/neon-jobs\/j1\/a.js/); assert.match(seen.opts.prompt, /Commands you may run with run_command \(device mainhost; they run from the repo root\): npm test/);
+  assert.match(seen.opts.prompt, /\/home\/owner\/neon-jobs\/j1\/a.js/); assert.match(seen.opts.prompt, /Commands you may run with run_command \(device host; they run from the repo root\): npm test/);
   assert.match(seen.opts.systemPrompt, /You are the Codex coder/);
   h.cancel(); assert.deepEqual(await h.done, { ok: true }); assert.equal(seen.cancelled, true); assert.equal(seen.cleanups, 1);
   const h2 = w.run({ job: { id: 'j1', local: true }, run: { id: 'run-2', purpose: 'review' }, role: { name: 'Reviewer', engine: 'codex', model: 'default' }, key: 'K2', task: { step: task.step, summary: 's', patch: 'diff' } });
@@ -180,7 +180,7 @@ test('checkRepo: the top of a git repo with a commit passes; everything else say
   assert.doesNotMatch(await ports.checkRepo(`${r}/src`), /isn't committed/, 'src is committed');
   mkdirSync(join(r, 'sso')); writeFileSync(join(r, 'sso/apply.sh'), 'echo hi\n');
   assert.match(await ports.checkRepo(`${r}/sso`), /sso\/ isn't committed in .*New files there are fine; read existing ones from/);
-  assert.match(await ports.checkRepo(`${home}/nope`), /doesn't exist on mainhost/);
+  assert.match(await ports.checkRepo(`${home}/nope`), /doesn't exist on host/);
   mkdirSync(join(home, 'plain'));
   assert.match(await ports.checkRepo(`${home}/plain`), /isn't inside a git repository/);
   mkdirSync(join(home, 'empty')); bash('git init -q', join(home, 'empty'));
@@ -193,7 +193,7 @@ test('checkCommands: a check whose program isn\'t installed is caught before the
   const { home, repo: r } = repo(t), ports = createPorts({ devices: localDevices(home) });
   assert.deepEqual(await ports.checkCommands(['node --test', 'cd src && npm test', 'sh -c \'! grep -r x .\'', './node_modules/.bin/vitest run', 'FOO=1 node x.js']), []);
   const errs = await ports.checkCommands(['no-such-program-xyz --flag', 'no-such-program-xyz again']);
-  assert.equal(errs.length, 1); assert.match(errs[0], /`no-such-program-xyz` isn't installed on mainhost, so the check `no-such-program-xyz --flag` could only fail \(exit 127\)/);
+  assert.equal(errs.length, 1); assert.match(errs[0], /`no-such-program-xyz` isn't installed on host, so the check `no-such-program-xyz --flag` could only fail \(exit 127\)/);
   // A folder passed to `node --test` (even without trailing "/") is caught against the repo before the plan card is shown.
   const dirErrs = await ports.checkCommands(['node --test test', 'node --test test/add.test.js', `node --test 'test/*.test.js'`], r);
   assert.equal(dirErrs.length, 1); assert.match(dirErrs[0], /cannot take a folder \(test\) on Node 22.*node --test 'test\/\*\.test\.mjs'/);

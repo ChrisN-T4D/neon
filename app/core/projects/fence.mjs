@@ -5,6 +5,7 @@
 //
 // In shadow (the default until the Projects tab exists) nothing is refused: each call the fence would refuse is written to the shadow log, so the
 // rule can be checked against real use before it bites. Off: nothing at all.
+import { HOST_DEVICE, HOST_HOME } from '../config/host.mjs';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { classify as defaultClassify } from '../policy/classify.mjs';
@@ -13,7 +14,7 @@ const PATHISH = /^(~\/|\/)/;
 const inside = (p, root) => p === root || p.startsWith(`${root}/`);
 
 // classify(device, command) -> { tier: 'read' | 'safe' | 'risky', segs: [[argv...]] | null }; home(device) -> that device's home folder.
-export function createProjectFence({ registry, mode, shadowFile, classify = (d, c) => defaultClassify(c), home = () => '/home/owner', now = Date.now, log = () => {} }) {
+export function createProjectFence({ registry, mode, shadowFile, classify = (d, c) => defaultClassify(c), home = () => HOST_HOME, now = Date.now, log = () => {} }) {
   const norm = (p, device) => {
     const s = String(p ?? '').trim().replace(/^['"]|['"]$/g, '');
     if (!PATHISH.test(s)) return null;
@@ -40,7 +41,7 @@ export function createProjectFence({ registry, mode, shadowFile, classify = (d, 
     if (caller?.pipeline || caller?.docSession || caller?.projectSession || caller?.user === 'scheduler') return null;
     if (!['write_file', 'edit_file', 'delete_file', 'run_command'].includes(name)) return null;
     const m = mode(); if (m === 'off') return null;
-    const device = String(args?.device ?? 'mainhost');
+    const device = String(args?.device ?? HOST_DEVICE);
     let hit = null, path = null;
     if (name !== 'run_command') { path = norm(args?.path, device); hit = path ? ownerOf(path, device) : null; }
     else {

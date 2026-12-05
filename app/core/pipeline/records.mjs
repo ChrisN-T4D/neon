@@ -1,4 +1,4 @@
-// What a job leaves in Neon's other places (the owner, 2026-11-29):
+// What a job leaves in Neon's other places (2026-11-29):
 // - Its plan, in Plans & objectives: once the owner approves a job's plan it becomes a goal there, one objective per step plus
 //   "Final checks and sign-off", kept in step with the job (a passed step is ticked, a re-planned step is swapped, the
 //   goal is marked done when the job is). A quick fix has no plan, so it gets none (one that becomes a job does).

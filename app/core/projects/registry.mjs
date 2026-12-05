@@ -1,6 +1,6 @@
 // The project registry (Projects workbench, docs/NEON-PROJECTS-PLAN.md, phase 1).
 //
-// A project is one repo, its home, on a device (mainhost for now). Attached to it: the home's worktrees, extra folders, other
+// A project is one repo, its home, on a device (the host for now). Attached to it: the home's worktrees, extra folders, other
 // repos (upstream checkouts, clones whose original runs elsewhere), Board projects (the owner's sticky notes for it), plans in
 // Plans & objectives, and mockups. Everything that belongs to a project is found through here: a pipeline job by its repo
 // (a job's own worktree under ~/neon-jobs resolves to the repo it was made from), a Board notice by its Board project, and
@@ -8,6 +8,7 @@
 //
 // Records live in one small file (DATA/projects.json). A seed (side-config/projects-seed.json, the owner's own layout) is
 // imported once per seed version; after that the projects are edited in Neon, and a seed never overwrites them.
+import { HOST_DEVICE, HOST_HOME } from '../config/host.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -19,7 +20,7 @@ const words = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').t
 const uniq = (xs) => [...new Set(xs.filter(Boolean))];
 const place = (x, device) => (typeof x === 'string' ? { device, path: clean(x) } : { device: x?.device ?? device, path: clean(x?.path), ...(x?.note ? { note: String(x.note) } : {}) });
 
-export function normalizeProject(raw, { device = 'mainhost', now = Date.now } = {}) {
+export function normalizeProject(raw, { device = HOST_DEVICE, now = Date.now } = {}) {
   const id = String(raw?.id ?? '').trim().toLowerCase();
   if (!ID.test(id)) throw new Error(`project id "${raw?.id}" must be lower-case letters, digits and dashes`);
   const name = String(raw.name ?? '').trim() || id;
@@ -45,7 +46,7 @@ export function normalizeProject(raw, { device = 'mainhost', now = Date.now } = 
 
 // devices: the gateway's devices port (runCommand(device, cmd, { approved, timeout }) -> { ok, code, output }); only needed
 // for the git lookups (resolveRepo, refreshWorktrees). jobsDir: where pipeline job worktrees live (never a project's own).
-export function createRegistry({ file, devices = null, device = 'mainhost', jobsDir = '/home/owner/neon-jobs', now = Date.now, log = () => {} }) {
+export function createRegistry({ file, devices = null, device = HOST_DEVICE, jobsDir = `${HOST_HOME}/neon-jobs`, now = Date.now, log = () => {} }) {
   const load = () => {
     try { if (existsSync(file)) { const d = JSON.parse(readFileSync(file, 'utf8')); if (d && typeof d.projects === 'object') return d; } } catch (e) { log(`projects: ${file} unreadable (${e.message}); starting empty`); }
     return { v: 1, projects: {}, seeds: [] };

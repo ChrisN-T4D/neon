@@ -162,21 +162,21 @@ test('write_file: a write outside the safe folders needs no card under unattende
 
 // ---- the device runner
 function nodeWorld() {
-  const sent = [], reg = [{ id: 'workspace', shell: 'posix', home: '/home/neon' }, { id: 'mainhost', shell: 'posix', home: '/home/owner' }, { id: 'owner-pc', shell: 'powershell', home: 'C:\\Users\\x' }];
+  const sent = [], reg = [{ id: 'workspace', shell: 'posix', home: '/home/neon' }, { id: 'host', shell: 'posix', home: '/home/owner' }, { id: 'owner-pc', shell: 'powershell', home: 'C:\\Users\\x' }];
   const hub = { registry: { list: () => reg }, online: () => true, call: async (id, op, args, o) => { sent.push({ id, op, args, o }); return { code: 0, stdout: 'done', stderr: '' }; } };
   const d = createDevices({ home: '/home/neon', dataDir: tmp('unatt-dev-'), local: null, hub });
   return { d, sent };
 }
 test('the device runner: only the workspace container runs an unattended command, as typed, with its timeout cut to the time left; an expired or foreign request is refused before anything is sent', async () => {
   const { d, sent } = nodeWorld(); const cmd = 'printf x > out.txt';
-  assert.equal(d.canRunUnattended('workspace'), true); for (const other of ['mainhost', 'owner-pc', 'neon', 'nope']) assert.equal(d.canRunUnattended(other), false, other);
+  assert.equal(d.canRunUnattended('workspace'), true); for (const other of ['host', 'owner-pc', 'neon', 'nope']) assert.equal(d.canRunUnattended(other), false, other);
   const r = await d.runCommand('workspace', cmd, { klass: 'cloud', unattendedUntil: Date.now() + 25000, timeout: 60000 });
   assert.equal(r.ok, true); assert.equal(sent.length, 1); assert.equal(sent[0].op, 'run'); assert.equal(sent[0].args.cmd, cmd, 'exactly as typed');
   assert.ok(sent[0].args.timeout <= 25 && sent[0].args.timeout >= 1, `timeout ${sent[0].args.timeout}s is capped by the 25 s left`);
   await assert.rejects(() => d.runCommand('workspace', 'echo x', { unattendedUntil: Date.now() - 1 }), /expired/);
   await assert.rejects(() => d.runCommand('workspace', 'echo x', { unattendedUntil: Date.now() + 500 }), /expired before execution/);
   await assert.rejects(() => d.runCommand('workspace', 'echo x', { unattendedUntil: Number.NaN }), /expired or unavailable/);
-  await assert.rejects(() => d.runCommand('mainhost', 'echo x', { unattendedUntil: Date.now() + 60000 }), /unavailable/);
+  await assert.rejects(() => d.runCommand('host', 'echo x', { unattendedUntil: Date.now() + 60000 }), /unavailable/);
   await assert.rejects(() => d.runCommand('workspace', cmd, {}), /needs approval/, 'without the deadline a risky command still needs approval here');
   assert.equal(sent.length, 1, 'nothing else was sent');
 });

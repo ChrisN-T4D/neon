@@ -15,30 +15,30 @@ import { checkFence, inside } from '../core/pipeline/fence.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 
 const ROOT = '/home/owner/neon-jobs/job-1';
-const scopeOf = (o = {}) => ({ job: 'job-1', run: 'run-1', step: 's1', purpose: 'work', tools: ['read_file', 'write_file', 'run_command', 'submit_result'], submit: ['submit_result'], fence: { device: 'mainhost', root: ROOT, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'] }, ...o });
+const scopeOf = (o = {}) => ({ job: 'job-1', run: 'run-1', step: 's1', purpose: 'work', tools: ['read_file', 'write_file', 'run_command', 'submit_result'], submit: ['submit_result'], fence: { device: 'host', root: ROOT, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'] }, ...o });
 
 test('the fence: only listed tools; writes only to the step\'s files inside the worktree; only the plan\'s commands, run in the worktree', () => {
   const s = scopeOf();
   assert.throws(() => checkFence('sandbox_run', {}, s), /refused: this step's key can't use sandbox_run/);
-  assert.deepEqual(checkFence('write_file', { device: 'mainhost', path: `${ROOT}/src/greet.js`, content: 'x' }, s).path, `${ROOT}/src/greet.js`);
-  assert.throws(() => checkFence('write_file', { device: 'mainhost', path: `${ROOT}/package.json`, content: 'x' }, s), /package.json isn't one of this step's files \(src\/greet.js\)/);
-  assert.throws(() => checkFence('write_file', { device: 'mainhost', path: `${ROOT}/src/../../job-2/src/greet.js`, content: 'x' }, s), /outside this job's worktree/);
-  assert.throws(() => checkFence('write_file', { device: 'mainhost', path: 'src/greet.js', content: 'x' }, s), /outside this job's worktree/);
-  assert.throws(() => checkFence('write_file', { device: 'mainhost', path: '~/neon-jobs/job-1/src/greet.js', content: 'x' }, s), /outside this job's worktree/);
-  assert.throws(() => checkFence('write_file', { device: 'neon', path: `${ROOT}/src/greet.js`, content: 'x' }, s), /worktree is on mainhost, not neon/);
-  assert.deepEqual(checkFence('run_command', { device: 'mainhost', command: ' node --test test/greet.test.js ' }, s), { device: 'mainhost', command: `cd '${ROOT}' && node --test test/greet.test.js` });
-  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'git push' }, s), /only this step's own check commands may run/);
-  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'node --test test/greet.test.js', credential: 'mainhost-sudo' }, s), /permissions card didn't approve credential/);
-  assert.throws(() => checkFence('write_file', { device: 'mainhost', path: `${ROOT}/src/greet.js` }, scopeOf({ fence: null })), /may not write files/);
-  assert.deepEqual(checkFence('read_file', { device: 'mainhost', path: '/etc/hosts' }, s), { device: 'mainhost', path: '/etc/hosts' }, 'reading is not fenced (the gateway\'s own walls still apply)');
+  assert.deepEqual(checkFence('write_file', { device: 'host', path: `${ROOT}/src/greet.js`, content: 'x' }, s).path, `${ROOT}/src/greet.js`);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: `${ROOT}/package.json`, content: 'x' }, s), /package.json isn't one of this step's files \(src\/greet.js\)/);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: `${ROOT}/src/../../job-2/src/greet.js`, content: 'x' }, s), /outside this job's worktree/);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: 'src/greet.js', content: 'x' }, s), /outside this job's worktree/);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: '~/neon-jobs/job-1/src/greet.js', content: 'x' }, s), /outside this job's worktree/);
+  assert.throws(() => checkFence('write_file', { device: 'neon', path: `${ROOT}/src/greet.js`, content: 'x' }, s), /worktree is on host, not neon/);
+  assert.deepEqual(checkFence('run_command', { device: 'host', command: ' node --test test/greet.test.js ' }, s), { device: 'host', command: `cd '${ROOT}' && node --test test/greet.test.js` });
+  assert.throws(() => checkFence('run_command', { device: 'host', command: 'git push' }, s), /only this step's own check commands may run/);
+  assert.throws(() => checkFence('run_command', { device: 'host', command: 'node --test test/greet.test.js', credential: 'host-sudo' }, s), /permissions card didn't approve credential/);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: `${ROOT}/src/greet.js` }, scopeOf({ fence: null })), /may not write files/);
+  assert.deepEqual(checkFence('read_file', { device: 'host', path: '/etc/hosts' }, s), { device: 'host', path: '/etc/hosts' }, 'reading is not fenced (the gateway\'s own walls still apply)');
   assert.equal(inside(ROOT, ROOT), null); assert.equal(inside(ROOT, `${ROOT}x/a`), null); assert.equal(inside(ROOT, `${ROOT}/a/./b`), 'a/b');
 });
 
 test('the keyring: a run that edits needs a fence, one that doesn\'t may not have one; revoke by run and by job', () => {
   const k = createKeyring();
   assert.throws(() => k.mint({ job: 'j', run: 'r', purpose: 'work', engine: 'codex', cls: 'cloud' }), /a work run needs a fence/);
-  assert.throws(() => k.mint({ job: 'j', run: 'r', purpose: 'plan', engine: 'claude', cls: 'cloud', fence: { device: 'mainhost', root: '/x', files: [] } }), /may not edit/);
-  assert.throws(() => k.mint({ job: 'j', run: 'r', purpose: 'fix', engine: 'opencode', cls: 'local', fence: { device: 'mainhost', root: 'relative', files: [] } }), /absolute root/);
+  assert.throws(() => k.mint({ job: 'j', run: 'r', purpose: 'plan', engine: 'claude', cls: 'cloud', fence: { device: 'host', root: '/x', files: [] } }), /may not edit/);
+  assert.throws(() => k.mint({ job: 'j', run: 'r', purpose: 'fix', engine: 'opencode', cls: 'local', fence: { device: 'host', root: 'relative', files: [] } }), /absolute root/);
   const a = k.mint({ job: 'j', run: 'r1', purpose: 'plan', engine: 'claude', cls: 'cloud' }), b = k.mint({ job: 'j', run: 'r2', purpose: 'review', engine: 'codex', cls: 'cloud' }), c = k.mint({ job: 'k', run: 'r3', purpose: 'think', engine: 'codex', cls: 'cloud' });
   assert.deepEqual(k.resolve(a), { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell', docSession: 'job:j', pipeline: k.resolve(a).pipeline });
   assert.equal(Object.isFrozen(k.resolve(a).pipeline.tools), true);
@@ -51,7 +51,7 @@ async function world(t) {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-keys-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ran = [], wrote = [];
   const lifts = []; // what reached the device layer as a job's lift (the node checks it again)
-  const devices = { known: () => ['neon', 'mainhost'], activeDevice: () => 'neon', homeOf: () => '/home/owner',
+  const devices = { known: () => ['neon', 'host'], activeDevice: () => 'neon', homeOf: () => '/home/owner',
     runCommand: async (d, c, o = {}) => { ran.push(`${d}: ${c}`); if (o.lift) lifts.push(['run', o.lift]); return { ok: true, code: 0, output: 'pass 3' }; },
     readFile: async (d, p, o = {}) => { if (o.lift) lifts.push(['read', o.lift]); return `contents of ${p}`; }, listDir: async () => 'a\nb',
     findFiles: async (d, p) => `${p}/src/greet.js`,
@@ -68,7 +68,7 @@ async function world(t) {
     checks: async ({ checks }) => ({ results: checks.map((c) => ({ run: c.run, exit: 0, output: 'ok' })) }),
     diff: async ({ step }) => step.files.map((path) => ({ path, added: 1, removed: 0 })),
     apply: async () => {}, card: async ({ kind }) => { cards.push(kind); return `card-${cards.length}`; },
-    worktree: { create: async (job) => ({ device: 'mainhost', root: `/home/owner/neon-jobs/${job.id}` }), commit: async () => {}, discard: async () => {} },
+    worktree: { create: async (job) => ({ device: 'host', root: `/home/owner/neon-jobs/${job.id}` }), commit: async () => {}, discard: async () => {} },
     ship: async () => ({ ok: true, text: 'shipped' }),
   };
   let n = 0;
@@ -91,10 +91,10 @@ test('/mcp/shell with a pipeline key: a short tool list, out-of-scope calls refu
   assert.deepEqual(tools, ['find_files', 'git_info', 'lab_map', 'list_dir', 'list_nodes', 'read_file', 'search_files', 'skill_list', 'skill_get', 'submit_plan', 'web_fetch', 'web_search'].sort().filter((x) => tools.includes(x)));
   assert.ok(tools.includes('submit_plan') && tools.includes('read_file') && tools.includes('find_files') && tools.includes('search_files') && tools.includes('git_info'));
   for (const hidden of ['write_file', 'edit_file', 'delete_file', 'run_command', 'ask_user', 'propose_action', 'conversation_history', 'open_workspace', 'sandbox_run', 'elevation_status']) assert.ok(!tools.includes(hidden), `${hidden} is not listed`);
-  const refused = await w.call(planKey, 'write_file', { device: 'mainhost', path: '/home/owner/demo/x.js', content: 'x' });
+  const refused = await w.call(planKey, 'write_file', { device: 'host', path: '/home/owner/demo/x.js', content: 'x' });
   assert.equal(refused.isError, true); assert.match(refused.text, /refused: this step's key can't use write_file/);
   assert.match((await w.call(planKey, 'ask_user', { question: 'ok?' })).text, /can't use ask_user/);
-  assert.match((await w.call(planKey, 'read_file', { device: 'mainhost', path: '/home/owner/demo/README.md' })).text, /contents of \/home\/owner\/demo\/README.md/);
+  assert.match((await w.call(planKey, 'read_file', { device: 'host', path: '/home/owner/demo/README.md' })).text, /contents of \/home\/owner\/demo\/README.md/);
   const bad = await w.call(planKey, 'submit_plan', { goal: 'x' });
   assert.equal(bad.isError, true); assert.match(bad.text, /Not accepted:[\s\S]*required property 'repo'/);
   const ok = await w.call(planKey, 'submit_plan', PLAN);
@@ -116,25 +116,25 @@ test('/mcp/shell with a worker key: the fence holds through the real gateway; a 
   assert.ok(!tools.includes('submit_plan') && !tools.includes('sandbox_run') && !tools.includes('undo_change'));
   // A card waiting in the main chat for Codex pauses the main chat's Codex, not this job's Codex worker.
   w.asks.buildQuestion({ question: 'Which colour?' }, { user: 'codex', kind: 'agent', class: 'cloud' });
-  assert.match((await w.call('main-codex', 'read_file', { device: 'mainhost', path: '/home/owner/a' })).text, /waiting|paused|answer/i);
-  const write = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/src/greet.js`, content: 'export const greet = (n) => `Hello, ${n}!`;\n' });
-  assert.equal(write.isError, false, write.text); assert.deepEqual(w.wrote, [`mainhost:${root}/src/greet.js`]);
-  const edit = await w.call(key, 'edit_file', { device: 'mainhost', path: `${root}/src/greet.js`, old_text: 'Hello', new_text: 'Hi' });
-  assert.equal(edit.isError, false, edit.text); assert.ok(w.wrote.includes(`edit:mainhost:${root}/src/greet.js`));
-  const del = await w.call(key, 'delete_file', { device: 'mainhost', path: `${root}/src/greet.js` });
-  assert.equal(del.isError, false, del.text); assert.ok(w.wrote.includes(`delete:mainhost:${root}/src/greet.js`));
-  const outsideDel = await w.call(key, 'delete_file', { device: 'mainhost', path: `${root}/package.json` });
+  assert.match((await w.call('main-codex', 'read_file', { device: 'host', path: '/home/owner/a' })).text, /waiting|paused|answer/i);
+  const write = await w.call(key, 'write_file', { device: 'host', path: `${root}/src/greet.js`, content: 'export const greet = (n) => `Hello, ${n}!`;\n' });
+  assert.equal(write.isError, false, write.text); assert.deepEqual(w.wrote, [`host:${root}/src/greet.js`]);
+  const edit = await w.call(key, 'edit_file', { device: 'host', path: `${root}/src/greet.js`, old_text: 'Hello', new_text: 'Hi' });
+  assert.equal(edit.isError, false, edit.text); assert.ok(w.wrote.includes(`edit:host:${root}/src/greet.js`));
+  const del = await w.call(key, 'delete_file', { device: 'host', path: `${root}/src/greet.js` });
+  assert.equal(del.isError, false, del.text); assert.ok(w.wrote.includes(`delete:host:${root}/src/greet.js`));
+  const outsideDel = await w.call(key, 'delete_file', { device: 'host', path: `${root}/package.json` });
   assert.equal(outsideDel.isError, true); assert.match(outsideDel.text, /package.json isn't one of this step's files/);
-  const outsideEdit = await w.call(key, 'edit_file', { device: 'mainhost', path: `${root}/package.json`, old_text: 'a', new_text: 'b' });
+  const outsideEdit = await w.call(key, 'edit_file', { device: 'host', path: `${root}/package.json`, old_text: 'a', new_text: 'b' });
   assert.equal(outsideEdit.isError, true); assert.match(outsideEdit.text, /package.json isn't one of this step's files/);
-  const outside = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/package.json`, content: '{}' });
+  const outside = await w.call(key, 'write_file', { device: 'host', path: `${root}/package.json`, content: '{}' });
   assert.equal(outside.isError, true); assert.match(outside.text, /package.json isn't one of this step's files/);
-  const escape = await w.call(key, 'write_file', { device: 'mainhost', path: '/home/owner/.bashrc', content: 'x' });
+  const escape = await w.call(key, 'write_file', { device: 'host', path: '/home/owner/.bashrc', content: 'x' });
   assert.match(escape.text, /outside this job's worktree/);
   assert.equal(w.wrote.length, 3, 'nothing else was written');
-  const cmd = await w.call(key, 'run_command', { device: 'mainhost', command: 'node --test test/greet.test.js' });
-  assert.equal(cmd.isError, false, cmd.text); assert.deepEqual(w.ran, [`mainhost: cd '${root}' && node --test test/greet.test.js`]);
-  assert.match((await w.call(key, 'run_command', { device: 'mainhost', command: 'git push origin main' })).text, /only this step's own check commands may run/);
+  const cmd = await w.call(key, 'run_command', { device: 'host', command: 'node --test test/greet.test.js' });
+  assert.equal(cmd.isError, false, cmd.text); assert.deepEqual(w.ran, [`host: cd '${root}' && node --test test/greet.test.js`]);
+  assert.match((await w.call(key, 'run_command', { device: 'host', command: 'git push origin main' })).text, /only this step's own check commands may run/);
   assert.equal(w.ran.length, 1);
   assert.match((await w.call(key, 'submit_result', { summary: 'Added greet()' })).text, /running the step's checks/);
   assert.equal((await w.rpc(key, 'tools/list')).status, 401);
@@ -150,11 +150,11 @@ test('the job grant: a fenced write or command runs without a card even where on
   const key = w.last('work').key, root = `/home/owner/neon-jobs/${id}`;
   const cardsBefore = w.asks.open().length;
   // package.json normally needs a card (it runs as code); the plan card already approved it.
-  const pkg = await w.call(key, 'write_file', { device: 'mainhost', path: `${root}/package.json`, content: '{"scripts":{"test":"node --test"}}' });
-  assert.equal(pkg.isError, false, pkg.text); assert.ok(w.wrote.includes(`mainhost:${root}/package.json`));
+  const pkg = await w.call(key, 'write_file', { device: 'host', path: `${root}/package.json`, content: '{"scripts":{"test":"node --test"}}' });
+  assert.equal(pkg.isError, false, pkg.text); assert.ok(w.wrote.includes(`host:${root}/package.json`));
   // A redirect into a file normally makes a command risky (a card); this exact command was on the plan card.
-  const risky = await w.call(key, 'run_command', { device: 'mainhost', command: 'node --test > out.txt' });
-  assert.equal(risky.isError, false, risky.text); assert.deepEqual(w.ran.at(-1), `mainhost: cd '${root}' && node --test > out.txt`);
+  const risky = await w.call(key, 'run_command', { device: 'host', command: 'node --test > out.txt' });
+  assert.equal(risky.isError, false, risky.text); assert.deepEqual(w.ran.at(-1), `host: cd '${root}' && node --test > out.txt`);
   assert.equal(w.asks.open().length, cardsBefore, 'no card was raised');
 });
 
@@ -168,7 +168,7 @@ test('a pipeline key never raises a card: what would need one is refused (here a
   await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const before = w.asks.open().length, root = `/home/owner/neon-jobs/${id}`;
   const scope = w.keyring.resolve(w.last('work').key).pipeline;
-  const r = await w.gateway.call('write_file', { device: 'mainhost', path: `${root}/students/a.txt`, content: 'x' }, { user: 'codex', class: 'cloud', docSession: `job:${id}`, pipeline: scope }).catch((e) => e);
+  const r = await w.gateway.call('write_file', { device: 'host', path: `${root}/students/a.txt`, content: 'x' }, { user: 'codex', class: 'cloud', docSession: `job:${id}`, pipeline: scope }).catch((e) => e);
   assert.match(String(r.message ?? r.text), /refused/); assert.equal(w.asks.open().length, before, 'no card');
   assert.equal(w.wrote.length, 0);
 });
@@ -176,45 +176,45 @@ test('a pipeline key never raises a card: what would need one is refused (here a
 test('fence: a path in a job\'s working copy is walled as the repo path it stands for (a repo walled by name stays walled in its copy)', () => {
   const keyring = createKeyring(), WT = '/home/owner/neon-jobs/job-g1', REPO = '/home/owner/grading';
   const scopeOf = (cls, purpose = 'work') => keyring.resolve(keyring.mint({ job: 'job-g1', run: `run-${cls}-${purpose}`, purpose, engine: cls === 'local' ? 'opencode' : 'codex', cls,
-    fence: purpose === 'work' ? { device: 'mainhost', root: WT, files: ['app.py'], commands: ['true'] } : null, worktree: { root: WT, repo: REPO } })).pipeline;
+    fence: purpose === 'work' ? { device: 'host', root: WT, files: ['app.py'], commands: ['true'] } : null, worktree: { root: WT, repo: REPO } })).pipeline;
   const cloud = scopeOf('cloud'), local = scopeOf('local'), review = scopeOf('cloud', 'review');
   assert.equal(cloud.cls, 'cloud'); assert.deepEqual(cloud.worktree, { root: WT, repo: REPO });
-  assert.throws(() => checkFence('read_file', { device: 'mainhost', path: `${WT}/app.py` }, cloud), /is \/home\/owner\/grading\/app\.py in the repo, which is behind the student-data wall/);
-  assert.throws(() => checkFence('list_dir', { device: 'mainhost', path: WT }, review), /behind the student-data wall/, 'a reviewer or orchestrator is walled too, not only a worker');
-  assert.throws(() => checkFence('git_info', { device: 'mainhost', repo: WT, action: 'status' }, review), /behind the student-data wall/, 'git_info checks repo against worktree wall');
-  assert.throws(() => checkFence('git_info', { device: 'mainhost', repo: WT, action: 'diff', path: '.env' }, local), /behind the secrets wall/, 'git_info checks relative path against secrets wall');
-  assert.throws(() => checkFence('delete_file', { device: 'mainhost', path: `${WT}/app.py` }, cloud), /student-data wall/);
-  assert.throws(() => checkFence('write_file', { device: 'mainhost', path: `${WT}/app.py`, content: 'x' }, cloud), /student-data wall/);
-  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'true' }, cloud), /repo \(\/home\/owner\/grading\) is behind the student-data wall/);
-  assert.deepEqual(checkFence('read_file', { device: 'mainhost', path: `${WT}/app.py` }, local), { device: 'mainhost', path: `${WT}/app.py` }, 'a local model may');
-  assert.equal(checkFence('write_file', { device: 'mainhost', path: `${WT}/app.py`, content: 'x' }, local).path, `${WT}/app.py`);
-  assert.throws(() => checkFence('read_file', { device: 'mainhost', path: `${WT}/.env` }, local), /behind the secrets wall/, 'secrets stay walled for everyone');
+  assert.throws(() => checkFence('read_file', { device: 'host', path: `${WT}/app.py` }, cloud), /is \/home\/owner\/grading\/app\.py in the repo, which is behind the student-data wall/);
+  assert.throws(() => checkFence('list_dir', { device: 'host', path: WT }, review), /behind the student-data wall/, 'a reviewer or orchestrator is walled too, not only a worker');
+  assert.throws(() => checkFence('git_info', { device: 'host', repo: WT, action: 'status' }, review), /behind the student-data wall/, 'git_info checks repo against worktree wall');
+  assert.throws(() => checkFence('git_info', { device: 'host', repo: WT, action: 'diff', path: '.env' }, local), /behind the secrets wall/, 'git_info checks relative path against secrets wall');
+  assert.throws(() => checkFence('delete_file', { device: 'host', path: `${WT}/app.py` }, cloud), /student-data wall/);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: `${WT}/app.py`, content: 'x' }, cloud), /student-data wall/);
+  assert.throws(() => checkFence('run_command', { device: 'host', command: 'true' }, cloud), /repo \(\/home\/owner\/grading\) is behind the student-data wall/);
+  assert.deepEqual(checkFence('read_file', { device: 'host', path: `${WT}/app.py` }, local), { device: 'host', path: `${WT}/app.py` }, 'a local model may');
+  assert.equal(checkFence('write_file', { device: 'host', path: `${WT}/app.py`, content: 'x' }, local).path, `${WT}/app.py`);
+  assert.throws(() => checkFence('read_file', { device: 'host', path: `${WT}/.env` }, local), /behind the secrets wall/, 'secrets stay walled for everyone');
   // A repo that isn't walled: its copy reads as usual.
   const plain = keyring.resolve(keyring.mint({ job: 'job-p', run: 'run-p', purpose: 'review', engine: 'codex', cls: 'cloud', worktree: { root: '/home/owner/neon-jobs/job-p', repo: '/home/owner/demo' } })).pipeline;
-  assert.equal(checkFence('read_file', { device: 'mainhost', path: '/home/owner/neon-jobs/job-p/src/a.js' }, plain).path, '/home/owner/neon-jobs/job-p/src/a.js');
+  assert.equal(checkFence('read_file', { device: 'host', path: '/home/owner/neon-jobs/job-p/src/a.js' }, plain).path, '/home/owner/neon-jobs/job-p/src/a.js');
 });
 
 test('a job\'s approved lift reaches the gateway: a file that is a "secret" only by a word in its name can be read, written and named in a check; a real secret never', async (t) => {
   const w = await world(t);
   const root = '/home/owner/neon-jobs/job-77', rel = 'src/ChangePasswordForm.js', check = 'node --test test/token.test.js';
-  const key = (lift) => w.keyring.resolve(w.keyring.mint({ job: 'job-77', run: `r${Math.random()}`, step: 's1', purpose: 'work', engine: 'codex', cls: 'cloud', fence: { device: 'mainhost', root, files: [rel, '.env'], commands: [check] }, worktree: { root, repo: '/home/owner/demo' }, lift })).pipeline;
+  const key = (lift) => w.keyring.resolve(w.keyring.mint({ job: 'job-77', run: `r${Math.random()}`, step: 's1', purpose: 'work', engine: 'codex', cls: 'cloud', fence: { device: 'host', root, files: [rel, '.env'], commands: [check] }, worktree: { root, repo: '/home/owner/demo' }, lift })).pipeline;
   const as = (scope) => ({ user: 'codex', kind: 'agent', class: 'cloud', docSession: 'job:job-77', pipeline: scope });
   const call = (name, args, scope) => w.gateway.call(name, args, as(scope)).then((r) => ({ ok: true, text: r.text }), (e) => ({ ok: false, text: e.message }));
   // Without the card's lift: refused, and the refusal says a card can allow it.
   const none = key(null);
-  const r0 = await call('write_file', { device: 'mainhost', path: `${root}/${rel}`, content: 'x' }, none);
+  const r0 = await call('write_file', { device: 'host', path: `${root}/${rel}`, content: 'x' }, none);
   assert.equal(r0.ok, false); assert.match(r0.text, /secrets wall \(only because of a word in its name: a job can have it allowed on its permissions card/);
-  assert.equal((await call('run_command', { device: 'mainhost', command: check }, none)).ok, false);
+  assert.equal((await call('run_command', { device: 'host', command: check }, none)).ok, false);
   // With it: the exact paths, and the device layer gets the lift too (the node checks it again).
   const lifted = key({ root, paths: [rel, 'test/token.test.js'] });
-  assert.equal((await call('write_file', { device: 'mainhost', path: `${root}/${rel}`, content: 'x' }, lifted)).ok, true);
-  assert.equal((await call('read_file', { device: 'mainhost', path: `${root}/${rel}` }, lifted)).text, `contents of ${root}/${rel}`);
-  const ran = await call('run_command', { device: 'mainhost', command: check }, lifted);
-  assert.equal(ran.ok, true, ran.text); assert.equal(w.ran.at(-1), `mainhost: cd '${root}' && ${check}`);
+  assert.equal((await call('write_file', { device: 'host', path: `${root}/${rel}`, content: 'x' }, lifted)).ok, true);
+  assert.equal((await call('read_file', { device: 'host', path: `${root}/${rel}` }, lifted)).text, `contents of ${root}/${rel}`);
+  const ran = await call('run_command', { device: 'host', command: check }, lifted);
+  assert.equal(ran.ok, true, ran.text); assert.equal(w.ran.at(-1), `host: cd '${root}' && ${check}`);
   assert.deepEqual(w.lifts.map(([op]) => op), ['write', 'read', 'run']); assert.deepEqual(w.lifts[0][1], { root, paths: [rel, 'test/token.test.js'] });
   // A path the card didn't name, the same name outside the job copy, and a real secret stay refused.
-  assert.match((await call('read_file', { device: 'mainhost', path: `${root}/src/token-store.js` }, lifted)).text, /token-store\.js in the repo, which is behind the secrets wall/);
-  assert.match((await call('read_file', { device: 'mainhost', path: `/home/owner/demo/${rel}` }, lifted)).text, /holds secrets/);
+  assert.match((await call('read_file', { device: 'host', path: `${root}/src/token-store.js` }, lifted)).text, /token-store\.js in the repo, which is behind the secrets wall/);
+  assert.match((await call('read_file', { device: 'host', path: `/home/owner/demo/${rel}` }, lifted)).text, /holds secrets/);
   const env = key({ root, paths: ['.env'] });
-  assert.match((await call('write_file', { device: 'mainhost', path: `${root}/.env`, content: 'A=1' }, env)).text, /secrets wall\.$/, '.env is never liftable, and the refusal doesn\'t suggest a card');
+  assert.match((await call('write_file', { device: 'host', path: `${root}/.env`, content: 'A=1' }, env)).text, /secrets wall\.$/, '.env is never liftable, and the refusal doesn\'t suggest a card');
 });

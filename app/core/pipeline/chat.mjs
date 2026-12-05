@@ -2,6 +2,7 @@
 // lines, a button per choice, and a box to type your own), but their answers go to the job runner, never to an engine.
 // A job's progress shows as a checklist row (plan.set) when its steps change, and short messages from "pipeline" when
 // it starts and ends. `/job <what>` and `/fix <what>` start work from the chat; a brainstorm thread is brainstorm.mjs.
+import { HOST_DEVICE, HOST_REPO } from '../config/host.mjs';
 import { randomBytes } from 'node:crypto';
 import { ENGINES, KIND_LABELS } from './config.mjs';
 
@@ -105,7 +106,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
           ...(data.files?.length ? [`New files: ${data.files.join(', ')}`] : []), ...(data.commands?.length ? [`New commands: ${data.commands.join(', ')}`] : [])] };
       case 'repo': return {
         question: cut(`Which repo should job ${j} work in? ${data.goal ?? ''}`, 400),
-        details: [...(data.error ? [cut(`Note: ${data.error}`, 300)] : []), 'Pick a repo below, or type its full path on mainhost (for example /home/owner/neon). Neon will make an isolated git worktree and open it in Herdr.'] };
+        details: [...(data.error ? [cut(`Note: ${data.error}`, 300)] : []), `Pick a repo below, or type its full path on ${HOST_DEVICE} (for example ${HOST_REPO}). Neon will make an isolated git worktree and open it in Herdr.`] };
       case 'ship':
         if (data.backend === 'herdr') {
           const files = (data.files ?? []).slice(0, 12).map((d) => `${d.path}${d.untracked ? ' (new)' : `: +${d.added} −${d.removed}`}`);

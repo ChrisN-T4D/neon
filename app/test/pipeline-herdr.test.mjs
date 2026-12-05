@@ -85,7 +85,7 @@ function makeFakeEnv() {
     checkRepo: async (r) => (r.startsWith('/home/owner/') ? null : 'bad repo'),
     shipDescribe: () => 'Merge into main and deploy.',
     worktree: {
-      create: async (job) => ({ device: 'mainhost', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}`, branch: `job/${job.id}`, base: 'deadbeef', baseBranch: 'main', symlinks: [], linked: ['node_modules'] }),
+      create: async (job) => ({ device: 'host', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}`, branch: `job/${job.id}`, base: 'deadbeef', baseBranch: 'main', symlinks: [], linked: ['node_modules'] }),
       discard: async (job) => { discarded.push(job.id); },
     },
     ship: async ({ job }) => { shipped.push({ id: job.id, landOnly: !!job.landOnly }); return { ok: true, text: 'Merged and deployed.' }; },

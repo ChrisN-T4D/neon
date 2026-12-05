@@ -5,6 +5,7 @@
 // tools and Herdr CLI access to spawn, monitor and steer worker panes without cold restarts. Neon watches Herdr's live
 // pane states over the Unix socket, updates Projects + header chip, notifies chat when a pane is blocked or finished, and
 // puts up the Review & Ship card when the work is ready so Neon's existing ship.mjs handles safe merge, push, deploy and rollback.
+import { HOST_DEVICE, HOST_HOME } from '../config/host.mjs';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
@@ -65,7 +66,7 @@ export function createHerdrRunner({
   dir,
   herdr,
   devices,
-  device = 'mainhost',
+  device = HOST_DEVICE,
   ports,
   store = null,
   profiles = DEFAULT_PROFILES,
@@ -83,7 +84,7 @@ export function createHerdrRunner({
   let repoCache = { at: 0, list: [] };
 
   const iso = () => new Date(now()).toISOString();
-  const home = () => devices?.homeOf?.(device) ?? '/home/owner';
+  const home = () => devices?.homeOf?.(device) ?? HOST_HOME;
   const jdir = (job) => `${dir}/${job.id}`;
   const save = (job) => {
     job.updatedAt = iso();

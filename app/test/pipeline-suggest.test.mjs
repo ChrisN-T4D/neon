@@ -1,4 +1,4 @@
-// Passive intake (the owner, 2026-11-29): a System One decision model (decider-s1.mjs) reads each message; past the threshold the chat
+// Passive intake (2026-11-29): a System One decision model (decider-s1.mjs) reads each message; past the threshold the chat
 // engine gets a private note and may ask; hand_off only puts up a card, and only the user's tap starts anything; what the user
 // starts (or not) becomes a labelled example, so it learns over time.
 import test from 'node:test';
@@ -40,7 +40,7 @@ function world(t, { pChat = 0.2, delay = 0 } = {}) {
   writeFileSync(join(dir, 'main.jsonl'), '');
   let chat;
   const ports = { run: async () => ({ done: new Promise(() => {}) }), card: async (c) => { const id = `pcard-${Math.random()}`; chat.card({ ...c, id }); return id; }, progress: (j, c) => chat.progress(j, c),
-    worktree: { create: async (j) => ({ device: 'mainhost', root: `/x/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} }, checks: async () => ({ results: [] }), diff: async () => [], ship: async () => ({ ok: true }) };
+    worktree: { create: async (j) => ({ device: 'host', root: `/x/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} }, checks: async () => ({ results: [] }), diff: async () => [], ship: async () => ({ ok: true }) };
   const control = createPipeline({ dir: join(dir, 'jobs'), store, keyring, ports });
   const publish = (s, ev) => { events.push(ev); return ev; };
   chat = createPipelineChat({ publish, control, store });

@@ -27,7 +27,7 @@ function boot(t, extra = {}) {
   const rules = createRulesStore({ file: join(dir, 'rules.json'), home: '/home/owner' }); rules.read();
   let gw;
   const asks = new Asks({ dir, executor: createExecutor({ actions: {}, ha: { todos: [] }, extra: { gateway_call: { followUp: true, check: (a) => a, say: (o) => gw.describe(o.tool, o.args).say, alt: (o) => gw.describe(o.tool, o.args).alt, run: (o, _w, opts) => gw.executeApproved(o.tool, o.args, o.caller, opts) } } }) });
-  gw = createGateway({ devices: { known: () => ['mainhost'] }, ha: null, upstreams: {}, asks, home: '/home/owner', rules, ...extra });
+  gw = createGateway({ devices: { known: () => ['host'] }, ha: null, upstreams: {}, asks, home: '/home/owner', rules, ...extra });
   const answer = async (r, choice = 'Approve') => { const done = await asks.answer(r.ev.data.askId, { choice }, 'owner'); asks.release('claude-code'); asks.release('opencode'); return done.event.data; };
   const release = () => { asks.release('claude-code'); asks.release('opencode'); };
   return { dir, gw, asks, rules, answer, release };
@@ -87,7 +87,7 @@ test('the shell is no way around it: a cloud command that fetches from the own N
   setPrivateSites(['cloud.example.com']); t.after(() => setPrivateSites([]));
   const hit = (cmd, klass = 'cloud') => { const c = classify(cmd); return policyHits(c.segs ?? [[cmd]], klass, { groups: c.groups, home: '/home/neon' })?.kind ?? null; };
   for (const cmd of ['curl -sL https://cloud.example.com/s/abc', 'curl -s https://cloud.example.com/Grading', 'curl cloud.example.com/status.php', '/usr/bin/wget -q https://cloud.example.com/s/abc',
-    'ls && curl --url=https://cloud.example.com/a', 'python3 -c "import urllib.request as u; u.urlopen(\'https://cloud.example.com/s/abc\')"', 'ssh gpuhost "curl -s https://cloud.example.com/s/abc"']) assert.equal(hit(cmd), 'site', cmd);
+    'ls && curl --url=https://cloud.example.com/a', 'python3 -c "import urllib.request as u; u.urlopen(\'https://cloud.example.com/s/abc\')"', 'ssh gpubox "curl -s https://cloud.example.com/s/abc"']) assert.equal(hit(cmd), 'site', cmd);
   assert.equal(hit('curl -sL https://cloud.example.com/s/abc', 'local'), null);
   for (const cmd of ['curl -s https://example.com/', 'git commit -m "link https://cloud.example.com/ in the readme"', 'ping -c 1 cloud.example.com']) assert.equal(hit(cmd), null, cmd);
   const ran = [];

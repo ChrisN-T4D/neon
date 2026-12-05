@@ -1,4 +1,4 @@
-import { TZ } from '../config/index.mjs';
+import { OWNER_ID, TZ } from '../config/index.mjs';
 import { basename, dirname } from 'node:path';
 
 const STUDENT = /(^|\/)(grading|student[^/]*)\//i;
@@ -45,7 +45,7 @@ export function upcomingSource(ha) {
 // null when neither is configured (the card says it is not connected), { error } when something is configured and nothing answered, otherwise what could be read.
 // There is no spending pace on purpose: neither service holds a monthly budget number to measure against, and one is not invented. Amounts leave here as numbers only:
 // the card draws them hidden until the person presses Show, and nothing in this function logs.
-export function moneySource({ glance = null, bills = null, person = 'owner', days = 7, tz = TZ } = {}) {
+export function moneySource({ glance = null, bills = null, person = OWNER_ID, days = 7, tz = TZ } = {}) {
   const dayOf = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
   const json = async (call) => { const t = await Promise.resolve().then(call); try { return JSON.parse(t); } catch { throw new Error('unreadable answer'); } };
   const off = () => Promise.reject(new Error('not configured'));

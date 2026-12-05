@@ -16,7 +16,7 @@ function fakeRunner(id, klass, starts) {
   return () => ({ id, klass, supportsSteer: true,
     start: (opts) => { starts.push({ id, ...opts }); return { id: 'r', steer() {}, cancel() {}, events: (async function* () { yield { v: 1, type: 'run.started', data: { runner: id, thread: 't1' } }; yield { v: 1, type: 'run.finished', data: { reason: 'done', usage: { contextTokens: 1000 } } }; })() }; } });
 }
-function setup(project, projectState = async () => 'Repo: mainhost:/home/owner/mre-custom, branch main, no uncommitted changes.') {
+function setup(project, projectState = async () => 'Repo: host:/home/owner/mre-custom, branch main, no uncommitted changes.') {
   const log = [], starts = []; let seq = 0;
   const publish = (_s, ev) => { const e = { ...ev, seq: ++seq }; log.push(e); return e; };
   const mgr = new ChatManager({ publish, history: () => log, runnerFactories: { fake: fakeRunner('fake', 'cloud', starts), opencode: fakeRunner('opencode', 'local', starts) }, defaultRunner: 'auto',
@@ -25,8 +25,8 @@ function setup(project, projectState = async () => 'Repo: mainhost:/home/owner/m
   const settle = async () => { for (let i = 0; i < 100 && mgr.run; i++) await new Promise((r) => setTimeout(r, 10)); };
   return { mgr, log, starts, settle };
 }
-const RENTAL = { id: 'rental', name: 'Rental', home: { device: 'mainhost', path: '/home/owner/mre-custom' }, local: false };
-const GRADING = { id: 'grading', name: 'Grading', home: { device: 'mainhost', path: '/home/owner/grader-engine' }, local: true };
+const RENTAL = { id: 'rental', name: 'Rental', home: { device: 'host', path: '/home/owner/mre-custom' }, local: false };
+const GRADING = { id: 'grading', name: 'Grading', home: { device: 'host', path: '/home/owner/grader-engine' }, local: true };
 
 test('session ids: proj-<id>, recognised, and mapped back to the project', () => {
   assert.equal(projectSessionId('rental'), 'proj-rental');
@@ -36,10 +36,10 @@ test('session ids: proj-<id>, recognised, and mapped back to the project', () =>
 
 test('a project conversation tells the model whose it is and gives it the project state, built fresh each turn', async () => {
   let n = 0;
-  const { mgr, starts, settle } = setup(RENTAL, async () => `Repo: mainhost:/home/owner/mre-custom, branch main, ${++n} uncommitted files.`);
+  const { mgr, starts, settle } = setup(RENTAL, async () => `Repo: host:/home/owner/mre-custom, branch main, ${++n} uncommitted files.`);
   await mgr.send('hello', { runner: 'fake' }); await settle();
   await mgr.send('again', { runner: 'fake' }); await settle();
-  assert.match(starts[0].systemPrompt, /This is the Rental project's own conversation \(project rental\)\. Its home is the git repository \/home\/owner\/mre-custom on mainhost/);
+  assert.match(starts[0].systemPrompt, /This is the Rental project's own conversation \(project rental\)\. Its home is the git repository \/home\/owner\/mre-custom on host/);
   assert.match(starts[0].systemPrompt, /cannot see the user's main Neon chat or any other project's conversation/);
   assert.match(starts[0].systemPrompt, /Project state, built by Neon .*branch main, 1 uncommitted files\./s);
   assert.equal(mgr.status.project, 'rental');
@@ -69,7 +69,7 @@ test('a local (student-data) project: every segment is student, the cloud engine
 test('project sessions: one manager per project, archived projects refused, a changed project gets a fresh manager, idle ones are let go', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'projsess-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const registry = createRegistry({ file: join(dir, 'projects.json') });
-  registry.importSeed({ v: 1, projects: [RENTAL, GRADING, { id: 'old', name: 'Old', status: 'archive', home: { device: 'mainhost', path: '/x/old' } }] });
+  registry.importSeed({ v: 1, projects: [RENTAL, GRADING, { id: 'old', name: 'Old', status: 'archive', home: { device: 'host', path: '/x/old' } }] });
   const made = [], released = []; let clock = 0;
   const sessions = createProjectSessions({ dir, registry, now: () => clock, idleMs: 1000, onRelease: (id) => released.push(id),
     make: ({ session, project, dir: d }) => { made.push({ session, project: project.id, dir: d }); return { session, status: { running: false }, idle: true, tick: async () => {}, dispose() {} }; } });
@@ -92,7 +92,7 @@ test('cards from a project engine belong to that project session', () => {
 test('server: a message to a project lands in its own session, not main; agents cannot read it; archived projects are refused', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'projsrv-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const projects = createRegistry({ file: join(dir, 'projects.json') });
-  projects.importSeed({ v: 1, projects: [RENTAL, { id: 'old', name: 'Old', status: 'archive', home: { device: 'mainhost', path: '/x/old' } }] });
+  projects.importSeed({ v: 1, projects: [RENTAL, { id: 'old', name: 'Old', status: 'archive', home: { device: 'host', path: '/x/old' } }] });
   const starts = [];
   const projectChat = ({ publish, history, session, project, dir: d }) => new ChatManager({ publish, history, session, project, projectState: async () => `state of ${project.id}`,
     runnerFactories: { fake: fakeRunner('fake', 'cloud', starts) }, defaultRunner: 'fake', runnerInfo: [{ id: 'fake', klass: 'cloud', ok: true, label: 'Fake' }], persona: 'p', dir: d, cwd: '/tmp', brief: async () => ({ text: 'b', openQuestions: [] }) });
@@ -140,7 +140,7 @@ test('chat routes take ?project=<id>: state, send and cancel reach that project;
   assert.equal((await call('POST', '/chat/cancel?project=rental')).status, 200);
   const job = await call('POST', '/chat/send', { text: '/job finish the runbook', project: 'rental' });
   assert.equal(job.status, 202); assert.equal(job.body.handled, 'pipeline');
-  assert.match(jobCommands[0].request.text, /^finish the runbook\n\n\(Project Rental: work in the repo \/home\/owner\/mre-custom on mainhost\.\)$/);
+  assert.match(jobCommands[0].request.text, /^finish the runbook\n\n\(Project Rental: work in the repo \/home\/owner\/mre-custom on host\.\)$/);
   const before = starts.length, auth = await call('POST', '/chat/send', { text: '/authorize 123456', project: 'rental' });
   assert.ok([400, 404].includes(auth.status)); await new Promise((r) => setTimeout(r, 50)); assert.equal(starts.length, before, 'the admin code never reaches an engine');
   assert.equal((await call('POST', '/chat/send', { text: 'x', project: 'rental', document: { path: '/a.docx' } })).status, 400);

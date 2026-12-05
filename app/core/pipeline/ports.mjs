@@ -7,6 +7,7 @@
 // step that passes is committed there (only its own files) and anything else is reset, so the next step's diff is its own.
 // The repo's node_modules, when it has one, is linked in so `npm test` works; like any symlink in the worktree, the fence
 // refuses writes through it.
+import { HOST_DEVICE, HOST_HOME } from '../config/host.mjs';
 import { classify, policyHits } from '../policy/classify.mjs';
 import { isSecretPath, isStudentPath, secretByWordOnly } from '../policy/policy.mjs';
 import { exceptionLine, mayRemember } from '../policy/overrides.mjs';
@@ -24,8 +25,8 @@ const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
 const msgArg = (message) => `"$(printf '${[...Buffer.from(String(message), 'utf8')].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join('')}')"`;
 const commitCmd = (message) => `if git config user.email >/dev/null; then git commit -q --allow-empty --no-verify -m ${msgArg(message)}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost commit -q --allow-empty --no-verify -m ${msgArg(message)}; fi`;
 
-export function createPorts({ devices, device = 'mainhost', jobsDir = null, text, agent, shipper = null, credentials = null, rules = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
-  const home = () => devices.homeOf?.(device) ?? '/home/owner';
+export function createPorts({ devices, device = HOST_DEVICE, jobsDir = null, text, agent, shipper = null, credentials = null, rules = null, quota = null, cards = () => {}, report = () => {}, progress = () => {}, newCardId = () => `pcard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, log = () => {}, projectOf = () => null }) {
+  const home = () => devices.homeOf?.(device) ?? HOST_HOME;
   const jobsRoot = () => jobsDir ?? `${home()}/neon-jobs`;
   // lift: the job's permissions (permissions.mjs), for a command that names its files in its working copy.
   const sh = (cmd, timeout = 120000, lift = null) => devices.runCommand(device, cmd, { approved: true, timeout, ...(lift ? { lift } : {}) });

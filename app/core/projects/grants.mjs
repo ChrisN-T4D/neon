@@ -8,6 +8,7 @@
 //   - the user didn't mark run_command "always ask" (forceAsk).
 // The walls (secrets, student data) are checked before this, by the tool, as always; a grant never lifts them. The main chat, documents and
 // pipeline runs never use a grant (pipeline runs have the job's own plan-card grant).
+import { HOST_HOME } from '../config/host.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, posix } from 'node:path';
 import { hardRule as defaultHardRule } from '../policy/auto-review.mjs';
@@ -16,7 +17,7 @@ import { projectOfSession } from './sessions.mjs';
 export const MAX_HOURS = 8;
 const inside = (p, root) => p === root || p.startsWith(`${root}/`);
 
-export function createProjectGrants({ file, registry, now = Date.now, home = () => '/home/owner', hardRule = defaultHardRule, log = () => {} }) {
+export function createProjectGrants({ file, registry, now = Date.now, home = () => HOST_HOME, hardRule = defaultHardRule, log = () => {} }) {
   const load = () => { try { if (existsSync(file)) { const d = JSON.parse(readFileSync(file, 'utf8')); if (d && typeof d === 'object') return d; } } catch (e) { log(`project grants: ${file} unreadable (${e.message})`); } return {}; };
   const grants = load(); // project id -> { until, by, at }
   const persist = () => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(grants, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file); };

@@ -8,13 +8,13 @@ import { createProjectGrants, MAX_HOURS } from '../core/projects/grants.mjs';
 import { classify } from '../core/policy/classify.mjs';
 
 const P = {
-  rental: { id: 'rental', name: 'Rental', status: 'active', home: { device: 'mainhost', path: '/home/owner/mre-custom' }, worktrees: ['/home/owner/mre-custom-prodtest'], otherRepos: [{ device: 'mainhost', path: '/home/owner/openproperty-src' }, { device: 'gpuhost', path: '/home/owner/mre-gpuhost' }] },
-  old: { id: 'old', name: 'Old', status: 'archive', home: { device: 'mainhost', path: '/home/owner/old' }, worktrees: [], otherRepos: [] },
+  rental: { id: 'rental', name: 'Rental', status: 'active', home: { device: 'host', path: '/home/owner/mre-custom' }, worktrees: ['/home/owner/mre-custom-prodtest'], otherRepos: [{ device: 'host', path: '/home/owner/openproperty-src' }, { device: 'gpubox', path: '/home/owner/mre-gpubox' }] },
+  old: { id: 'old', name: 'Old', status: 'archive', home: { device: 'host', path: '/home/owner/old' }, worktrees: [], otherRepos: [] },
 };
 const registry = { get: (id) => P[id] ?? null };
 const RENTAL = { user: 'claude', class: 'cloud', projectSession: 'proj-rental' };
 // classify(cmd) is the gateway's own classifier: { tier, segs } (segs is null when the command uses a substitution, variable or redirect).
-const cov = (g, cmd, who = RENTAL, device = 'mainhost') => g.covers(who, device, cmd, null, classify(cmd));
+const cov = (g, cmd, who = RENTAL, device = 'host') => g.covers(who, device, cmd, null, classify(cmd));
 
 test('No grant', () => {
   const dir = mkdtempSync(join(tmpdir(), 'grants-'));
@@ -88,7 +88,7 @@ test('Device', () => {
   try {
     const g = createProjectGrants({ file: join(dir, 'grants.json'), registry, now: () => clock, home: () => '/home/owner' });
     g.grant('rental', { hours: 2, by: 'owner' });
-    const r = cov(g, 'cd /home/owner/mre-custom && npm install', RENTAL, 'gpuhost');
+    const r = cov(g, 'cd /home/owner/mre-custom && npm install', RENTAL, 'gpubox');
     assert.strictEqual(r.ok, false);
     assert.ok(r.why.includes('not Rental'));
   } finally {

@@ -1,5 +1,5 @@
 // An adjustment to a running job's plan (submit_adjust), checked here before anything changes. The orchestrator picks
-// typed actions; Neon decides what each one may do (the owner, 2026-11-30: one plan that adapts, a changed check confirmed by
+// typed actions; Neon decides what each one may do (2026-11-30: one plan that adapts, a changed check confirmed by
 // a reviewer on another engine, the final checks only with the user's OK):
 //   inside the envelope (envelope.mjs) -> applied at once, as the plan's next version
 //   a step's checks changed or removed -> applied only after a reviewer on another engine agrees

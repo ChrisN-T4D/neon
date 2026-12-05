@@ -58,7 +58,7 @@ test('events: a block of lines that repeats is shown once with a count', async (
   const id = await w.control.start({ lane: 'job', request: { text: 'x' } }); await w.control.settled(id);
   const evs = w.control.events(id);
   const fake = { ...w.control, get: () => ({ id, lane: 'job', state: 'blocked', request: { text: 'x' }, steps: [], blocked: { reason: 'r' }, card: null }),
-    events: () => [...evs, ...Array.from({ length: 40 }, (_, i) => [{ at: `2026-11-30T15:14:${String(i).padStart(2, '0')}.000Z`, type: 'answer', choice: 'retry' }, { at: '2026-11-30T15:14:00.000Z', type: 'state', to: 'executing', reason: 'the owner asked to try again' }, { at: '2026-11-30T15:14:00.000Z', type: 'state', to: 'blocked', reason: 'same error' }, { at: '2026-11-30T15:14:00.000Z', type: 'card', kind: 'blocked' }]).flat()] };
+    events: () => [...evs, ...Array.from({ length: 40 }, (_, i) => [{ at: `2026-11-30T15:14:${String(i).padStart(2, '0')}.000Z`, type: 'answer', choice: 'retry' }, { at: '2026-11-30T15:14:00.000Z', type: 'state', to: 'executing', reason: 'Owner asked to try again' }, { at: '2026-11-30T15:14:00.000Z', type: 'state', to: 'blocked', reason: 'same error' }, { at: '2026-11-30T15:14:00.000Z', type: 'card', kind: 'blocked' }]).flat()] };
   const got = JSON.parse(await runJobsTool(fake, { action: 'get', job: id }));
   const loop = got.lastEvents.find((l) => /answer retry \(this and the next 3 lines happened 40 times\)/.test(l));
   assert.ok(loop, got.lastEvents.join('\n')); assert.ok(got.lastEvents.length < 10);

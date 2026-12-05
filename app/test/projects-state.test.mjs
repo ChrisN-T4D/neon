@@ -6,8 +6,8 @@ import { createProjectState } from '../core/projects/state.mjs';
 
 const NOW = Date.parse('2026-11-30T20:00:00Z');
 const PROJECTS = {
-  rental: { id: 'rental', name: 'Rental', status: 'active', local: false, home: { device: 'mainhost', path: "/home/owner/mre-custom" }, worktrees: ['/home/owner/mre-custom-prodtest', '/tmp/agentboard-a', '/tmp/agentboard-b', '/tmp/agentboard-c', '/tmp/agentboard-d'], goals: ['g1', 'g2', 'gone'], board: [] },
-  grading: { id: 'grading', name: 'Grading', status: 'active', local: true, home: { device: 'mainhost', path: "/home/owner/grader's engine" }, worktrees: [], goals: [], board: [] },
+  rental: { id: 'rental', name: 'Rental', status: 'active', local: false, home: { device: 'host', path: "/home/owner/mre-custom" }, worktrees: ['/home/owner/mre-custom-prodtest', '/tmp/agentboard-a', '/tmp/agentboard-b', '/tmp/agentboard-c', '/tmp/agentboard-d'], goals: ['g1', 'g2', 'gone'], board: [] },
+  grading: { id: 'grading', name: 'Grading', status: 'active', local: true, home: { device: 'host', path: "/home/owner/grader's engine" }, worktrees: [], goals: [], board: [] },
 };
 const registry = { get: (id) => PROJECTS[id] ?? null, byPath: (path) => (path.startsWith('/home/owner/mre-custom') ? PROJECTS.rental : null) };
 function fakeDevices(answer) { const calls = []; return { calls, runCommand: async (device, cmd, opts) => { calls.push({ device, cmd, opts }); if (answer instanceof Error) throw answer; return answer; } }; }
@@ -26,10 +26,10 @@ test('Git line formats correctly with GIT_OK', async () => {
   const devices = fakeDevices(GIT_OK);
   const state = createProjectState({ registry, devices, jobs: () => [], goals, now: () => NOW });
   const result = await state('rental');
-  assert.ok(result.startsWith('Repo: mainhost:/home/owner/mre-custom, branch main, 4 uncommitted files, last commit c2f6ef6 step harness (2 hours ago).'));
+  assert.ok(result.startsWith('Repo: host:/home/owner/mre-custom, branch main, 4 uncommitted files, last commit c2f6ef6 step harness (2 hours ago).'));
   assert.equal(devices.calls.length, 1);
   const call = devices.calls[0];
-  assert.equal(call.device, 'mainhost');
+  assert.equal(call.device, 'host');
   assert.equal(call.opts.approved, true);
   assert.ok(call.cmd.startsWith("cd '/home/owner/mre-custom' && git rev-parse --abbrev-ref HEAD"));
 });
@@ -44,7 +44,7 @@ test('One dirty file says "1 uncommitted file"; zero says "no uncommitted change
   const state0 = createProjectState({ registry, devices: devices0, jobs: () => [], goals, now: () => NOW });
   const result0 = await state0('rental');
   assert.ok(result0.includes('no uncommitted changes'));
-  assert.equal(result0.split('\n')[0], 'Repo: mainhost:/home/owner/mre-custom, branch main, no uncommitted changes, last commit abc x (now).'); // real git output ends with a newline
+  assert.equal(result0.split('\n')[0], 'Repo: host:/home/owner/mre-custom, branch main, no uncommitted changes, last commit abc x (now).'); // real git output ends with a newline
 });
 
 test('A path with a single quote is quoted for sh', async () => {
@@ -58,12 +58,12 @@ test('Git failure and thrown Error both give fallback line', async () => {
   const devicesFail = fakeDevices({ ok: false, code: 128, output: '' });
   const stateFail = createProjectState({ registry, devices: devicesFail, jobs: () => [], goals, now: () => NOW });
   const resultFail = await stateFail('rental');
-  assert.ok(resultFail.includes('Repo: mainhost:/home/owner/mre-custom (git status unavailable just now).'));
+  assert.ok(resultFail.includes('Repo: host:/home/owner/mre-custom (git status unavailable just now).'));
 
   const devicesThrow = fakeDevices(new Error('boom'));
   const stateThrow = createProjectState({ registry, devices: devicesThrow, jobs: () => [], goals, now: () => NOW });
   const resultThrow = await stateThrow('rental');
-  assert.ok(resultThrow.includes('Repo: mainhost:/home/owner/mre-custom (git status unavailable just now).'));
+  assert.ok(resultThrow.includes('Repo: host:/home/owner/mre-custom (git status unavailable just now).'));
 });
 
 test('Worktrees line shows count and first four names with ellipsis', async () => {

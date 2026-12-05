@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -34,4 +35,18 @@ test('no .env or side-config file is tracked', (t) => {
   if (!existsSync(`${root}.git`)) return t.skip('not a git checkout');
   const tracked = execFileSync('git', ['-C', root, 'ls-files'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).split('\n');
   assert.deepEqual(tracked.filter((f) => (/(^|\/)\.env($|\.)/.test(f) && !f.endsWith('.env.example')) || f.startsWith('side-config/')), []);
+});
+
+// Names, host names and domains that must never be published are listed on the owner's machine, not here (listing them would publish them):
+// ~/.config/neon/private-words.txt, or the file NEON_PRIVATE_WORDS names. One per line, whole words, any case.
+test('no tracked file contains a word from the local private list', (t) => {
+  const list = process.env.NEON_PRIVATE_WORDS || `${homedir()}/.config/neon/private-words.txt`;
+  if (!existsSync(list) || !existsSync(`${root}.git`)) return t.skip('no local private list on this machine');
+  const words = readFileSync(list, 'utf8').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  const pattern = words.map((w) => `${/^\w/.test(w) ? '\\b' : ''}${w.replace(/[.[\]{}()*+?^$|\\]/g, '\\$&')}${/\w$/.test(w) ? '\\b' : ''}`);
+  if (!pattern.length) return t.skip('the local private list is empty');
+  let found = '';
+  try { found = execFileSync('git', ['-C', root, 'grep', '-I', '-n', '-i', '-P', pattern.join('|')], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }); }
+  catch (e) { if (e.status !== 1) throw e; } // 1 = nothing found
+  assert.equal(found.split('\n').filter(Boolean).map((l) => l.split(':').slice(0, 2).join(':')).slice(0, 30).join('\n'), '');
 });

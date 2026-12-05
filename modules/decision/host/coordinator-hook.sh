@@ -4,7 +4,7 @@
 #   decision_pause      when a heavy job is admitted (next to stopping or pausing anything else)
 #   decision_resume     when it is released
 #   decision_ensure     on reconcile with no heavy job active (after a reboot, a manual stop)
-# On gpuhost these calls live inline in ~/.local/bin/gpu-workload-coordinator (pause_decision / resume_decision; added 2026-11-29,
+# On the GPU machine these calls live inline in ~/.local/bin/gpu-workload-coordinator (pause_decision / resume_decision; added 2026-11-29,
 # the original is gpu-workload-coordinator.bak-20261129-before-decision-model). Keep the two in step.
 DECISION_SERVICE="${DECISION_SERVICE:-decision-model.service}"
 DECISION_PAUSED_FILE="${DECISION_PAUSED_FILE:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gpu-workloads/decision-paused}"

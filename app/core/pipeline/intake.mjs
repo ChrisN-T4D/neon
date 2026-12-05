@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { parse } from './contracts.mjs';
 
 export const DECIDER_SYSTEM = 'You route messages for Neon, a personal assistant that can chat, brainstorm, make small fixes to code, and plan and build bigger jobs. Answer with one JSON object and nothing else.';
-// Only a message that starts something is routed (the owner, 2026-11-29: 3 of 4 of his messages carry on a conversation). A
+// Only a message that starts something is routed (2026-11-29: 3 of 4 of his messages carry on a conversation). A
 // starter is the first message, or one after QUIET_MIN minutes of quiet, or the first in a new chat segment (/new). The decider
 // also sees the exchange just before it (the user's previous message and Neon's reply), as context.
 export const QUIET_MIN = 10;

@@ -104,7 +104,7 @@ test('two accounts with the same label get different keys, each with its own gra
   accounts.upsert({ label: 'Mail', email: 'one@gmail.test', scopes: { organize: true, send: true } });
   const two = accounts.upsert({ label: 'Mail', email: 'two@gmail.test', scopes: { organize: true, send: true } });
   assert.deepEqual(accounts.list().map((x) => x.key), ['mail', 'mail-2']); assert.equal(two.key, 'mail-2'); void dir;
-  assert.equal(slug('  the owner — Work!! '), 'owner-work');
+  assert.equal(slug('  Owner — Work!! '), 'owner-work');
 });
 
 test('remove: tells Google, deletes the grant and the record; offline it still deletes locally', async () => {

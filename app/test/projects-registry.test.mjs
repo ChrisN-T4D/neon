@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import { createRegistry, normalizeProject } from '../core/projects/registry.mjs';
 
 const SEED = { v: 1, projects: [
-  { id: 'rental', name: 'Rental', aliases: ['mre', 'rental app'], home: { device: 'mainhost', path: '/home/owner/mre-custom' }, folders: ['/home/owner/rental-docs'], board: ['b-rental'], goals: ['g-lease'] },
-  { id: 'class-tools', name: 'Class Tools', aliases: ['classtools'], home: { device: 'mainhost', path: '/home/owner/class-tools' }, board: ['b-ct'] },
-  { id: 'lab-ops', name: 'Lab ops', aliases: ['lab'], home: { device: 'mainhost', path: '/home/owner/lab-build' }, otherRepos: [{ device: 'mainhost', path: '/home/owner/apps/ai-agent-board', note: 'the live Board' }] },
-  { id: 'neon', name: 'Neon', status: 'active', home: { device: 'mainhost', path: '/home/owner/neon' }, otherRepos: [{ device: 'mainhost', path: '/home/owner/assistant-workbench' }] },
-  { id: 'old-shell', name: 'Old shell', aliases: ['neon workbench'], status: 'archive', home: { device: 'mainhost', path: '/home/owner/old-shell' } },
-  { id: 'audiobook', name: 'Audiobook', status: 'dormant', home: { device: 'gpuhost', path: '/home/owner/orpheus' } }
+  { id: 'rental', name: 'Rental', aliases: ['mre', 'rental app'], home: { device: 'host', path: '/home/owner/mre-custom' }, folders: ['/home/owner/rental-docs'], board: ['b-rental'], goals: ['g-lease'] },
+  { id: 'class-tools', name: 'Class Tools', aliases: ['classtools'], home: { device: 'host', path: '/home/owner/class-tools' }, board: ['b-ct'] },
+  { id: 'lab-ops', name: 'Lab ops', aliases: ['lab'], home: { device: 'host', path: '/home/owner/lab-build' }, otherRepos: [{ device: 'host', path: '/home/owner/apps/ai-agent-board', note: 'the live Board' }] },
+  { id: 'neon', name: 'Neon', status: 'active', home: { device: 'host', path: '/home/owner/neon' }, otherRepos: [{ device: 'host', path: '/home/owner/assistant-workbench' }] },
+  { id: 'old-shell', name: 'Old shell', aliases: ['neon workbench'], status: 'archive', home: { device: 'host', path: '/home/owner/old-shell' } },
+  { id: 'audiobook', name: 'Audiobook', status: 'dormant', home: { device: 'gpubox', path: '/home/owner/orpheus' } }
 ] };
 
 const NOW = () => Date.parse('2026-11-30T12:00:00Z');
@@ -20,7 +20,7 @@ const NOW = () => Date.parse('2026-11-30T12:00:00Z');
 test('normalizeProject lower-cases id, adds id/name to aliases, defaults status/local, strips trailing slashes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'projects-'));
   try {
-    const p = normalizeProject({ id: 'Rental', name: 'Rental App', home: '/home/owner/mre-custom/', aliases: ['MRE'] }, { device: 'mainhost', now: NOW });
+    const p = normalizeProject({ id: 'Rental', name: 'Rental App', home: '/home/owner/mre-custom/', aliases: ['MRE'] }, { device: 'host', now: NOW });
     assert.equal(p.id, 'rental');
     assert.ok(p.aliases.includes('rental'));
     assert.ok(p.aliases.includes('rental app'));
@@ -124,8 +124,8 @@ test('byPath resolves homes, folders, other repos; rejects prefix-only matches; 
     assert.equal(reg.byPath('/home/owner/rental-docs').id, 'rental');
     assert.equal(reg.byPath('/home/owner/apps/ai-agent-board/src').id, 'lab-ops');
     assert.equal(reg.byPath('/home/owner/class-toolsX'), null);
-    assert.equal(reg.byPath('/home/owner/orpheus', 'mainhost'), null);
-    assert.equal(reg.byPath('/home/owner/orpheus', 'gpuhost').id, 'audiobook');
+    assert.equal(reg.byPath('/home/owner/orpheus', 'host'), null);
+    assert.equal(reg.byPath('/home/owner/orpheus', 'gpubox').id, 'audiobook');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

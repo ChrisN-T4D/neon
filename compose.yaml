@@ -65,6 +65,9 @@ services:
       NEON_OIDC_CLIENT_ID: neon
       NEON_OIDC_CLIENT_SECRET_FILE: /run/secrets/neon/oidc_client_secret
       NEON_ALLOWED_USERS: ${NEON_ALLOWED_USERS:-}
+      NEON_PIPELINE_DEVICE: "${NEON_PIPELINE_DEVICE:-}" # the host's paired node name; empty = host
+      NEON_HOST_HOME: "${NEON_HOST_HOME:-}" # the home folder on the host
+      NEON_HOST_REPO: "${NEON_HOST_REPO:-}" # Neon's checkout on the host; empty = <home>/neon
       NEON_GATEWAY_URL: http://neon:8791/mcp/shell
       NEON_TERM_SOCKET: /run/neon-term/term.sock
       NEON_BOARD_URL: https://${BOARD_HOST:-board.localhost}

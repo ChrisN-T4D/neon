@@ -1,3 +1,4 @@
+import { HOST_DEVICE } from '../config/host.mjs';
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -35,7 +36,7 @@ export class ChatManager {
     // Its prompt says whose conversation it is and carries projectState(), a block Neon builds from git and its records before every turn, so a
     // segment rollover can never lose where the work stands. A local project (student data) starts every segment marked student: only the private
     // engine answers it, through the same walls as /student, and /student off is refused.
-    this.project = project ? Object.freeze({ id: String(project.id), name: String(project.name ?? project.id), home: Object.freeze({ device: String(project.home?.device ?? 'mainhost'), path: String(project.home?.path ?? '') }), local: project.local === true }) : null;
+    this.project = project ? Object.freeze({ id: String(project.id), name: String(project.name ?? project.id), home: Object.freeze({ device: String(project.home?.device ?? HOST_DEVICE), path: String(project.home?.path ?? '') }), local: project.local === true }) : null;
     this.projectState = projectState; this.projectStateNow = null;
     // checklist(): the project's task list as a short block (Now, open tasks), read before every turn.
     this.checklist = checklist; this.checklistNow = null;

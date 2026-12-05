@@ -3,8 +3,8 @@ Description=Neon: fetch Nextcloud files that Neon asked for into its workspace (
 
 [Service]
 Type=oneshot
-Environment=PATH=/home/owner/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/python3 -I /home/owner/neon/tools/nextcloud-fetch.py
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -I %h/neon/tools/nextcloud-fetch.py
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=3h
@@ -12,4 +12,4 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/owner/neon
+ReadWritePaths=%h/neon

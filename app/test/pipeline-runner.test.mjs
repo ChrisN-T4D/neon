@@ -27,7 +27,7 @@ function world({ config = null, ports: over = {}, dir: reuse = null, clock: star
     diff: async ({ step }) => { calls.diff.push(step?.id ?? null); return diffQueue.shift() ?? (step ? step.files.map((path) => ({ path, added: 3, removed: 1 })) : SCOPE.files.map((path) => ({ path, added: 4, removed: 2 }))); },
     apply: async ({ step }) => { calls.apply.push(step?.id ?? 'fix'); },
     card: async ({ kind, data, choices }) => { const id = `card-${cards.length + 1}`; cards.push({ id, kind, data, choices }); return id; },
-    worktree: { create: async (job) => { calls.worktrees += 1; return { device: 'mainhost', root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => { calls.commit += 1; }, discard: async () => { calls.discard += 1; } },
+    worktree: { create: async (job) => { calls.worktrees += 1; return { device: 'host', root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => { calls.commit += 1; }, discard: async () => { calls.discard += 1; } },
     ship: async () => { calls.ship += 1; return shipQueue.shift() ?? { ok: true, text: 'Pushed, deployed and verified.' }; },
     repoChecks: async () => ['npm test'],
     isWalled: (p) => (p.startsWith('secrets/') ? 'secrets' : null),
@@ -79,7 +79,7 @@ test('job, happy path: plan, one card, each step handed to its role, checks, rev
   assert.deepEqual(w.job(id).grant.commands, ['node --test test/greet.test.js', 'npm test']);
   const s1 = w.last('work');
   assert.deepEqual([s1.roleId, s1.engine, s1.step], ['coder', 'local', 's1']);
-  assert.deepEqual(s1.scope.fence, { device: 'mainhost', root: `/home/owner/neon-jobs/${id}`, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'], symlinks: [] });
+  assert.deepEqual(s1.scope.fence, { device: 'host', root: `/home/owner/neon-jobs/${id}`, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'], symlinks: [] });
   assert.match(await hand(w, id, s1, 'submit_result', { step: 's1', summary: 'Added greet()' }), /running the step's checks/);
   assert.deepEqual(w.calls.checks[0], { step: 's1', runs: ['node --test test/greet.test.js'] });
   const rev = w.last('review');
@@ -572,7 +572,7 @@ test('out of quota on a review with no stand-in waits on a card; Retry runs the 
   assert.equal(w.job(id).steps[0].state, 'passed');
 });
 
-test('the job\'s clock pauses while a card waits for the owner', async (t) => {
+test('the job\'s clock pauses while a card waits for Owner', async (t) => {
   const w = world(); t.after(w.cleanup);
   const id = await approved(w);
   w.last('work').end({ ok: false, error: 'boom' }); await w.p.settled(id); // the plain retry
@@ -615,7 +615,7 @@ test('a quick fix\'s scope with an unusable repo goes back to the fixer', async 
 
 test('no working copy: Neon re-plans on its own once; then a blocked card; the same error straight back drops Retry; Re-plan takes a note', async (t) => {
   let bad = true;
-  const w = world({ ports: { worktree: { create: async (job) => { if (bad) throw new Error(`${job.repo} is not the top folder of a git repository (that is /home/owner)`); return { device: 'mainhost', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => {}, discard: async () => { w.calls.discard += 1; } } } }); t.after(w.cleanup);
+  const w = world({ ports: { worktree: { create: async (job) => { if (bad) throw new Error(`${job.repo} is not the top folder of a git repository (that is /home/owner)`); return { device: 'host', repo: job.repo, root: `/home/owner/neon-jobs/${job.id}` }; }, commit: async () => {}, discard: async () => { w.calls.discard += 1; } } } }); t.after(w.cleanup);
   const id = await approved(w);
   // 1. On its own: back to planning with the error, the grant gone, a plan run that knows what went wrong.
   assert.equal(w.job(id).state, 'planning'); assert.ok(w.job(id).grant, 'the old grant stays until the new plan card is answered (nothing runs before)');
@@ -746,17 +746,17 @@ test('a quick fix whose scope reaches student data: a local fixer carries on; a 
 });
 
 test('a plan whose check command can\'t run there goes back before the card; an adjustment that keeps being rejected says why it stopped', async (t) => {
-  const w = world({ ports: { checkCommands: async (cmds) => cmds.filter((c) => c.startsWith('python ')).map((c) => `\`python\` isn't installed on mainhost, so the check \`${c}\` could only fail (exit 127). Use python3.`) } }); t.after(w.cleanup);
+  const w = world({ ports: { checkCommands: async (cmds) => cmds.filter((c) => c.startsWith('python ')).map((c) => `\`python\` isn't installed on host, so the check \`${c}\` could only fail (exit 127). Use python3.`) } }); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'job', request: { text: 'x' } }); await w.p.settled(id);
   const bad = { ...PLAN, steps: [{ ...STEP1, checks: [{ type: 'command', run: 'python -m pytest -q' }] }, STEP2] };
-  await assert.rejects(w.p.submit(w.last('plan').scope, 'submit_plan', bad), /`python` isn't installed on mainhost.*Use python3/);
+  await assert.rejects(w.p.submit(w.last('plan').scope, 'submit_plan', bad), /`python` isn't installed on host.*Use python3/);
   assert.equal(w.cards.length, 0);
   await hand(w, id, w.last('plan'), 'submit_plan', PLAN); await answer(w, id, 'approve');
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
   const retryWithPython = { reason: 'x', actions: [{ type: 'edit_step', step: 's1', checks: [{ type: 'command', run: 'node --test test/greet.test.js' }, { type: 'command', run: 'python x.py' }] }] };
   for (let k = 0; k < 2; k++) { const a = w.last('adapt'); await assert.rejects(w.p.submit(a.scope, 'submit_adjust', retryWithPython), /isn't installed/); a.end(); await w.p.settled(id); }
   assert.equal(w.job(id).state, 'blocked');
-  assert.match(w.card().data.reason, /The orchestrator couldn't adjust the plan: the run ended without submit_adjust; its last try was rejected: `python` isn't installed on mainhost/);
+  assert.match(w.card().data.reason, /The orchestrator couldn't adjust the plan: the run ended without submit_adjust; its last try was rejected: `python` isn't installed on host/);
 });
 
 test('Retry that ran the models again and ended the same way is off on the next card', async (t) => {
@@ -839,7 +839,7 @@ test('job: done means landed: work the checkout cannot take waits on a card (ret
 
 // ---- the permissions card (core/pipeline/permissions.mjs): after the plan card on every job, before anything runs.
 const permPorts = (over = {}) => ({ rootOf: (job) => job.worktree?.root ?? `/home/owner/neon-jobs/${job.id}`, homeDir: () => '/home/owner', checkCredentials: () => [], credentialStatus: async () => ({ ok: true, missing: [] }),
-  pushAccess: async () => null, credentialDevice: () => 'mainhost', credentialsFor: () => [{ name: 'railway-mre', description: 'Rental app deploys', device: 'mainhost', commands: ['railway status (runs directly)'] }], ...over });
+  pushAccess: async () => null, credentialDevice: () => 'host', credentialsFor: () => [{ name: 'railway-mre', description: 'Rental app deploys', device: 'host', commands: ['railway status (runs directly)'] }], ...over });
 const tap = async (w, id, choice, note) => { await w.p.answer(id, w.card().id, choice, { note }); await w.p.settled(id); }; // one card only (answer() also approves the permissions card)
 const PW_STEP = { ...STEP1, kind: 'codeN', files: ['src/greet.js', 'src/ChangePasswordForm.js'] };
 
@@ -896,11 +896,11 @@ test('permissions: a credential whose token isn\'t saved blocks the start until 
   assert.deepEqual(w.job(id).grant.credentials, { 'railway-mre': ['railway status'] });
   const work = w.last('work');
   assert.deepEqual(work.scope.credentials, { 'railway-mre': ['railway status'] });
-  assert.deepEqual(work.task.credentials, [{ name: 'railway-mre', device: 'mainhost', commands: ['railway status'] }], 'and the worker is told');
+  assert.deepEqual(work.task.credentials, [{ name: 'railway-mre', device: 'host', commands: ['railway status'] }], 'and the worker is told');
   const { checkFence } = await import('../core/pipeline/fence.mjs');
-  assert.deepEqual(checkFence('run_command', { device: 'mainhost', command: 'railway status', credential: 'railway-mre' }, work.scope), { device: 'mainhost', command: 'railway status', credential: 'railway-mre' });
-  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'railway up', credential: 'railway-mre' }, work.scope), /approved only these commands with railway-mre: railway status/);
-  assert.throws(() => checkFence('run_command', { device: 'mainhost', command: 'railway status', credential: 'horde-db' }, work.scope), /didn't approve credential horde-db \(it approved: railway-mre\)/);
+  assert.deepEqual(checkFence('run_command', { device: 'host', command: 'railway status', credential: 'railway-mre' }, work.scope), { device: 'host', command: 'railway status', credential: 'railway-mre' });
+  assert.throws(() => checkFence('run_command', { device: 'host', command: 'railway up', credential: 'railway-mre' }, work.scope), /approved only these commands with railway-mre: railway status/);
+  assert.throws(() => checkFence('run_command', { device: 'host', command: 'railway status', credential: 'horde-db' }, work.scope), /didn't approve credential horde-db \(it approved: railway-mre\)/);
   w.checkQueue.push(0); await hand(w, id, work, 'submit_result', { summary: 'ok' });
   assert.equal(w.last('review').scope.credentials, null, 'only a run that edits may use a credential');
 });

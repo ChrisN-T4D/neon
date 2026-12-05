@@ -512,8 +512,8 @@ test('probe: Nextcloud signs in with the app password and explains 401, 404 and 
 });
 
 test('probe: Railway tries an account token, then a project token, and checks the credential entry exists', async () => {
-  let t = probes({ fetch: () => res(200, { data: { me: { name: 'the owner' } } }), railwayCredential: { exists: () => true } });
-  assert.deepEqual(await t.p.railway(), { ok: true, detail: 'Connected to Railway as the owner.' }); assert.equal(t.seen[0].url, 'https://backboard.railway.com/graphql/v2');
+  let t = probes({ fetch: () => res(200, { data: { me: { name: 'Owner' } } }), railwayCredential: { exists: () => true } });
+  assert.deepEqual(await t.p.railway(), { ok: true, detail: 'Connected to Railway as Owner.' }); assert.equal(t.seen[0].url, 'https://backboard.railway.com/graphql/v2');
   let n = 0; t = probes({ fetch: () => res(200, ++n === 1 ? { errors: [{ message: 'Not Authorized' }] } : { data: { projectToken: { projectId: 'p' } } }), railwayCredential: { exists: () => true } });
   assert.match((await t.p.railway()).detail, /project token/);
   t = probes({ fetch: () => res(200, { data: { me: { name: 'C' } } }), railwayCredential: { exists: () => false } }); const r = await t.p.railway();

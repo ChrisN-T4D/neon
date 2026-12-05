@@ -4,12 +4,12 @@ After=network.target
 
 [Service]
 Type=simple
-Environment=HOME=/home/owner
-Environment=PATH=/home/owner/.local/bin:/home/owner/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
 Environment=TERM=xterm-256color
 Environment=LANG=C.UTF-8
-WorkingDirectory=/home/owner
-ExecStart=/home/owner/.local/bin/herdr --session neon server
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/herdr --session neon server
 Restart=on-failure
 RestartSec=3
 

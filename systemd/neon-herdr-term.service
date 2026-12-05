@@ -7,13 +7,13 @@ Wants=neon-herdr.service
 Type=simple
 RuntimeDirectory=neon-herdr
 RuntimeDirectoryMode=0700
-Environment=HOME=/home/owner
-Environment=PATH=/home/owner/.local/bin:/home/owner/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:%h/bin:/usr/local/bin:/usr/bin:/bin
 Environment=TERM=xterm-256color
 Environment=LANG=C.UTF-8
-WorkingDirectory=/home/owner
+WorkingDirectory=%h
 ExecStartPre=-/bin/rm -f %t/neon-herdr/term.sock
-ExecStart=/usr/local/bin/ttyd -W -i %t/neon-herdr/term.sock -t fontSize=14 -t cursorBlink=true -t 'theme={"background":"#0b0f14"}' -w /home/owner /home/owner/.local/bin/herdr --session neon
+ExecStart=/usr/local/bin/ttyd -W -i %t/neon-herdr/term.sock -t fontSize=14 -t cursorBlink=true -t 'theme={"background":"#0b0f14"}' -w %h %h/.local/bin/herdr --session neon
 Restart=on-failure
 RestartSec=3
 

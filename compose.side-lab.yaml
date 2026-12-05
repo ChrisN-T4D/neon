@@ -1,4 +1,4 @@
-# Side-instance integration with the existing lab services. No credentials are stored here.
+# Side-instance integration with services already on this host. No credentials are stored here.
 services:
   neon:
     environment:
@@ -7,8 +7,8 @@ services:
     volumes:
       - ./side-config:/run/neon:ro
 
-  # The lab's one memory vault is this stack's bundled vault (2026-11-27: gpuhost's ~/cursor-memory was retired into it). Claude Code, Codex and OpenCode
-  # on this host reach the same memq (proposals, bearer = secrets/memory/mcp_token) and qmd (search) on loopback only.
+  # The stack's bundled memory vault. Other tools on this host reach the same memq (proposals, bearer = secrets/memory/mcp_token)
+  # and qmd (search) on loopback only.
   memq:
     ports: ["127.0.0.1:8951:8951"]
   qmd:

@@ -17,6 +17,9 @@ services:
       NEON_ALLOWED_USERS: "${NEON_ALLOWED_USERS:?Set NEON_ALLOWED_USERS to the existing Authelia username}"
       NEON_PUBLIC_URL: "${NEON_PUBLIC_URL:?Set NEON_PUBLIC_URL in .env (the https address people sign in at)}"
       NEON_OIDC_ISSUER: "${NEON_OIDC_ISSUER:?Set NEON_OIDC_ISSUER in .env (the OIDC issuer URL)}"
+      NEON_PIPELINE_DEVICE: "${NEON_PIPELINE_DEVICE:-}" # the host's paired node name; empty = host
+      NEON_HOST_HOME: "${NEON_HOST_HOME:-}" # the home folder on the host
+      NEON_HOST_REPO: "${NEON_HOST_REPO:-}" # Neon's checkout on the host; empty = <home>/neon
       NEON_OIDC_CLIENT_ID: neon-side-by-side
       NEON_OIDC_CLIENT_SECRET_FILE: /run/neon-identity/client-secret
     volumes:

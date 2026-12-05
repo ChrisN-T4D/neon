@@ -11,8 +11,8 @@ import { createProjectPreviews } from '../core/projects/previews.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { findMockup } from '../core/server/mockups.mjs';
 
-const RENTAL = { id: 'rental', name: 'Rental', home: { device: 'mainhost', path: '/home/owner/mre-custom' }, mockups: ['old-plan.html'] };
-const TEACH = { id: 'teaching', name: 'Teaching', home: { device: 'mainhost', path: '/home/owner/teaching' } };
+const RENTAL = { id: 'rental', name: 'Rental', home: { device: 'host', path: '/home/owner/mre-custom' }, mockups: ['old-plan.html'] };
+const TEACH = { id: 'teaching', name: 'Teaching', home: { device: 'host', path: '/home/owner/teaching' } };
 const ENG = { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' };
 const TREE = { title: 'Unit plan', nodes: [{ id: 'r', label: 'Stats SP27' }, { id: 'a', label: 'Week 1', parent: 'r' }, { id: 'b', label: 'Week 2', parent: 'r', note: 'quiz' }] };
 

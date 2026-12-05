@@ -14,7 +14,7 @@ function setup({ tasks = ['Fix the layout', 'Check it on a phone'] } = {}) {
   const away = new Set();
   const lists = {
     stamp: () => 'Dec 4 14:05',
-    change: async (id, fn) => { if (away.has(id)) throw new Error('mainhost is not answering'); files[id] = fn(files[id]); return readList(files[id]); },
+    change: async (id, fn) => { if (away.has(id)) throw new Error('host is not answering'); files[id] = fn(files[id]); return readList(files[id]); },
   };
   const file = join(mkdtempSync(join(tmpdir(), 'keeper-')), 'builds.json');
   const make = () => createChecklistKeeper({ lists, registry, file, retryMs: 0 });
@@ -60,7 +60,7 @@ test('failed, cancelled and not-landed builds are logged and the task stays open
 
 test('a /job whose text is a task is that task; the pipeline\'s project suffix is not part of it', async () => {
   const t = setup();
-  const request = { text: 'check it on a phone\n\n(Project Site: work in the repo /home/owner/site on mainhost.)' };
+  const request = { text: 'check it on a phone\n\n(Project Site: work in the repo /home/owner/site on host.)' };
   await t.go('working', { request });
   assert.equal(t.v().now, 'Building: Check it on a phone');
   await t.go('done', { request, landed: true });
@@ -86,9 +86,9 @@ test('a build for no line is logged under its first line and ticks nothing; a jo
 test('Now is only taken back if it still says what the build wrote; another build under way takes it over', async () => {
   const t = setup();
   await t.go('working');
-  t.files.site = setNow(t.files.site, 'the owner is testing by hand');
+  t.files.site = setNow(t.files.site, 'Owner is testing by hand');
   await t.go('done', { landed: true });
-  assert.equal(t.v().now, 'the owner is testing by hand');
+  assert.equal(t.v().now, 'Owner is testing by hand');
   const u = setup();
   await u.go('working');
   const second = { id: 'job-2', request: { text: 'x', task: 'Check it on a phone' } };

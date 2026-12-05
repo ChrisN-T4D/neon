@@ -21,7 +21,7 @@ function world(t, { projectOf, sessionFor } = {}) {
     run: async ({ run, key }) => { let end; runs.push({ ...run, key, scope: keyring.resolve(key)?.pipeline, end: () => end({ ok: true }) }); return { done: new Promise((r) => { end = r; }) }; },
     card: async (c) => { const id = `pcard-${++n}`; chat.card({ ...c, id }); return id; },
     progress: (job, change) => chat.progress(job, change),
-    worktree: { create: async (j) => ({ device: 'mainhost', root: `/home/owner/neon-jobs/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} },
+    worktree: { create: async (j) => ({ device: 'host', root: `/home/owner/neon-jobs/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} },
     checks: async ({ checks }) => ({ results: checks.map((c) => ({ run: c.run, exit: 0, output: 'ok' })) }), diff: async ({ step }) => step.files.map((path) => ({ path, added: 1, removed: 0 })),
     ship: async () => ({ ok: true, text: 'Committed on branch job/x.' }),
     ...(projectOf ? { projectOf } : {}),

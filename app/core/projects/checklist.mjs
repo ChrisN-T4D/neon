@@ -5,6 +5,7 @@
 // Edits are line based: lines Neon did not mean to change stay exactly as they were. A file is read as bytes (base64), never through
 // devices.readFile (which masks secret-looking text and cuts long files), and saved as an exact replacement of what was read, so a
 // change someone else made in between is never overwritten.
+import { HOST_HOME } from '../config/host.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
@@ -292,7 +293,7 @@ export function createChecklists({ registry, devices, dir, tz = 'UTC', now = () 
     const { device, path } = p.home, key = `${device}\n${path}`, hit = places.get(key);
     if (hit && Date.now() - hit.at < repoTtlMs) return hit.value;
     if (devices.nodeOf?.(device)?.shell === 'powershell') throw bad(`checklists need a Linux device, and ${device} is not one`);
-    const home = devices.homeOf?.(device) ?? '/home/owner';
+    const home = devices.homeOf?.(device) ?? HOST_HOME;
     const r = await exec(device, `git -C ${quote(path)} remote get-url origin`);
     const out = String(r.output ?? '');
     if (!r.ok && !/no such remote|not a git repository|cannot change to/i.test(out)) throw bad(`${device}: ${out.replace(/\s+/g, ' ').trim().slice(0, 200) || 'no answer'}`, 502);

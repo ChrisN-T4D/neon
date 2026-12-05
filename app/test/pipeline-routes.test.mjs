@@ -15,7 +15,7 @@ const PLAN = { goal: 'Add greet', repo: '/home/owner/demo', ship: { profile: 'de
 test('/pipeline/jobs: start from a hand-written plan, read it, answer its card, cancel; only the owner or the operator key', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-routes-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const runs = [], keyring = createKeyring();
-  const ports = { run: async ({ run }) => { runs.push(run); return { done: new Promise(() => {}) }; }, card: async ({ kind }) => `card-${kind}`, worktree: { create: async (j) => ({ device: 'mainhost', root: `/home/owner/neon-jobs/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} }, checks: async () => ({ results: [] }), diff: async () => [], ship: async () => ({ ok: true }) };
+  const ports = { run: async ({ run }) => { runs.push(run); return { done: new Promise(() => {}) }; }, card: async ({ kind }) => `card-${kind}`, worktree: { create: async (j) => ({ device: 'host', root: `/home/owner/neon-jobs/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} }, checks: async () => ({ results: [] }), diff: async () => [], ship: async () => ({ ok: true }) };
   const control = createPipeline({ dir: join(dir, 'jobs'), store: createPipelineStore({ file: join(dir, 'p.json') }), keyring, ports });
   const srv = createSessionServer({ dir, tokens: { op: { user: 'operator', kind: 'operator', scope: 'pipeline' }, eng: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } }, pipeline: { ...control.mcp, control } });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
@@ -79,7 +79,7 @@ test('/pipeline/jobs/status: the header chip\'s feed, for the owner (and the ope
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-status-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const keyring = createKeyring();
   const keys = [];
-  const ports = { run: async ({ key }) => { keys.push(key); return { done: new Promise(() => {}) }; }, card: async ({ kind }) => `card-${kind}`, worktree: { create: async (j) => ({ device: 'mainhost', root: `/x/${j.id}` }), commit: async () => {}, discard: async () => {} } };
+  const ports = { run: async ({ key }) => { keys.push(key); return { done: new Promise(() => {}) }; }, card: async ({ kind }) => `card-${kind}`, worktree: { create: async (j) => ({ device: 'host', root: `/x/${j.id}` }), commit: async () => {}, discard: async () => {} } };
   const control = createPipeline({ dir: join(dir, 'jobs'), store: createPipelineStore({ file: join(dir, 'p.json') }), keyring, ports });
   const srv = createSessionServer({ dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, eng: { user: 'codex', kind: 'agent', class: 'cloud', scope: 'mcp-shell' } }, pipeline: { ...control.mcp, control } });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
@@ -91,7 +91,7 @@ test('/pipeline/jobs/status: the header chip\'s feed, for the owner (and the ope
   assert.deepEqual(ok.body.jobs.map((j) => [j.id, j.state, j.run.purpose]), [[id, 'planning', 'plan']]);
   assert.equal((await get('eng')).status, 403);
   // The run's own key calling a tool through /mcp/shell counts on its run, whatever the tool's answer.
-  const r = await fetch(`${base}/mcp/shell`, { method: 'POST', headers: { authorization: `Bearer ${keys[0]}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { device: 'mainhost', path: '/home/owner/demo/a.js' } } }) });
+  const r = await fetch(`${base}/mcp/shell`, { method: 'POST', headers: { authorization: `Bearer ${keys[0]}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { device: 'host', path: '/home/owner/demo/a.js' } } }) });
   assert.equal(r.status, 200);
   const after = (await get('ui-1')).body.jobs[0].run;
   assert.equal(after.calls, 1); assert.equal(after.lastTool, 'read_file');

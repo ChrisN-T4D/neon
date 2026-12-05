@@ -1,4 +1,5 @@
 // Routes: mcp. Returns NEXT when the request is not one of these, so the next group is tried.
+import { HOST_DEVICE, HOST_REPO } from '../../config/host.mjs';
 import { DIAGRAM_TOOL, buildDiagram } from '../../chat/diagram-tool.mjs';
 import { HISTORY_TOOL, readConversation } from '../../chat/history-tool.mjs';
 import { TOOL as OPEN_TOOL, PROJECT_TOOL as PROJECT_OPEN_TOOL, ASK_TOOL, buildOpen } from '../../chat/open-tool.mjs';
@@ -19,11 +20,11 @@ const ATTACHMENT_SEARCH_TOOL = {
 // it puts a card in the chat (core/pipeline/chat.mjs handoffCard), and only the user's tap starts it.
 const HANDOFF_TOOL = {
   name: 'hand_off',
-  description: 'Offer to start the user\'s request in Neon\'s build pipeline (runs in Herdr in an isolated git worktree; you approve before merge/ship): as a job, a quick fix, or a brainstorm. It does not start anything: it shows the user a card, and only their tap starts it. Always pass `repo` (absolute git repo path on mainhost, e.g. /home/owner/neon) when you know it. Don\'t do that work yourself as well.',
+  description: `Offer to start the user's request in Neon's build pipeline (runs in Herdr in an isolated git worktree; you approve before merge/ship): as a job, a quick fix, or a brainstorm. It does not start anything: it shows the user a card, and only their tap starts it. Always pass \`repo\` (absolute git repo path on ${HOST_DEVICE}, e.g. ${HOST_REPO}) when you know it. Don't do that work yourself as well.`,
   inputSchema: { type: 'object', properties: {
     lane: { type: 'string', enum: ['job', 'fix', 'brainstorm'] },
     request: { type: 'string', description: 'What to do, standing on its own: the goal, where (repo or app), and what was decided in this conversation. 20 to 4000 characters.' },
-    repo: { type: 'string', description: 'Optional absolute git repo path on mainhost (for example /home/owner/neon).' },
+    repo: { type: 'string', description: `Optional absolute git repo path on ${HOST_DEVICE} (for example ${HOST_REPO}).` },
     task: { type: 'string', description: 'Optional: the exact text of the project checklist task this builds (checklist_show). Neon ticks it when the build ships.' } }, required: ['lane', 'request'] },
 };
 

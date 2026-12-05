@@ -1,4 +1,4 @@
-// A job's permissions (the owner, 2026-12-01: "I keep running into protected paths issues, and I also don't want to run into doesn't
+// A job's permissions (2026-12-01: "I keep running into protected paths issues, and I also don't want to run into doesn't
 // have token or authorization, I need to approve that before the plan goes through"). Before any step runs, Neon works out from
 // the plan what a wall would refuse and what the job needs that only the user can give, with the same rules the walls use:
 //   - hard: something no card can allow (a key, .env, .ssh, a credential store; a command Neon's own walls refuse). The plan goes

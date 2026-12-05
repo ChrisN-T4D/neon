@@ -1,9 +1,9 @@
 // The intake decision model (docs/NEON-PIPELINE-PLAN.md, "0. Intake"): a System One decision model (the format of TypeSafe's Jev,
 // served locally by llama.cpp's /v1/systemone), not a chat model. It returns calibrated probabilities instead of text, which is
 // what passive suggestions need: Strata, a chat model, said 0.9 on every answer, right or wrong (the owner's labels, 2026-11-29).
-// It runs on gpuhost's 3060 and is local, so it may read any message, student data included.
+// It runs on the GPU machine's 3060 and is local, so it may read any message, student data included.
 // One request asks two questions about the same message, read once: which lane (choice) and "is this work?" (yes/no).
-// work = 1 - P(chat) from the lane question, read WITH the exchange before it: on the owner's labels (2026-11-29, Kev-4B on gpuhost's
+// work = 1 - P(chat) from the lane question, read WITH the exchange before it: on the owner's labels (2026-11-29, Kev-4B on the GPU machine's
 // 3060) that flagged 34, 27 of them rightly, catching 27 of 39 work messages, and the context is what tells a request apart from
 // carrying on with work already under way. The yes/no answer (workYes) is logged beside it, to compare as the labels grow.
 export const LANES = Object.freeze(['chat', 'brainstorm', 'fix', 'job']);

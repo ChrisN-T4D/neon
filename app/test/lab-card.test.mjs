@@ -42,10 +42,10 @@ const full = () => ({
     { id: 'w4', name: 'Morning brief', kind: 'ask', target: 'brief me', status: 'ok' },
   ],
   slots: [
-    { id: 'local:qwen', label: 'qwen', host: 'gpuhost', node: null, kind: 'local', model: 'qwen', capacity: 2, running: 1, waiting: 3, phase: 'running', state: 'running', vram: { usedMiB: 9000, totalMiB: 12288, name: 'RTX 3060' }, source: 'broker-queue', checkedAt: iso(5e3) },
+    { id: 'local:qwen', label: 'qwen', host: 'gpubox', node: null, kind: 'local', model: 'qwen', capacity: 2, running: 1, waiting: 3, phase: 'running', state: 'running', vram: { usedMiB: 9000, totalMiB: 12288, name: 'RTX 3060' }, source: 'broker-queue', checkedAt: iso(5e3) },
     { id: 'node:owner-pc:llamacpp:iq3_s', label: 'iq3_s @ owner-pc', node: 'owner-pc', kind: 'node', model: 'iq3_s', capacity: 1, running: 0, waiting: 0, phase: 'idle', state: 'idle', source: 'node-report', checkedAt: iso(5e3) },
     { id: 'node:old-laptop:ollama:llama3', label: 'llama3 @ old-laptop', node: 'old-laptop', kind: 'node', model: 'llama3', capacity: 1, running: 0, waiting: 0, phase: 'engine unavailable', state: 'unknown', source: 'node-report', checkedAt: iso(5e3) },
-    { id: 'local:ghost', label: 'ghost', host: 'gpuhost', node: null, kind: 'local', model: 'ghost', capacity: 1, running: 0, waiting: 0, phase: 'no queue information', state: 'unknown', source: 'broker-models', checkedAt: iso(5e3) },
+    { id: 'local:ghost', label: 'ghost', host: 'gpubox', node: null, kind: 'local', model: 'ghost', capacity: 1, running: 0, waiting: 0, phase: 'no queue information', state: 'unknown', source: 'broker-models', checkedAt: iso(5e3) },
   ],
   quotas: { clis: [
     { id: 'claude', label: 'Claude', plan: 'Max', windows: [{ label: '5h', percent: 42, status: 'ok' }, { label: 'week', percent: 91, status: 'ok' }], installs: [{ where: 'neon', version: '2.1' }] },
@@ -102,7 +102,7 @@ test('Tray state is shown only when the node reported it, never inferred from on
 
 test('Model slots: one light per slot of capacity, lit while a job runs in it, dim when free, dashed when unknown', () => {
   const lights = (h) => findAll(draw(h).root, (n) => /(^| )slot-light( |$)/.test(n.className ?? '')).map((n) => (/running/.test(n.className) ? 'lit' : /unknown/.test(n.className) ? 'unknown' : 'free'));
-  const slot = (o) => ({ id: 'local:x', label: 'x', host: 'mainhost', node: null, kind: 'local', model: 'x', capacity: 1, running: 0, waiting: 0, phase: 'idle', state: 'idle', source: 'broker-queue', checkedAt: '2026-11-23T21:30:00.000Z', ...o });
+  const slot = (o) => ({ id: 'local:x', label: 'x', host: 'host', node: null, kind: 'local', model: 'x', capacity: 1, running: 0, waiting: 0, phase: 'idle', state: 'idle', source: 'broker-queue', checkedAt: '2026-11-23T21:30:00.000Z', ...o });
   const h = (...rows) => { const base = full(); base.slots = rows; return base; };
   assert.deepEqual(lights(h(slot({ capacity: 1 }))), ['free'], 'the 27B has one light, and it is dim while free');
   assert.deepEqual(lights(h(slot({ capacity: 1, running: 1, state: 'running' }))), ['lit']);
@@ -119,19 +119,19 @@ test('Model slots: one light per slot of capacity, lit while a job runs in it, d
 
 test('Model slots: a GPU the broker watches is its own row, with its memory and the machine it is in', () => {
   const h = full();
-  // exactly what core/engines/slots.mjs produces for localModel.gpu: { url, name: 'RTX 3060', host: 'gpuhost' }
-  h.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpuhost)', host: 'gpuhost', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 0, waiting: 0, phase: 'idle, 25% load, 50 C', state: 'idle', vram: { name: 'RTX 3060', usedMiB: 2920, totalMiB: 12288 }, source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
+  // exactly what core/engines/slots.mjs produces for localModel.gpu: { url, name: 'RTX 3060', host: 'the GPU machine' }
+  h.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpubox)', host: 'gpubox', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 0, waiting: 0, phase: 'idle, 25% load, 50 C', state: 'idle', vram: { name: 'RTX 3060', usedMiB: 2920, totalMiB: 12288 }, source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
   const t = sec(draw(h).root, 'slots');
-  assert.match(t, /RTX 3060 \(gpuhost\)[\s\S]*gpuhost, 0 of 1 busy, queue empty, VRAM 2\.9 GB of 12 GB \(RTX 3060\)[\s\S]*idle/);
-  const busy = full(); busy.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpuhost)', host: 'gpuhost', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 1, waiting: 0, phase: 'imagegen', state: 'running', vram: { name: 'RTX 3060', usedMiB: 11000, totalMiB: 12288 }, source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
-  assert.match(sec(draw(busy).root, 'slots'), /RTX 3060 \(gpuhost\)[\s\S]*gpuhost, 1 of 1 busy[\s\S]*VRAM 11 GB of 12 GB[\s\S]*in use/);
-  const lost = full(); lost.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpuhost)', host: 'gpuhost', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 0, waiting: 0, phase: 'GPU agent not answering', state: 'unknown', source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
-  const u = sec(draw(lost).root, 'slots'); assert.match(u, /RTX 3060 \(gpuhost\)[\s\S]*GPU agent not answering/); assert.doesNotMatch(u, /RTX 3060 \(gpuhost\)[^\n]*queue empty/, 'an unknown GPU does not read as idle with an empty queue');
+  assert.match(t, /RTX 3060 \(gpubox\)[\s\S]*gpubox, 0 of 1 busy, queue empty, VRAM 2\.9 GB of 12 GB \(RTX 3060\)[\s\S]*idle/);
+  const busy = full(); busy.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpubox)', host: 'gpubox', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 1, waiting: 0, phase: 'imagegen', state: 'running', vram: { name: 'RTX 3060', usedMiB: 11000, totalMiB: 12288 }, source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
+  assert.match(sec(draw(busy).root, 'slots'), /RTX 3060 \(gpubox\)[\s\S]*gpubox, 1 of 1 busy[\s\S]*VRAM 11 GB of 12 GB[\s\S]*in use/);
+  const lost = full(); lost.slots.push({ id: 'gpu:rtx-3060', label: 'RTX 3060 (gpubox)', host: 'gpubox', node: null, kind: 'gpu', model: 'RTX 3060', capacity: 1, running: 0, waiting: 0, phase: 'GPU agent not answering', state: 'unknown', source: 'broker-gpu', checkedAt: '2026-11-23T21:30:00.000Z' });
+  const u = sec(draw(lost).root, 'slots'); assert.match(u, /RTX 3060 \(gpubox\)[\s\S]*GPU agent not answering/); assert.doesNotMatch(u, /RTX 3060 \(gpubox\)[^\n]*queue empty/, 'an unknown GPU does not read as idle with an empty queue');
 });
 
 test('Model slots: in use / idle / unavailable / unknown, queue depth and VRAM only where reported', () => {
   const root = draw(full()).root, t = sec(root, 'slots');
-  assert.match(t, /qwen[\s\S]*gpuhost, 1 of 2 busy, 3 waiting, VRAM 8\.8 GB of 12 GB \(RTX 3060\)[\s\S]*in use/);
+  assert.match(t, /qwen[\s\S]*gpubox, 1 of 2 busy, 3 waiting, VRAM 8\.8 GB of 12 GB \(RTX 3060\)[\s\S]*in use/);
   assert.match(t, /iq3_s @ owner-pc[\s\S]*owner-pc, 0 of 1 busy, queue empty[\s\S]*idle/);
   const isRow = (n) => typeof n.className === 'string' && n.className.startsWith('item');
   const rows = findAll(root, (n) => isRow(n) && /llama3 @ old-laptop/.test(textOf(n)));

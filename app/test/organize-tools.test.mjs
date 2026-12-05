@@ -17,7 +17,7 @@ function boot(t) {
   const ha = { todos: [], calendars: ['calendar.work'], reminders: null, calendarCreate: async (...a) => { events.push(a); } };
   let gw;
   const asks = new Asks({ dir, executor: createExecutor({ actions: {}, ha: { todos: [] }, extra: { gateway_call: { followUp: true, check: (a) => a, say: (o) => gw.describe(o.tool, o.args).say, alt: (o) => gw.describe(o.tool, o.args).alt, run: (o, _w, opts) => gw.executeApproved(o.tool, o.args, o.caller, opts) } } }) });
-  gw = createGateway({ devices: { known: () => ['mainhost'] }, ha, upstreams: {}, asks, home: '/home/owner', nextcloud });
+  gw = createGateway({ devices: { known: () => ['host'] }, ha, upstreams: {}, asks, home: '/home/owner', nextcloud });
   const approve = async (r) => { const done = await asks.answer(r.ev.data.askId, { choice: 'Approve' }, 'owner'); asks.release('claude'); asks.release('opencode'); return done.event.data; };
   return { gw, asks, did, events, approve };
 }

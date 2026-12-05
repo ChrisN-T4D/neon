@@ -85,7 +85,7 @@ test('on a computer, the code comes with steps that match the app, the exact add
 
 test('any phone name is made to fit what the gateway takes instead of being refused', () => {
   assert.equal(phoneName('S23 Ultra!'), 's23-ultra');
-  assert.equal(phoneName('  the owner’s phone  '), 'owner-s-phone');
+  assert.equal(phoneName('  Owner’s phone  '), 'owner-s-phone');
   assert.equal(phoneName('---'), 'phone');
   assert.equal(phoneName(''), 'phone');
   assert.equal(phoneName(undefined), 'phone');
@@ -98,8 +98,8 @@ const dev = (id, version, update, extra = {}) => ({ id, platform: 'linux', built
 
 test('each outdated device says what Update does: a button, updating, or by hand once with how; Update all covers the ones that can', async () => {
   const p = page(null, { devices: [
-    dev('mainhost', '0.9.13', { how: 'button' }),
-    dev('gpuhost', '0.9.13', { how: 'updating', to: '0.9.14' }),
+    dev('host', '0.9.13', { how: 'button' }),
+    dev('gpubox', '0.9.13', { how: 'updating', to: '0.9.14' }),
     dev('owner-pc', '2', { how: 'by-hand' }, { platform: 'windows' }),
     dev('workspace', '0.9.14', { how: 'with-neon' }, { builtin: true }),
   ] });
@@ -109,7 +109,7 @@ test('each outdated device says what Update does: a button, updating, or by hand
   assert.match(t, /Update it by hand once: run the Windows installer on that PC once/);
   assert.ok(p.button('Update all (1 device)'), 'only the device that can update itself is counted');
   p.button('Update to 0.9.14').onclick(); await p.settle();
-  assert.deepEqual(p.calls.at(-1), ['POST', '/settings/devices/mainhost/update']);
+  assert.deepEqual(p.calls.at(-1), ['POST', '/settings/devices/host/update']);
   p.button('Update all (1 device)').onclick(); await p.settle();
   assert.deepEqual(p.calls.at(-1), ['POST', '/settings/devices/update-all']);
 });

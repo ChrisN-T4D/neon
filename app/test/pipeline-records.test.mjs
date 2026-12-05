@@ -18,14 +18,14 @@ function world(t, { board = true } = {}) {
 }
 const step = (id, title, state = 'pending', o = {}) => ({ id, title, state, spec: `spec of ${title}`, files: [`${id}.js`], defects: [], ...o });
 const job = (o = {}) => ({ id: 'job-abc123', lane: 'job', state: 'executing', repo: '/home/owner/pipeline-trial', grant: { at: 'x' }, plan: { goal: 'Add farewell(name) with a test' },
-  steps: [step('s1', 'Add farewell'), step('s2', 'Document it')], worktree: { branch: 'job/job-abc123', root: '/home/owner/neon-jobs/job-abc123', device: 'mainhost' }, ...o });
+  steps: [step('s1', 'Add farewell'), step('s2', 'Document it')], worktree: { branch: 'job/job-abc123', root: '/home/owner/neon-jobs/job-abc123', device: 'host' }, ...o });
 
 test('an approved job\'s plan goes to Plans & objectives and is kept in step; a finished job\'s plan is marked done', async (t) => {
   const w = world(t);
   await w.records.sync(job({ grant: null }));
   await w.records.sync(job({ state: 'cancelled', grant: { at: 'x', lift: [], credentials: {} } })); // plan approved, permissions card not yet: cancelled there, nothing to record
   assert.equal(w.records.get('job-abc123'), null, 'a job cancelled on its permissions card leaves no plan and no Board card');
-  assert.equal(w.goals.list({ status: 'all' }).length, 0, 'no plan before the owner approves it');
+  assert.equal(w.goals.list({ status: 'all' }).length, 0, 'no plan before Owner approves it');
   await w.records.sync(job());
   const [g] = w.goals.list();
   assert.equal(g.title, 'Add farewell(name) with a test'); assert.match(g.why, /Neon pipeline job job-abc123 in \/home\/owner\/pipeline-trial/);

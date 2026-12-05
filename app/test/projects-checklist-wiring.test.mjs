@@ -156,9 +156,9 @@ test('Build starts a job for that line; the pipeline\'s states then keep the lis
 });
 
 test('no Build for a project on another device', async (t) => {
-  const w = setup(t), call = await server(t, w, { buildDevice: 'mainhost', pipeline: { control: { list: () => [], status: () => [], start: async () => { throw new Error('should not start'); } }, store: { get: () => ({}) }, keys: { resolve: () => null } } });
+  const w = setup(t), call = await server(t, w, { buildDevice: 'host', pipeline: { control: { list: () => [], status: () => [], start: async () => { throw new Error('should not start'); } }, store: { get: () => ({}) }, keys: { resolve: () => null } } });
   const r = await call('site', { action: 'add', text: 'x' });
-  assert.deepEqual([r.body.canBuild, r.body.buildNote], [false, 'Builds run on mainhost; this project lives on neon.']);
+  assert.deepEqual([r.body.canBuild, r.body.buildNote], [false, 'Builds run on host; this project lives on neon.']);
   assert.equal((await call('site', { action: 'build', ref: r.body.tasks[0] })).status, 409);
 });
 

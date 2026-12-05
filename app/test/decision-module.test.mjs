@@ -61,6 +61,6 @@ test('the installer: a private address only, a known backend, the service file i
   assert.match(dry.stdout, /would: curl -fSL --retry 3 -C - -o \S+ https:\/\/huggingface\.co\/ggml-org\/Kev-4B-GGUF\/resolve\/f4624b6bb7072f1bab726a622c1cad3f96030b9e\/Kev-4B-Q8_0\.gguf/);
   assert.match(dry.stdout, /would: systemctl --user restart decision-model\.service/);
   const src = readFileSync(join(HOST_DIR, 'install.sh'), 'utf8');
-  assert.match(src, /MODEL_SHA=7c2ebed90560522c2801389db482ac1dc4c36d828f201f6074c1d60e433948da/, 'the model is pinned to the file running on gpuhost');
+  assert.match(src, /MODEL_SHA=7c2ebed90560522c2801389db482ac1dc4c36d828f201f6074c1d60e433948da/, 'the model is pinned to the file running on gpubox');
   assert.match(src, /\[vulkan\]=e5144c8499399c115c7f5319421942252e9e84bf7d78b46f968cd5dbc769df72/);
 });

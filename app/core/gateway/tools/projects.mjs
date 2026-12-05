@@ -6,6 +6,7 @@
 //                    private conversation), never from the model's say-so, and the card's second button is the other choice.
 //   project_update — change a project's name, aliases, status, note or "private model only" (card).
 //   project_remove — take a project off the list (card); nothing on disk is touched.
+import { HOST_DEVICE, HOST_HOME } from '../../config/host.mjs';
 import { posix } from 'node:path';
 import { isSecretPath, isStudentPath } from '../../policy/policy.mjs';
 import { exceptionLine, mayRemember } from '../../policy/overrides.mjs';
@@ -22,10 +23,10 @@ const slugify = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-')
 export function register({ projects = null, openProject = null, isSourcePrivate = null, rules = null, devices, home, add, approve, log, tools }) {
   if (!projects) return;
   const reg = () => (typeof projects === 'function' ? projects() : projects);
-  const homeOf = (dev) => devices?.homeOf?.(dev) ?? home ?? '/home/owner';
+  const homeOf = (dev) => devices?.homeOf?.(dev) ?? home ?? HOST_HOME;
   const expand = (raw, dev) => {
     const s = String(raw ?? '').trim();
-    if (!s) bad('home must be an absolute path on the machine, like /home/owner/my-project or ~/my-project');
+    if (!s) bad(`home must be an absolute path on the machine, like ${HOST_HOME}/my-project or ~/my-project`);
     if (/[\u0000-\u001f]/.test(s)) bad('home contains invalid characters');
     const expanded = s === '~' ? homeOf(dev) : s.startsWith('~/') ? `${homeOf(dev)}/${s.slice(2)}` : s;
     if (!expanded.startsWith('/')) bad('home must be an absolute path (starting with / or ~/)');
@@ -80,7 +81,7 @@ export function register({ projects = null, openProject = null, isSourcePrivate 
     if (!ID.test(id)) bad(`id "${id}" must be 1 to 48 lowercase letters, digits and dashes`);
     const existing = r.get(id);
     if (existing) bad(`project "${id}" already exists (${existing.name}). Use open_workspace with workspace "project" and project "${id}" instead.`);
-    const machine = String(a?.machine ?? 'mainhost').trim() || 'mainhost';
+    const machine = String(a?.machine ?? HOST_DEVICE).trim() || HOST_DEVICE;
     const knownDevices = devices?.known?.() ?? [];
     if (knownDevices.length && !knownDevices.includes(machine)) bad(`unknown machine '${machine}'. Available: ${knownDevices.join(', ')}`);
     const homePath = expand(a?.home, machine);
@@ -119,9 +120,9 @@ export function register({ projects = null, openProject = null, isSourcePrivate 
   add('project_create', 'Propose creating a brand-new registered Neon project via an approval card. Nothing is created until the user approves. Once approved, it registers the project (optionally creating its folder and running git init when create_dir is true), writes any starting files, and, unless open is false, asks the user\'s screen to switch to the new project tab with an optional handoff message prefilled in its chat box. Put plans and notes the new project needs in `files`: a new project\'s own conversation cannot read this one. Whether the project is private (local model only) is the user\'s choice on the card.',
     {
       name: { type: 'string', description: 'Display name of the new project, like "Fall 2027 Lab"' },
-      home: { type: 'string', description: 'Absolute path to its folder/repo on the machine, like /home/owner/fall-2027-lab or ~/fall-2027-lab' },
+      home: { type: 'string', description: `Absolute path to its folder/repo on the machine, like ${HOST_HOME}/new-project or ~/new-project` },
       id: { type: 'string', description: 'Optional lowercase slug id (auto-generated from name if omitted)' },
-      machine: { type: 'string', description: 'Machine where the folder lives (default mainhost)' },
+      machine: { type: 'string', description: `Machine where the folder lives (default ${HOST_DEVICE})` },
       aliases: { type: 'array', items: { type: 'string' }, description: 'Optional short nicknames for finding the project' },
       local: { type: 'boolean', description: 'Only a suggestion shown on the card: set true if the project will hold actual student records. Do not set it for coursework, research planning, IRB paperwork or textbooks with no student records in them.' },
       files: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] }, description: 'Starting text files written into the project folder on approval (up to 10, 100 KB together; existing files are never overwritten)' },

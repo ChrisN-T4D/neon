@@ -12,11 +12,11 @@ import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
 import { setExtraRules, isStudentPath } from '../core/policy/policy.mjs';
 
-const TEACH = { id: 'teaching', name: 'Teaching', aliases: ['courses'], home: { device: 'mainhost', path: '/home/owner/teaching' } };
-const MM = { id: 'methods-market', name: 'Methods Market', aliases: ['mm', 'statassignments'], home: { device: 'mainhost', path: '/home/owner/statassignments' } };
-const GRADE = { id: 'grading', name: 'Grading', aliases: ['grader'], local: true, home: { device: 'mainhost', path: '/home/owner/grader-engine' } };
-const GRADE2 = { id: 'grading-notes', name: 'Grading Notes', local: true, home: { device: 'mainhost', path: '/home/owner/grading-notes' } };
-const OLD = { id: 'old-thing', name: 'Old Thing', status: 'archive', home: { device: 'mainhost', path: '/home/owner/old-thing' } };
+const TEACH = { id: 'teaching', name: 'Teaching', aliases: ['courses'], home: { device: 'host', path: '/home/owner/teaching' } };
+const MM = { id: 'methods-market', name: 'Methods Market', aliases: ['mm', 'statassignments'], home: { device: 'host', path: '/home/owner/statassignments' } };
+const GRADE = { id: 'grading', name: 'Grading', aliases: ['grader'], local: true, home: { device: 'host', path: '/home/owner/grader-engine' } };
+const GRADE2 = { id: 'grading-notes', name: 'Grading Notes', local: true, home: { device: 'host', path: '/home/owner/grading-notes' } };
+const OLD = { id: 'old-thing', name: 'Old Thing', status: 'archive', home: { device: 'host', path: '/home/owner/old-thing' } };
 
 const ENG_CLOUD = { user: 'claude', kind: 'agent', class: 'cloud', scope: 'mcp-shell' };
 const ENG_LOCAL = { user: 'opencode', kind: 'agent', class: 'local', scope: 'mcp-shell' };
@@ -31,7 +31,7 @@ async function boot(t) {
   const ranCommands = [], wrote = [];
   const devices = {
     writeFile: async (device, path, content) => { wrote.push({ device, path, content }); return { undoId: 'u', bytes: content.length }; },
-    known: () => ['mainhost'],
+    known: () => ['host'],
     homeOf: () => '/home/owner',
     runCommand: async (device, command, opts) => {
       ranCommands.push({ device, command, opts });

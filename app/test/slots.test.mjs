@@ -104,7 +104,7 @@ describe('local broker slots', () => {
   });
 
   describe('a GPU the broker watches (localModel.gpu)', () => {
-    const GPU = { url: 'http://broker.test:9002/api/gpu', name: 'RTX 3060', host: 'gpuhost' };
+    const GPU = { url: 'http://broker.test:9002/api/gpu', name: 'RTX 3060', host: 'gpubox' };
     const gpuDoc = (over = {}) => ({ gpu: { total_mib: 12288, used_mib: 2920, free_mib: 9124, utilization_percent: 25, temperature_c: 50 }, active_workload: 'none', ...over });
     const world = (state) => async (url) => {
       if (url.endsWith('/api/queue')) return json({ paused: false, lanes: { '4b': { active: [], queued: [], concurrency: 2 } } })();
@@ -117,7 +117,7 @@ describe('local broker slots', () => {
       const slots = createSlots({ broker: { ...BROKER, gpu: GPU }, fetchImpl: world({ gpu: gpuDoc() }), now });
       const list = await slots.refresh(); const g = list.find((x) => x.kind === 'gpu');
       assert.ok(g, 'the list has a gpu row'); assert.equal(list.filter((x) => x.kind === 'local').length, 1, 'the model rows are still there');
-      assert.deepEqual([g.id, g.label, g.host, g.node, g.state, g.running, g.waiting, g.source], ['gpu:rtx-3060', 'RTX 3060 (gpuhost)', 'gpuhost', null, 'idle', 0, 0, 'broker-gpu']);
+      assert.deepEqual([g.id, g.label, g.host, g.node, g.state, g.running, g.waiting, g.source], ['gpu:rtx-3060', 'RTX 3060 (gpubox)', 'gpubox', null, 'idle', 0, 0, 'broker-gpu']);
       assert.deepEqual(g.vram, { name: 'RTX 3060', usedMiB: 2920, totalMiB: 12288 }); assert.equal(g.phase, 'idle, 25% load, 50 C');
       assert.ok(!list.find((x) => x.kind === 'local').vram, 'the models are not given the 3060\'s memory (they do not run on it)');
     });

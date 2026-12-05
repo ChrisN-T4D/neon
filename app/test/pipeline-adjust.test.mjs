@@ -1,4 +1,4 @@
-// One plan that adapts (the owner, 2026-11-30): the envelope a plan card approves (core/pipeline/envelope.mjs), the rules for an
+// One plan that adapts (2026-11-30): the envelope a plan card approves (core/pipeline/envelope.mjs), the rules for an
 // adjustment (adjust.mjs), the plan's scope (contracts.mjs), the orchestrator's prompt, and the change card in the chat.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,7 +72,7 @@ test('adjustments: inside the envelope they just apply; outside it, or a weaker 
 test('the orchestrator\'s adjust prompt has the evidence, the plan with its states, the envelope and the history', () => {
   const { system, prompt } = promptFor('adapt', { job: {}, role: {}, task: { goal: 'Point the grader at flash', version: 2, scope: ['app/'], programs: ['python3'], finalChecks: ['python3 -m pytest -q'],
     steps: [{ id: 'compose', kind: 'code1', title: 'Compose default', state: 'pending', files: ['docker-compose.yml'], checks: [`sh -c 'grep -n "M: \${M:-flash}" docker-compose.yml'`], spec: 's', lastProblem: 'exited 1' }],
-    trigger: { kind: 'step_failed', text: 'step compose kept failing', defects: [{ what: 'grep exited 1' }] }, history: [{ version: 2, ops: 'retry compose', reason: 'flaky' }], budget: { adjustmentsLeft: 4, stepsLeft: 9 }, root: '/w', device: 'mainhost', branch: 'job/x' } });
+    trigger: { kind: 'step_failed', text: 'step compose kept failing', defects: [{ what: 'grep exited 1' }] }, history: [{ version: 2, ops: 'retry compose', reason: 'flaky' }], budget: { adjustmentsLeft: 4, stepsLeft: 9 }, root: '/w', device: 'host', branch: 'job/x' } });
   assert.match(system, /keeping one plan on track/);
   for (const re of [/What just happened: step compose kept failing/, /- grep exited 1/, /compose \[pending\] Compose default/, /last problem: exited 1/, /definition of done.*python3 -m pytest -q/, /scope\): app\//, /v2: retry compose \(because flaky\)/, /A check can be wrong too/, /4 adjustments/]) assert.match(prompt, re);
 });

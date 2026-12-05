@@ -15,7 +15,7 @@ Kev-0.8B and Laya did worse, and Julia-1 didn't load in b12375. The 4-bit Kev-4B
 
 ## Install (once, on the GPU machine, as your user)
 1. `./install.sh --host <that machine's LAN address>`. Options: `--backend vulkan|cuda|cpu` (vulkan is the default and also suits
-   NVIDIA drivers too old for the CUDA 12.8 build; gpuhost's 535 driver is one), `--port 8160`, `--dir ~/decision-model`,
+   NVIDIA drivers too old for the CUDA 12.8 build; the GPU machine's 535 driver is one), `--port 8160`, `--dir ~/decision-model`,
    `--dry-run`, `--print-unit`.
    It downloads llama.cpp b12375 and Kev-4B, both pinned and checked against SHA-256. It writes the user service
    `decision-model.service`, starts it, and checks it answers. If lingering is off, it tells you the one sudo command
@@ -31,7 +31,7 @@ Kev-0.8B and Laya did worse, and Julia-1 didn't load in b12375. The 4-bit Kev-4B
 ## Sharing the GPU
 The service holds about 5 GB of a 12 GB card. If heavy jobs (image or music generation) need the whole card, have whatever starts
 them call `decision_pause` before and `decision_resume` after; `coordinator-hook.sh` has both, plus `decision_ensure` for after a
-reboot. On gpuhost, `~/.local/bin/gpu-workload-coordinator` does this inline. While it is stopped, Neon gives no suggestions; the chat
+reboot. On the GPU machine, `~/.local/bin/gpu-workload-coordinator` does this inline. While it is stopped, Neon gives no suggestions; the chat
 works as usual.
 
 ## Trying another model

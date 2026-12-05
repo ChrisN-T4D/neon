@@ -18,6 +18,7 @@
 //   Only checks made before anything changes may throw (the runner then blocks with a retry). After the merge, every
 //   failure comes back as text that says what was and wasn't done.
 import { readFileSync } from 'node:fs';
+import { HOST_DEVICE, HOST_REPO } from '../config/host.mjs';
 
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const out = (r) => String(r.output ?? '').split('\n[stderr]\n')[0].trim();
@@ -31,7 +32,7 @@ const few = (xs, n = 3) => `${xs.slice(0, n).join(', ')}${xs.length > n ? ` and 
 // (see examples/ship-profiles.example.json). An entry "*" changes the default for every repo that has none.
 // Anything else: land, and push when it's safe. If the named file can't be used, nothing is pushed or deployed automatically,
 // because a repo whose push IS a production deploy may have been listed in it.
-const BUILT_IN = { '/home/owner/neon': { kind: 'neon', push: true, label: 'Neon' } };
+const BUILT_IN = { [HOST_REPO]: { kind: 'neon', push: true, label: 'Neon' } };
 const UNREADABLE = 'The ship profiles file could not be read, so nothing is pushed or deployed for you.';
 
 export function loadProfiles(file, { read = (f) => readFileSync(f, 'utf8'), log = (m) => console.warn(m) } = {}) {
@@ -49,7 +50,7 @@ export function loadProfiles(file, { read = (f) => readFileSync(f, 'utf8'), log 
   } catch (e) {
     log(`ship profiles: ${file}: ${e.message}. ${UNREADABLE}`);
     const held = { push: false, production: true, note: UNREADABLE };
-    return Object.freeze({ '*': held, '/home/owner/neon': { kind: 'neon', label: 'Neon', ...held } });
+    return Object.freeze({ '*': held, [HOST_REPO]: { kind: 'neon', label: 'Neon', ...held } });
   }
 }
 
@@ -70,7 +71,7 @@ export function describeShip(job, profiles = DEFAULT_PROFILES) {
   return `Merge into the checkout's branch when it's safe${push ? ', then push if nothing else is waiting to be pushed' : ''}.${deploy}${prod}${p.note ? ` ${p.note}` : ''}`;
 }
 
-export function createShipper({ devices, device = 'mainhost', profiles = DEFAULT_PROFILES, waitIdle = async () => true, note = () => {}, composeDir = '/home/owner/neon', neonService = 'neon', neonContainer = 'neon-side-login-neon-1', restartWait = { tries: 45, every: 2 }, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {} }) {
+export function createShipper({ devices, device = HOST_DEVICE, profiles = DEFAULT_PROFILES, waitIdle = async () => true, note = () => {}, composeDir = HOST_REPO, neonService = 'neon', neonContainer = 'neon-side-login-neon-1', restartWait = { tries: 45, every: 2 }, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {} }) {
   const sh = (cmd, timeout = 300000) => devices.runCommand(device, cmd, { approved: true, timeout });
   const must = async (cmd, what, timeout) => { const r = await sh(cmd, timeout); if (!r.ok) throw new Error(`${what} failed (exit ${r.code}): ${tail(r.output)}`); return out(r); };
 

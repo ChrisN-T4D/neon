@@ -12,9 +12,9 @@ test('project routes: owner reads and edits, the operator key only reads, others
   const dir = mkdtempSync(join(tmpdir(), 'projects-routes-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const projects = createRegistry({ file: join(dir, 'projects.json'), devices: { runCommand: async () => ({ ok: true, code: 0, output: '/home/owner/mre-custom/.git' }) } });
   projects.importSeed({ v: 1, projects: [
-    { id: 'rental', name: 'Rental', aliases: ['mre'], home: { device: 'mainhost', path: '/home/owner/mre-custom' }, board: ['b-rental'] },
-    { id: 'class-tools', name: 'Class Tools', home: { device: 'mainhost', path: '/home/owner/class-tools' } },
-    { id: 'old-shell', name: 'Old shell', status: 'archive', home: { device: 'mainhost', path: '/home/owner/old-shell' } } ] });
+    { id: 'rental', name: 'Rental', aliases: ['mre'], home: { device: 'host', path: '/home/owner/mre-custom' }, board: ['b-rental'] },
+    { id: 'class-tools', name: 'Class Tools', home: { device: 'host', path: '/home/owner/class-tools' } },
+    { id: 'old-shell', name: 'Old shell', status: 'archive', home: { device: 'host', path: '/home/owner/old-shell' } } ] });
   const srv = createSessionServer({ dir, tokens: { 'ui-1': { user: 'owner', kind: 'ui' }, op: { user: 'operator', kind: 'operator', scope: 'pipeline' }, other: { user: 'x', kind: 'engine' } }, projects });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
   const base = `http://127.0.0.1:${srv.address().port}`;
@@ -55,10 +55,10 @@ test('project routes: owner reads and edits, the operator key only reads, others
   const badPatch = await call('ui-1', 'PATCH', '/projects/rental', { status: 'paused' });
   assert.equal(badPatch.status, 400);
 
-  // 7. POST /projects as ui-1 with { id: 'teaching', name: 'Teaching', home: { device: 'mainhost', path: '/home/owner/teaching' } }: 201; posting it again: 400.
-  const add = await call('ui-1', 'POST', '/projects', { id: 'teaching', name: 'Teaching', home: { device: 'mainhost', path: '/home/owner/teaching' } });
+  // 7. POST /projects as ui-1 with { id: 'teaching', name: 'Teaching', home: { device: 'the host', path: '/home/owner/teaching' } }: 201; posting it again: 400.
+  const add = await call('ui-1', 'POST', '/projects', { id: 'teaching', name: 'Teaching', home: { device: 'host', path: '/home/owner/teaching' } });
   assert.equal(add.status, 201);
-  const dup = await call('ui-1', 'POST', '/projects', { id: 'teaching', name: 'Teaching', home: { device: 'mainhost', path: '/home/owner/teaching' } });
+  const dup = await call('ui-1', 'POST', '/projects', { id: 'teaching', name: 'Teaching', home: { device: 'host', path: '/home/owner/teaching' } });
   assert.equal(dup.status, 400);
 
   // 8. The operator key 'op': GET /projects is 200; PATCH /projects/rental with { name: 'x' } is 403; POST /projects is 403.

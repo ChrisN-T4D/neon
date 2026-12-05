@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Runs Neon: the session service, the chat, the one gateway every engine uses, and Home. Everything install-specific comes from config.mjs
 // (neon.json in the config folder, written by `./neon setup`, plus environment overrides). Add-ons that are off are simply not built.
+import { HOST_DEVICE, HOST_HOME } from '../core/config/host.mjs';
 import { readFileSync, existsSync, writeFileSync, appendFileSync, mkdirSync, statfsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -549,7 +550,7 @@ const gatewayUrl = process.env.NEON_GATEWAY_URL || `http://127.0.0.1:${PORT}/mcp
 const rr = buildChatRunners({ home: HOME, dataDir: DATA, cwd: `${DATA}/chat-cwd`, cfgDir: CFG, shellMcp: { url: gatewayUrl, tokens: tt }, toolNames, localModel: lm, engines });
 
 // ---- the build pipeline (core/pipeline, docs/NEON-PIPELINE-PLAN.md): Neon's code runs jobs, quick fixes and brainstorms; models fill slots.
-// Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (mainhost, the host).
+// Each model run gets its own key (tools + fence); the repos and the jobs' worktrees are on NEON_PIPELINE_DEVICE (the host).
 let pipelineRunner = null;
 // One Board card's live status (agentStatus, columnId), for dropping stale Board notices (server.mjs): board_list_cards with `card` returns just that card.
 const boardCard = upstreams.board?.tools.length ? async (project, card) => {
@@ -562,10 +563,10 @@ const pipelineRecords = createRecords({ goals, board: null, file: `${DATA}/pipel
 // Shipping (core/pipeline/ship.mjs): land when safe, push, deploy by the repo's profile. Deploying Neon itself waits until the chat
 // has been idle for 5 minutes (checked every 30 s, for up to 3 hours).
 // Quiet = the chat isn't answering and no other pipeline job has a model run going (a restart would cut both off).
-const pipelineShipper = createShipper({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
+const pipelineShipper = createShipper({ devices, device: HOST_DEVICE, log: (m) => console.log(m), note: (text) => srv?.pipelineChat?.note(text),
   waitIdle: async (job) => { for (let quiet = 0, i = 0; i < 360; i += 1) { const busy = srv?.chat?.status?.running || pipelineRunner?.list().some((j) => j.id !== job.id && j.run); quiet = busy ? 0 : quiet + 1; if (quiet >= 10) return true; await new Promise((r) => setTimeout(r, 30000)); } return false; } });
 const pipelineQuota = createQuotaGuard({ file: `${DATA}/pipeline/quota-cooldowns.json`, readUsage: { claude: claudeUsage, codex: codexUsage, agy: agyUsage }, tz: TZ, log: (m) => console.log(m) });
-const pipelinePorts = createPorts({ devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', shipper: pipelineShipper, quota: pipelineQuota, credentials, rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
+const pipelinePorts = createPorts({ devices, device: HOST_DEVICE, shipper: pipelineShipper, quota: pipelineQuota, credentials, rules: gatewayRulesStore, // the permissions card: tokens a plan's credentials need log: (m) => console.log(m), projectOf: (repo) => projects.byPath(repo)?.id ?? null, // `projects` is made below; this only runs once a job plans
   text: lm ? createTextWorker({ llm: () => lm, readFile: (d, p) => devices.readFile(d, p), submit: (s, n, a) => pipelineRunner.mcp.submit(s, n, a), log: (m) => console.log(m) })
     : { run: () => ({ done: Promise.resolve({ ok: false, error: 'no local model is set up (Settings > Engines)' }), cancel() {} }) },
   agent: createAgentWorker({ forRun: rr.forRun, allowedTools: rr.claudeTools, log: (m) => console.log(m) }),
@@ -590,11 +591,11 @@ if (deciderCfg) console.log(`intake: decision model ${deciderCfg.model ?? ''} at
 pipelineRunner = createPipeline({ dir: `${DATA}/pipeline`, store: pipelineStore, keyring: createKeyring(), ports: pipelinePorts, log: (m) => console.log(m) });
 pipelinePorts.bind(pipelineRunner);
 // When Herdr's host Unix socket is mounted (NEON_HERDR_SOCKET), /job, /fix, hand_off and builds from /brainstorm run
-// in Herdr workspaces on mainhost (isolated git worktrees + Neon's Review & Ship card); /brainstorm stays on pipelineRunner.
+// in Herdr workspaces on the host (isolated git worktrees + Neon's Review & Ship card); /brainstorm stays on pipelineRunner.
 let pipelineControl = pipelineRunner;
 if (process.env.NEON_HERDR_SOCKET) {
   const herdrClient = createHerdrClient({ socketPath: process.env.NEON_HERDR_SOCKET });
-  const herdrRunner = createHerdrRunner({ dir: `${DATA}/pipeline`, herdr: herdrClient, devices, device: process.env.NEON_PIPELINE_DEVICE || 'mainhost', ports: pipelinePorts, store: pipelineStore, log: (m) => console.log(m) });
+  const herdrRunner = createHerdrRunner({ dir: `${DATA}/pipeline`, herdr: herdrClient, devices, device: HOST_DEVICE, ports: pipelinePorts, store: pipelineStore, log: (m) => console.log(m) });
   pipelineControl = createHybridPipelineControl({ herdr: herdrRunner, legacy: pipelineRunner });
   console.log(`pipeline: Herdr build backend enabled (${process.env.NEON_HERDR_SOCKET})`);
 }
@@ -605,8 +606,8 @@ if (engines) setInterval(async () => { rr.refresh(await engines.poll()); }, 3000
 // The project registry (core/projects/registry.mjs; docs/NEON-PROJECTS-PLAN.md): one repo per project, with what belongs to it.
 // The owner's own layout is a seed in the install's config folder (side-config/projects-seed.json), imported once per seed version;
 // after that projects are edited in Neon. Worktrees are re-read from git a minute after start and every 10 minutes.
-const projectsDevice = process.env.NEON_PIPELINE_DEVICE || 'mainhost';
-const projects = createRegistry({ file: `${DATA}/projects.json`, devices, device: projectsDevice, jobsDir: `${devices.homeOf?.(projectsDevice) ?? '/home/owner'}/neon-jobs`, log: (m) => console.log(m) });
+const projectsDevice = HOST_DEVICE;
+const projects = createRegistry({ file: `${DATA}/projects.json`, devices, device: projectsDevice, jobsDir: `${devices.homeOf?.(projectsDevice) ?? HOST_HOME}/neon-jobs`, log: (m) => console.log(m) });
 projectsRef = projects;
 { const seedFile = `${DOCKER ? '/run/neon' : CFG}/projects-seed.json`;
   if (existsSync(seedFile)) { try { const r = projects.importSeed(JSON.parse(readFileSync(seedFile, 'utf8'))); if (!r.already) console.log(`projects: seed imported, ${r.added.length} added${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.map((x) => `${x.id}: ${x.why}`).join('; ')})` : ''}`); } catch (e) { console.log(`projects: seed ${seedFile} unreadable: ${e.message}`); } } }

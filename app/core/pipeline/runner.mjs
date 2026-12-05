@@ -5,7 +5,7 @@
 // Lanes and states:
 //   job:        planning -> awaiting_plan_card -> awaiting_permissions_card -> executing (each step: pending -> running -> checking -> [reviewing] -> passed
 //               | skipped) -> accepting -> [awaiting_ship_card] -> shipping -> done.
-//               ONE plan that adapts (the owner, 2026-11-30). The plan card approves the goal, the scope (where the job may work),
+//               ONE plan that adapts (2026-11-30). The plan card approves the goal, the scope (where the job may work),
 //               the programs its checks run and the final checks (the definition of done). A step that fails gets one plain
 //               retry; after that, or when the final checks fail or sign-off says no, the orchestrator adjusts the plan
 //               (adapting; adjust.mjs): retry with guidance or on another engine, edit, add or skip steps. Inside the scope that
@@ -41,6 +41,7 @@
 //   credentialsFor(klass) -> [{ name, description, commands }], pushAccess(job) -> { ok, text } | null      the permissions card
 //   report(job) -> void                                                               a job ended (chat summary, Board card)
 //   progress(job, { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' })   a job changed (the chat's checklist)
+import { OWNER } from '../config/index.mjs';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { ENGINES, validatePipeline } from './config.mjs';
@@ -264,7 +265,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const replan = replanning ? { stepId: job.replanOf, existingIds: job.steps.map((s) => s.id) } : null;
     // The walls are checked against the repo this plan works in (a first plan's repo isn't the job's yet).
     const asJob = { ...job, repo: replanning ? job.repo : plan.repo };
-    // Student data (the repo, or a file in it): the job runs on local models only (the owner, 2026-11-29). That is Neon's call, not
+    // Student data (the repo, or a file in it): the job runs on local models only (2026-11-29). That is Neon's call, not
     // something a cloud orchestrator can plan around, so the plan goes to a local orchestrator instead of being rejected.
     if (!job.local && (ports.isWalled?.('', asJob) === 'student data' || (plan.steps ?? []).some((st) => (st.files ?? []).some((f) => ports.isWalled?.(f, asJob) === 'student data')))) {
       if (!runIsLocal(job)) return goLocal(job, plan, replanning);
@@ -427,7 +428,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   function onAcceptance(job, a) {
     accepted(job); event(job, 'acceptance', { accept: a.accept, reasons: a.reasons }); save(job);
     if (!a.accept) { later(job, () => adapt(job, { kind: 'not_signed_off', text: a.reasons })); return 'Received. Neon has the plan adjusted for what you found. End your turn now.'; }
-    later(job, async () => { job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job); return job.grant.askBeforeShip ? (to(job, 'awaiting_ship_card', 'signed off; the owner asked to be asked before shipping'), raise(job, 'ship', { ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null })) : ship(job); });
+    later(job, async () => { job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job); return job.grant.askBeforeShip ? (to(job, 'awaiting_ship_card', `signed off; ${OWNER} asked to be asked before shipping`), raise(job, 'ship', { ship: job.plan.ship, shipText: ports.shipDescribe?.(snapshot(job)) ?? null })) : ship(job); });
     return 'Signed off. Neon ships it now. End your turn.';
   }
 
@@ -523,7 +524,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
   const fixOverTime = (job) => job.fix && now() - Date.parse(job.fix.startedAt) > job.fixLimits.minutes * 60000;
 
-  // ---- adapting one plan (the owner, 2026-11-30): the orchestrator sees the plan, its history and the evidence, and hands in
+  // ---- adapting one plan (2026-11-30): the orchestrator sees the plan, its history and the evidence, and hands in
   // typed actions (submit_adjust, adjust.mjs). Budget: cfg.adjust adjustments per job; the user asking always gets one more.
   const triggerText = (t) => ({
     step_failed: () => `step ${t.step} kept failing: ${(t.defects ?? []).map((d) => d.what).join(' | ')}`,
@@ -762,9 +763,9 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     if (job.grant || choice === 'approve' || choice === 'approve_ask_ship') clockOn(job);
       if (kind === 'plan') {
         if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Cancelled on the plan card.'); }
-        if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', 'the owner asked for changes'); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
+        if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', `${OWNER} asked for changes`); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
         const files = [...new Set(job.steps.flatMap((s) => s.files))], commands = [...new Set([...job.steps.flatMap((s) => s.checks.filter((c) => c.type === 'command').map((c) => c.run)), ...job.plan.final_checks.map((c) => c.run)])];
-        // A production repo (Methods Market, Horde store) always gets its own ship card (the owner, 2026-11-29).
+        // A production repo (Methods Market, Horde store) always gets its own ship card (2026-11-29).
         job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask' || !!ports.shipProfile?.(job)?.production, at: iso(),
           scope: job.plan.scope ?? scopeOf({ steps: job.steps }), programs: [...programsOfAll(commands)] }; // the envelope adjustments may use without asking
         job.grant.lift = []; job.grant.credentials = {}; // the permissions card (next) fills these
@@ -799,14 +800,14 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         // The orchestrator stopped to ask (or gave up) and the user says go on: the plan runs again as it stands, from its first unfinished
         // step, with no adjustment spent. If it fails the same way, the usual ladder brings the orchestrator back. (A block like this
         // raised before 2026-12-01 has resume 'adapt'; its reason says what it was.)
-        if (askedBlock(b)) { for (const st of job.steps) if (st.state === 'pending') st.roleAttempts = 0; to(job, 'executing', 'the owner asked to carry on with the plan as it stands'); return next(job); }
+        if (askedBlock(b)) { for (const st of job.steps) if (st.state === 'pending') st.roleAttempts = 0; to(job, 'executing', `${OWNER} asked to carry on with the plan as it stands`); return next(job); }
         if (b.resume === 'adapt') return adapt(job, job.adaptTrigger ?? { kind: 'user', text: b.reason }, { by: 'owner' });
-        if (b.resume === 'commit') { const s = stepOf(job, b.step); to(job, 'executing', 'the owner asked to retry the commit'); return passStep(job, s); }
-        if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', 'the owner asked to try again'); return next(job); }
+        if (b.resume === 'commit') { const s = stepOf(job, b.step); to(job, 'executing', `${OWNER} asked to retry the commit`); return passStep(job, s); }
+        if (b.resume === 'step') { const s = stepOf(job, b.step); Object.assign(s, { state: 'pending', currentRole: s.role, roleAttempts: 0, usedFallback: false }); to(job, 'executing', `${OWNER} asked to try again`); return next(job); }
         if (b.resume === 'accept') { job.state = 'executing'; return accept(job); }
         if (b.resume === 'ship') return ship(job);
         job.run = b.run ? { ...b.run, id: 'interrupted' } : null; job.op = b.op ?? null;
-        to(job, b.from, 'the owner asked to try again'); return resume(job);
+        to(job, b.from, `${OWNER} asked to try again`); return resume(job);
       }
       if (kind === 'unmerged') {
         const u = job.unmerged ?? {}; job.unmerged = null;
@@ -837,7 +838,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         save(job); return confirmOrApply(job);
       }
       if (kind === 'diff') {
-        if (choice === 'make_job') return promote(job, 'the owner asked for a job');
+        if (choice === 'make_job') return promote(job, `${OWNER} asked for a job`);
         if (choice === 'discard') { await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Discarded; nothing changed in the repo.'); }
         job.landOnly = choice !== 'apply_ship';
         job.op = { name: 'commit' }; save(job); await ports.worktree.commit(snapshot(job)); job.op = null; save(job);

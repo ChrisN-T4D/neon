@@ -5,6 +5,7 @@
 // DATA on this machine. Only the local decider reads them: never a cloud engine, memory or the vault.
 // Only messages that START something are picked (intake.mjs starterOf: the first after 10 minutes of quiet or in a new chat
 // segment), because only those are ever routed; each comes with the exchange just before it, which the decider sees too.
+import { OWNER_ID } from '../config/index.mjs';
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
@@ -17,7 +18,7 @@ const LABELS = new Set([...LANES, 'skip']);
 export const fingerprint = (text) => createHash('sha256').update(String(text)).digest('hex').slice(0, 12);
 
 // A chat-log event that may go in the set: { at, text } or null.
-export function eligible(e, { users = ['owner', 'owner'] } = {}) {
+export function eligible(e, { users = [OWNER_ID, 'owner'] } = {}) {
   if (e?.type !== 'message' || e.data?.role !== 'user' || e.dataClass !== 'normal' || e.actor?.kind !== 'user' || !users.includes(e.actor?.id)) return null;
   if (e.data.attachments?.length) return null;
   const text = String(e.data.text ?? '').trim();
@@ -43,7 +44,7 @@ export function createIntakeLabels({ chatLog, file, decide = null, users, now = 
       let e; try { e = JSON.parse(line); } catch { continue; }
       if (e.type !== 'message') continue;
       if (e.data?.role === 'assistant') { if (e.data.text) reply = e; continue; }
-      if (e.data?.role !== 'user' || e.actor?.kind !== 'user' || !(users ?? ['owner', 'owner']).includes(e.actor?.id)) continue;
+      if (e.data?.role !== 'user' || e.actor?.kind !== 'user' || !(users ?? [OWNER_ID, 'owner']).includes(e.actor?.id)) continue;
       const m = eligible(e, { users });
       if (m) {
         const { starter, gapMin, context } = starterOf(prev, reply, e);

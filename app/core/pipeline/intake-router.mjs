@@ -1,7 +1,7 @@
 // Intake (docs/NEON-PIPELINE-PLAN.md, "0. Intake", phase 4). Three modes, picked in Settings > Intake:
 //   - shadow:  the decider only logs what it would have done.
-//   - suggest: (the owner, 2026-11-29) passive. Before the chat answers a message, the decision model (decider-s1.mjs: a System One
-//              model on gpuhost's 3060) gives the probability that it is work. Past the threshold, the chat engine gets a private note
+//   - suggest: (2026-11-29) passive. Before the chat answers a message, the decision model (decider-s1.mjs: a System One
+//              model on the GPU machine's 3060) gives the probability that it is work. Past the threshold, the chat engine gets a private note
 //              saying so, and may ask the user whether to start a job, quick fix or brainstorm; only the user's tap on the
 //              hand_off card starts one. What the user then starts (or not) becomes a labelled example: it learns over time.
 //   - live:    acts by itself (below). Kept, but locked behind the bar.
@@ -18,6 +18,7 @@
 // Only a message that STARTS something is considered (intake.mjs starterOf: the first after 10 minutes of quiet, or in a new chat
 // segment). Anything else carries on the conversation in progress and stays with it, in shadow too. The decider also gets the
 // exchange just before the message, as context.
+import { OWNER_ID } from '../config/index.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { starterOf } from './intake.mjs';
@@ -37,7 +38,7 @@ export function meetsBar(r, bar = BAR) {
 }
 
 // What came before a message the chat just took: the latest main-chat events (oldest first), ending with it.
-export function situation(events, text, { users = ['owner', 'owner'] } = {}) {
+export function situation(events, text, { users = [OWNER_ID, 'owner'] } = {}) {
   const own = (e) => e.type === 'message' && e.data?.role === 'user' && e.actor?.kind === 'user' && users.includes(e.actor?.id);
   let i = events.length - 1; while (i >= 0 && !(own(events[i]) && String(events[i].data?.text ?? '').trim() === String(text).trim())) i -= 1;
   const msg = i >= 0 ? events[i] : { at: new Date().toISOString(), segment: events.at(-1)?.segment ?? null };

@@ -22,7 +22,7 @@ function world(t, { results = GOOD, publish: pub = null } = {}) {
   const events = [], shadowed = [], decided = [], recorded = [], started = [], keyring = createKeyring(), store = createPipelineStore({ file: join(dir, 'p.json') });
   let chat;
   const ports = { run: async () => ({ done: new Promise(() => {}) }), card: async (c) => { const id = `pcard-${started.length}-${Math.random()}`; chat.card({ ...c, id }); return id; }, progress: (j, c) => chat.progress(j, c),
-    worktree: { create: async (j) => ({ device: 'mainhost', root: `/x/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} }, checks: async () => ({ results: [] }), diff: async () => [], ship: async () => ({ ok: true }) };
+    worktree: { create: async (j) => ({ device: 'host', root: `/x/${j.id}`, branch: `job/${j.id}` }), commit: async () => {}, discard: async () => {} }, checks: async () => ({ results: [] }), diff: async () => [], ship: async () => ({ ok: true }) };
   const control = createPipeline({ dir: join(dir, 'jobs'), store, keyring, ports });
   const publish = pub ?? ((s, ev) => { events.push(ev); return ev; });
   chat = createPipelineChat({ publish, control, store });

@@ -1,3 +1,4 @@
+import { OWNER } from '../../config/index.mjs';
 import { sendObjective, HORIZONS } from '../../home/goals-store.mjs';
 import { createPlansBoard } from '../../home/plans-board.mjs';
 import { mcpCall } from '../../home/mcp.mjs';
@@ -10,7 +11,7 @@ export function register({ goals, ha, upstreams, upToken, add, log }) {
   const showGoal = (g) => [`${g.id} | ${g.title} | ${g.status}${g.horizon ? ` | ${g.horizon}` : ''}${g.why ? ` | why: ${g.why}` : ''} | ${g.objectives.filter((o) => o.done).length} of ${g.objectives.length} done`, ...g.objectives.map(showObj)].join('\n');
   const goal = { type: 'string', description: 'Goal id (from goals_list)' }, objective = { type: 'string', description: 'Objective id (from goals_list)' };
 
-  add('goals_list', 'List the owner\'s plans and goals with their objectives (ids, progress, which are on the to-do list). status: active (default), done, dropped or all.',
+  add('goals_list', `List ${OWNER}'s plans and goals with their objectives (ids, progress, which are on the to-do list). status: active (default), done, dropped or all.`,
     { status: { type: 'string', enum: ['active', 'done', 'dropped', 'all'] } }, [],
     async (a) => { const l = goals.list({ status: a.status ?? 'active' }); return { text: l.length ? l.map(showGoal).join('\n\n') : 'No goals yet.' }; });
 

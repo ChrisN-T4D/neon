@@ -67,7 +67,7 @@ test('a device folder: listed with find, text read with readFile, PDFs with pdft
   };
   const m = model('See [1].');
   const r = createResearch({ devices, llm, fetchImpl: m.fetchImpl });
-  const out = await r.run({ source: 'device', device: 'mainhost', folder: '/home/owner/notes', question: 'boundaries and subsystems' });
+  const out = await r.run({ source: 'device', device: 'host', folder: '/home/owner/notes', question: 'boundaries and subsystems' });
   assert.deepStrictEqual(out.sources[0], { n: 1, file: '/home/owner/notes/b.pdf', page: 2 });
   assert(ran[0].startsWith("find '/home/owner/notes'"));
   assert(ran.some((c) => c.startsWith('pdftotext ') && c.includes("'/home/owner/notes/b.pdf'")));

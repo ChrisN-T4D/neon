@@ -94,7 +94,7 @@
             },
             "host": {
               "type": "string",
-              "description": "The machine it is in, like gpuhost."
+              "description": "The machine it is in, like gpu-box."
             }
           },
           "required": [

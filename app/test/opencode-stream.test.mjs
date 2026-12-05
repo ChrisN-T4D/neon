@@ -35,7 +35,7 @@ const recorded = [
   ev('session.tool.called', { assistantMessageID: M2, id: 'call_2', input: { code: 'return await tools.shell.device_status({})' }, executed: false }),
   ev('session.tool.progress', { assistantMessageID: M2, id: 'call_2', metadata: { toolCalls: [{ tool: 'shell.device_status', status: 'running' }] } }),
   ev('session.tool.progress', { assistantMessageID: M2, id: 'call_2', metadata: { toolCalls: [{ tool: 'shell.device_status', status: 'completed' }] } }),
-  ev('session.tool.success', { assistantMessageID: M2, id: 'call_2', content: [{ type: 'text', text: '{"mainhost":{"overall":"up"}}' }], executed: false }),
+  ev('session.tool.success', { assistantMessageID: M2, id: 'call_2', content: [{ type: 'text', text: '{"host":{"overall":"up"}}' }], executed: false }),
   ev('session.step.ended', { assistantMessageID: M2, finish: 'tool-calls' }),
   ev('session.step.started', { assistantMessageID: M3 }),
   ev('session.reasoning.started', { assistantMessageID: M3, ordinal: 0 }),

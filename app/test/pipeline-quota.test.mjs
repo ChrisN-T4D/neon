@@ -92,7 +92,7 @@ test('runner + quota guard: exhausted or over-reserve Claude skips straight to C
     diff: async ({ step }) => step.files.map((path) => ({ path, added: 1, removed: 0 })),
     apply: async () => {},
     card: async (c) => { cards.push(c); chat.card(c); return `pcard-${cards.length}`; },
-    worktree: { create: async (job) => ({ device: 'mainhost', root: `/home/owner/neon-jobs/${job.id}` }), commit: async () => {}, discard: async () => {} },
+    worktree: { create: async (job) => ({ device: 'host', root: `/home/owner/neon-jobs/${job.id}` }), commit: async () => {}, discard: async () => {} },
     ship: async () => ({ ok: true, text: 'shipped' }),
   };
   const control = createPipeline({ dir: join(dir, 'jobs'), store, keyring, ports });
@@ -138,7 +138,7 @@ test('Strata effort profiles pass thinking/reasoning_effort and strip <think> bl
   };
   const submitted = [];
   const tw = createTextWorker({ llm: () => ({ baseUrl: 'http://strata/v1', model: 'Qwen3' }), readFile: async () => null, submit: async (_s, _n, a) => submitted.push(a), fetchImpl });
-  const task = { goal: 'g', device: 'mainhost', root: '/r', step: { id: 's1', title: 't', spec: 's', files: ['a.js'], checks: [] } };
+  const task = { goal: 'g', device: 'host', root: '/r', step: { id: 's1', title: 't', spec: 's', files: ['a.js'], checks: [] } };
   await tw.run({ job: { id: 'j1' }, run: { id: 'r1', purpose: 'work' }, role: { model: 'strata:high' }, task, scope: {} }).done;
   assert.deepEqual(seen[0].chat_template_kwargs, { enable_thinking: true });
   assert.equal(seen[0].reasoning_effort, 'high');

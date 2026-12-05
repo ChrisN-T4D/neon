@@ -2,6 +2,7 @@
 // tap lets the local model (Strata) read that folder, read-only (core/research/research.mjs). The work runs in the background and its answer
 // arrives as its own message in the conversation that asked. Walls: a secret folder is refused; a student-data folder can be researched only
 // from a local conversation (Neon Private, a project marked local), because the answer is built from student data and goes back to whoever asked.
+import { HOST_DEVICE, HOST_HOME } from '../../config/host.mjs';
 import { isSecretPath, isStudentPath } from '../../policy/policy.mjs';
 import { isNcStudent } from '../nextcloud-policy.mjs';
 import { researchText } from '../../research/research.mjs';
@@ -14,7 +15,7 @@ export function register({ research = null, deliverResearch = null, devices, add
     // The device is `machine`, not `device`: the gateway makes every tool with a `device` argument require one, and a Nextcloud lookup has none.
     const source = a.source === 'device' || (a.machine && a.source !== 'nextcloud') ? 'device' : 'nextcloud';
     const folder = String(a.folder ?? '').trim(), question = String(a.question ?? '').trim();
-    if (!folder || !folder.startsWith('/') && !folder.startsWith('~/')) bad('folder must be a full path (a Nextcloud path like /School Work, or a device path like /home/owner/notes)');
+    if (!folder || !folder.startsWith('/') && !folder.startsWith('~/')) bad(`folder must be a full path (a Nextcloud path like /School Work, or a device path like ${HOST_HOME}/notes)`);
     if (folder.split('/').includes('..')) bad('no .. in the folder');
     if (question.length < 8 || question.length > 1000) bad('question: say what to find out, 8 to 1000 characters');
     const device = source === 'device' ? (a.machine ?? null) : null;
@@ -24,7 +25,7 @@ export function register({ research = null, deliverResearch = null, devices, add
     return { source, device, folder, question, student };
   };
   add('research_folder', 'Answer a question from the files in ONE folder (Nextcloud, or a device) with a single approval card, instead of listing and reading file by file. The local model (Strata) reads the folder read-only: Neon picks the passages that match the question from its text files and PDFs, and Strata answers from those with numbered sources. It runs in the background; the answer arrives as its own message. A student-data folder can be researched only from a local conversation.',
-    { folder: { type: 'string', description: 'A Nextcloud path like /School Work, or a device path like /home/owner/research_notes' }, question: { type: 'string' }, source: { type: 'string', enum: ['nextcloud', 'device'], description: 'Default nextcloud; device when a machine is given' }, machine: { type: 'string', description: 'For source device: which device (see list_nodes), e.g. mainhost' } }, ['folder', 'question'],
+    { folder: { type: 'string', description: `A Nextcloud path like /School Work, or a device path like ${HOST_HOME}/research_notes` }, question: { type: 'string' }, source: { type: 'string', enum: ['nextcloud', 'device'], description: 'Default nextcloud; device when a machine is given' }, machine: { type: 'string', description: `For source device: which device (see list_nodes), e.g. ${HOST_DEVICE}` } }, ['folder', 'question'],
     async (a, caller) => {
       const c = check(a, caller);
       const r = await approve(caller, 'research_folder', { folder: c.folder, question: c.question, source: c.source, ...(c.device ? { machine: c.device } : {}) }, null);

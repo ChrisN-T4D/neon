@@ -8,7 +8,7 @@ function world({ result = { answer: 'A [1].', sources: [{ n: 1, file: '/x', page
   const cards = [], runs = [], delivered = [];
   const asks = { buildApproval: async (x) => { cards.push(x); return { id: `c${cards.length}`, data: x }; }, checkPaused: () => null };
   const research = { run: async (o) => { runs.push(o); if (fail) throw new Error(fail); return result; } };
-  const gw = createGateway({ devices: { known: () => ['mainhost', 'neon'] }, ha: null, upstreams: {}, asks, audit: () => {}, home: '/home/neon', research, deliverResearch: async (caller, text) => { delivered.push({ caller, text }); } });
+  const gw = createGateway({ devices: { known: () => ['host', 'neon'] }, ha: null, upstreams: {}, asks, audit: () => {}, home: '/home/neon', research, deliverResearch: async (caller, text) => { delivered.push({ caller, text }); } });
   return { gw, cards, runs, delivered };
 }
 const cloud = { user: 'claude', class: 'cloud' }, local = { user: 'opencode', class: 'local' };
@@ -93,7 +93,7 @@ test('bad requests are refused before any card', async () => {
     /question/
   );
   await assert.rejects(
-    w.gw.call('research_folder', { folder: '/home/neon/.ssh', question: 'what keys are here?', source: 'device', machine: 'mainhost' }, cloud),
+    w.gw.call('research_folder', { folder: '/home/neon/.ssh', question: 'what keys are here?', source: 'device', machine: 'host' }, cloud),
     /secrets wall/
   );
   assert.equal(w.cards.length, before);

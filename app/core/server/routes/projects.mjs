@@ -3,7 +3,7 @@
 // request is not one of these.
 //   GET   /projects[?all=1]             the projects (archived ones too with all=1)
 //   GET   /projects/find?q=TEXT         the projects TEXT names, best first, and the one it names for sure (or null)
-//   GET   /projects/resolve?path=P      the project a path on mainhost belongs to (asks git for worktrees it doesn't know)
+//   GET   /projects/resolve?path=P      the project a path on the host belongs to (asks git for worktrees it doesn't know)
 //   GET   /projects/_mode               projects routing: off | shadow | on (core/projects/routing.mjs)
 //   PUT   /projects/_mode               set it: { mode } (owner only)
 //   GET   /projects/ID                  one project

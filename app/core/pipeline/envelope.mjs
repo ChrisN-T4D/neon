@@ -1,4 +1,4 @@
-// A job's envelope: what approving its plan card allows, beyond the steps as first written (the owner, 2026-11-30: "one plan,
+// A job's envelope: what approving its plan card allows, beyond the steps as first written (2026-11-30: "one plan,
 // with flexibility to adapt"). Inside it the orchestrator may adjust the plan without a card: add, edit, retry or skip steps,
 // add a file inside the scope, write a new check that uses programs the plan already used. Leaving it (a file outside the
 // scope, a program the plan never ran, a change to the final checks) needs the user's OK on a card.
