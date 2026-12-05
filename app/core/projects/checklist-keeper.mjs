@@ -1,6 +1,8 @@
 // The checklist's bookkeeping, done by code from the pipeline's state changes, so it happens whether or not a model remembers:
 //   a build starts            -> Now says so
 //   a build ships (it landed) -> its task is ticked and the Log gets a line
+//   a build ends unfinished (parts of the request open, or no report from the builder; merged or not)
+//                              -> the Log gets a line and the task stays open
 //   a build fails, is cancelled or ends without landing -> the Log gets a line and the task stays open
 // A build belongs to a task when it was started from one (job.request.task) or its request is that task's own text. What it was still
 // owed (the device was away) is kept in <DATA>/checklist-builds.json and tried again.
@@ -52,12 +54,13 @@ export function createChecklistKeeper({ lists, registry, file, log = () => {}, n
     e.now = nowLine; e.started = true; save();
   }
   async function writeEnd(id, e) {
-    const { state, landed, why } = e.end, p = registry.get(e.project);
+    const { state, landed, unfinished, why } = e.end, p = registry.get(e.project);
     const others = running(e.project, id);
     await lists.change(e.project, (text) => {
       const at = lists.stamp(), hit = bind(e, text);
       let out = text, line;
-      if (state === 'done' && landed) {
+      if (state === 'done' && unfinished) line = `${landed ? 'merged, but not finished' : 'ended unfinished, nothing merged'}: ${label(e)}`;
+      else if (state === 'done' && landed) {
         if (hit) out = setDone(out, hit, true);
         const lost = e.task && !hit && !readList(out).done.some((t) => sameText(t.text, e.task));
         line = `shipped: ${label(e)}${lost ? ' (its task is no longer in the list)' : ''}`;
@@ -89,7 +92,7 @@ export function createChecklistKeeper({ lists, registry, file, log = () => {}, n
     if (!e) {
       e = jobs[job.id] = { project, private: !!job.local, wanted: job.request?.task ? String(job.request.task) : null, asked: requestLine(job.request?.text), task: null, now: null, started: false, end: null, ended: false, at: now() };
     }
-    if (final && !e.end) e.end = { state: job.state, landed: !!job.landed, why: job.state === 'failed' ? firstSentence(job.outcome?.text) : '' };
+    if (final && !e.end) e.end = { state: job.state, landed: !!job.landed, unfinished: !!job.unfinished, why: job.state === 'failed' ? firstSentence(job.outcome?.text) : '' };
     if (!final && e.end) Object.assign(e, { end: null, ended: false, started: false }); // the same job set going again
     save();
     return queue(job.id, () => flush(job.id));

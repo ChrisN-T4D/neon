@@ -3,6 +3,7 @@
 // card that only the user's tap approves. A job that touches student data is shown (id and state only) and steered by a
 // local engine only.
 import { stateText } from './chat.mjs';
+import { unfinishedPrefix } from './herdr-report.mjs';
 
 export const JOBS_TOOL = {
   name: 'pipeline_jobs',
@@ -21,7 +22,7 @@ const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
 const idOf = (s) => { const t = String(s ?? '').trim().replace(/^#/, ''); return t ? (t.startsWith('job-') ? t : `job-${t}`) : ''; };
-const why = (j) => (j.state === 'blocked' ? j.blocked?.reason : FINAL.includes(j.state) ? j.outcome?.text : null);
+const why = (j) => (j.state === 'blocked' ? j.blocked?.reason : FINAL.includes(j.state) ? j.outcome?.text : j.state === 'awaiting_ship_card' ? unfinishedPrefix(j.unfinished).trim() || null : null);
 
 // A short private line per job that matters now (not finished, or ended in the last 3 hours), for the chat engine's prompt.
 // It never carries a student-data job's text. Null when there is nothing to say.
@@ -70,6 +71,8 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
       id: short(j.id), lane: j.lane, ...(j.backend ? { backend: j.backend } : {}), ...(j.projectId ? { projectId: j.projectId } : {}), state: j.state, stateText: stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
       steps: (j.steps ?? []).map((s) => ({ id: s.id, title: s.title, state: s.state, files: s.files, ...(s.defects?.length && s.state !== 'passed' ? { lastProblem: cut(s.defects[0].what, 400) } : {}) })),
       ...(j.herdr ? { herdr: { workspaceId: j.herdr.workspaceId, leadName: j.herdr.leadName, leadKind: j.herdr.leadKind, panes: j.herdr.panes ?? [] } } : {}),
+      // What the builder says it did, part by part; unfinished is set while a part is open or when it left no report.
+      ...(j.backend === 'herdr' ? { unfinished: j.unfinished ?? null, builderReport: j.report ?? null } : {}),
       ...(j.plan ? { planVersion: j.plan.version ?? 1, adjustments: j.counters?.adjustments ?? 0, planHistory: (j.planLog ?? []).slice(-5).map((h) => `v${h.version}: ${h.ops} (because ${h.reason})`) } : {}),
       ...(j.blocked ? { stuckBecause: j.blocked.reason } : {}), ...(j.outcome ? { outcome: j.outcome } : {}), ...(j.redo ? { replannedBecause: j.redo } : {}), ...(j.from ? { picksUp: short(j.from.job) } : {}),
       card: j.card ? { kind: j.card.kind, choices: j.card.choices ?? null } : null, workingCopy: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,

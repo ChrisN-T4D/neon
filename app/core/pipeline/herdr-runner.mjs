@@ -13,6 +13,7 @@ import { DEFAULT_PROFILES } from './ship.mjs';
 import { redact } from '../policy/policy.mjs';
 import { ENGINES } from './config.mjs';
 import { CONTEXT_CAP, CLAUDE_COMPACT_WINDOW } from '../engines/context-cap.mjs';
+import { REPORT_FILE, REPORT_LIMIT, itemLine, openItems, parseReport, reportRules, unfinishedOf, unfinishedPrefix } from './herdr-report.mjs';
 
 export const HERDR_FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -59,7 +60,32 @@ Finishing rules:
 - Run the relevant tests/checks before finishing.
 - Commit all finished changes cleanly on branch ${job.worktree.branch}.
 - Do NOT merge into ${job.worktree.baseBranch || 'main'}, do NOT git push, and do NOT deploy: Neon will show the diff on a Ship card and handle merge, push, deploy, and rollback after approval.
-- End your turn with a short summary of what changed and what checks passed.`;
+
+${reportRules()}`;
+}
+
+const wholeRequest = (job) => `Request: ${tail(job.request?.text, 4000)}`;
+
+// Sent once, by code, when a lead stops without a usable report.
+const nudgePrompt = (job, why) => `Neon: you stopped, but ${why === 'no report was written' ? `there is no ${REPORT_FILE}` : `Neon cannot use ${REPORT_FILE} (${why})`}.
+If part of the request is still unfinished and you can do it now, do it. If you are waiting on the person or something is stopping you, do not guess: say so in the report.
+
+${wholeRequest(job)}
+
+${reportRules()}`;
+
+// Sent when the person sends an unfinished job back from its card.
+function finishPrompt(job, note) {
+  const open = openItems(job.report);
+  const left = open.length ? `Still open:\n${open.map((a) => `- ${itemLine(a)}`).join('\n')}` : 'You stopped without saying what is done. Carry on until the request is carried out.';
+  return `Neon: this job is not finished.
+${left}${note ? `\nFrom the person: ${note}` : ''}
+
+${wholeRequest(job)}
+
+Do the open parts now. If something truly cannot be done from here, say exactly which tool, access or permission is missing.
+
+${reportRules()}`;
 }
 
 export function createHerdrRunner({
@@ -72,6 +98,7 @@ export function createHerdrRunner({
   profiles = DEFAULT_PROFILES,
   pollMs = 3000,
   idleSettlePolls = 2,
+  quietMs = 5 * 60000, // a lead that never visibly reacts to a message is treated as stopped after this
   now = () => Date.now(),
   newId = (p) => `${p}-${randomBytes(5).toString('hex')}`,
   log = () => {},
@@ -219,10 +246,34 @@ export function createHerdrRunner({
     job.herdr.closedAt = iso();
   }
 
+  // in the worktree but never part of the work: the folders linked in from the checkout, and the lead's report
+  const outside = (job) => [...(Array.isArray(job.worktree.linked) ? job.worktree.linked : []), REPORT_FILE];
+  const workSpecs = (job) => ['.', ...outside(job).map((p) => `:!/${p}`)].map(q).join(' ');
+
+  // The repo's own info/exclude keeps the report out of every commit, including the lead's.
+  async function hideReport(job) {
+    const line = `/${REPORT_FILE}`;
+    const r = await sh(`cd ${q(job.worktree.root)} && f=$(git rev-parse --git-path info/exclude) && mkdir -p "$(dirname "$f")" && { grep -qxF ${q(line)} "$f" 2>/dev/null || printf '\\n%s\\n' ${q(line)} >> "$f"; }`);
+    if (!r.ok) log(`herdr ${job.id}: could not hide ${REPORT_FILE} from git: ${tail(r.output, 300)}`);
+  }
+
+  // -> { report, why }. Throws when the device did not answer, so that is never mistaken for an empty report.
+  async function readReport(job) {
+    if (!job.worktree?.root) return parseReport('');
+    const r = await sh(`cd ${q(job.worktree.root)} && head -c ${REPORT_LIMIT * 4} ${q(REPORT_FILE)} 2>/dev/null || true`);
+    if (!r.ok) throw new Error(`reading the builder's report failed: ${tail(r.output, 300)}`);
+    return parseReport(stdout(r));
+  }
+
+  async function dropReport(job) {
+    if (!job.worktree?.root) return;
+    const r = await sh(`cd ${q(job.worktree.root)} && rm -f ${q(REPORT_FILE)}`);
+    if (!r.ok) throw new Error(`removing the old report failed: ${tail(r.output, 300)}`);
+  }
+
   async function inspectWorktree(job) {
     const root = job.worktree.root;
-    const linked = Array.isArray(job.worktree.linked) ? job.worktree.linked : [];
-    const specs = ['.', ...linked.map((p) => `:!/${p}`)].map(q).join(' ');
+    const specs = workSpecs(job);
     const st = await sh(`cd ${q(root)} && git status --porcelain -- ${specs}`);
     const dirty = stdout(st).split('\n').filter((l) => l.trim());
     const logRes = await sh(`git -C ${q(root)} log --oneline ${q(job.worktree.base)}..HEAD`);
@@ -239,12 +290,11 @@ export function createHerdrRunner({
 
   async function commitPendingInWorktree(job) {
     const root = job.worktree.root;
-    const linked = Array.isArray(job.worktree.linked) ? job.worktree.linked : [];
-    const specs = ['.', ...linked.map((p) => `:!/${p}`)].map(q).join(' ');
-    const st = await sh(`cd ${q(root)} && git status --porcelain -- ${specs}`);
+    const st = await sh(`cd ${q(root)} && git status --porcelain -- ${workSpecs(job)}`);
     if (!stdout(st).trim()) return false;
     const msg = `Neon job ${short(job.id)}: ${head(job.request.text, 100)}`;
-    const r = await sh(`cd ${q(root)} && git add -A -- ${specs} && ${commitCmd(msg)}`);
+    // Stage everything, then take the outside paths back out: `git add` fails when an exclude pathspec names an ignored path.
+    const r = await sh(`cd ${q(root)} && git add -A -- . && git reset -q -- ${outside(job).map(q).join(' ')} && ${commitCmd(msg)}`);
     if (!r.ok) throw new Error(`committing pending worktree edits failed: ${tail(r.output, 300)}`);
     return true;
   }
@@ -293,6 +343,10 @@ export function createHerdrRunner({
     to(job, 'starting', `creating worktree and Herdr workspace for ${repo}`);
 
     if (!job.worktree) job.worktree = await ports.worktree.create(snapshot(job));
+    await hideReport(job);
+    await dropReport(job); // nothing left from the base branch or an earlier lead may speak for this one
+    job.report = null;
+    job.unfinished = null;
     const lead = await pickLead(job);
     if (lead.none) return failOrBlock(job, `Every engine that could lead this build is out of quota (${lead.none}). Retry after a reset.`);
     const label = `job-${short(job.id)}`;
@@ -323,19 +377,50 @@ export function createHerdrRunner({
     ensurePoller();
   }
 
-  async function presentShipCard(job, { summary = '', manual = false } = {}) {
+  // The lead has stopped. Without a usable report it is asked once, by code, to carry on or to write one; after that the
+  // person gets the card, which says the job is not finished.
+  async function leadStopped(job) {
+    const read = await readReport(job).catch(() => null); // unread: presentShipCard tries again and says so
+    if (read && !read.report && !job.herdr.nudgedAt && job.herdr.leadName) {
+      try {
+        await hideReport(job);
+        await herdr.agentPrompt(job.herdr.leadName, nudgePrompt(job, read.why));
+        job.herdr.nudgedAt = job.herdr.askedAt = iso();
+        job.herdr.sawWorking = false;
+        job.herdr.idlePolls = 0;
+        event(job, 'report-asked', { why: read.why });
+        save(job);
+        return;
+      } catch (e) { log(`herdr ${job.id}: asking for the report failed: ${e.message}`); }
+    }
+    return presentShipCard(job, { read });
+  }
+
+  async function presentShipCard(job, { note = '', manual = false, read = null, closed = false } = {}) {
     if (job.state === 'awaiting_ship_card' && job.card) return;
     const wt = await inspectWorktree(job);
-    let note = summary;
-    if (!note && job.herdr?.leadPaneId && !job.local) {
+    let got = read;
+    if (!got) {
+      try { got = await readReport(job); }
+      catch (e) { got = { report: null }; note = [note, e.message].filter(Boolean).join(' '); } // not confirmed, so not finished
+    }
+    const { report } = got;
+    job.report = report;
+    job.unfinished = unfinishedOf(report);
+    let screen = ''; // the terminal is shown only when the lead gave no account of its own
+    if (!report && !job.local && !closed && job.herdr?.leadPaneId) {
       try {
-        const read = await herdr.paneRead(job.herdr.leadPaneId, { lines: 60 });
-        note = cleanLines(redact(read?.text ?? ''), 12);
+        const out = await herdr.paneRead(job.herdr.leadPaneId, { lines: 60 });
+        screen = cleanLines(redact(out?.text ?? ''), 6);
       } catch {}
     }
     job.herdr.lastDiff = wt;
-    to(job, 'awaiting_ship_card', manual ? 'ready for review (requested)' : 'Herdr lead finished');
+    const why = manual ? 'ready for review (requested)'
+      : !job.unfinished ? 'Herdr lead finished'
+        : job.unfinished.reported ? 'Herdr lead stopped with parts not done' : 'Herdr lead stopped without a report';
+    to(job, 'awaiting_ship_card', why);
     const shipText = ports.shipDescribe?.(snapshot(job)) ?? null;
+    const canFinish = !!job.unfinished && !closed && !job.herdr.closedAt && !!job.herdr.leadName && !!job.herdr.workspaceId;
     await raise(job, 'ship', {
       backend: 'herdr',
       repo: job.repo,
@@ -344,10 +429,13 @@ export function createHerdrRunner({
       commits: wt.commits,
       dirtyCount: wt.dirtyCount,
       hasChanges: wt.hasChanges,
-      summary: note ? tail(note, 900) : '',
+      report,
+      unfinished: job.unfinished,
+      note,
+      screen: screen ? tail(screen, 600) : '',
       ship: job.plan?.ship ?? { profile: basename(job.repo ?? '') },
       shipText,
-    }, wt.hasChanges ? ['ship', 'skip_ship', 'cancel'] : ['cancel']);
+    }, [...(canFinish ? ['finish'] : []), ...(wt.hasChanges ? ['ship', 'skip_ship'] : []), 'cancel']);
   }
 
   async function shipJob(job) {
@@ -356,6 +444,11 @@ export function createHerdrRunner({
     save(job);
     let r;
     try {
+      if (job.worktree) { // read again: this is what the outcome and the project's checklist go by
+        const { report } = await readReport(job);
+        job.report = report;
+        job.unfinished = unfinishedOf(report);
+      }
       await commitPendingInWorktree(job);
       await closeWorkspace(job);
       r = await ports.ship({ job: snapshot(job) });
@@ -381,8 +474,8 @@ export function createHerdrRunner({
     job.op = null;
     job.card = null;
     job.blocked = null;
-    job.outcome = { status: state, text, at: iso() };
-    to(job, state, text);
+    job.outcome = { status: state, text: state === 'done' ? `${unfinishedPrefix(job.unfinished)}${text}` : text, at: iso() };
+    to(job, state, job.outcome.text);
     try { await ports.report?.(snapshot(job)); } catch (e) { log(`herdr ${job.id}: report failed: ${e.message}`); }
     maybeStopPoller();
   }
@@ -419,7 +512,7 @@ export function createHerdrRunner({
           if (!ws) {
             if (job.state === 'awaiting_ship_card') { job.herdr.panes = []; return; }
             const wt = job.worktree ? await inspectWorktree(job).catch(() => ({ hasChanges: false })) : { hasChanges: false };
-            if (wt.hasChanges) return presentShipCard(job, { summary: 'Herdr workspace was closed; changes remain on the job branch.' });
+            if (wt.hasChanges) return presentShipCard(job, { note: 'Herdr workspace was closed; changes remain on the job branch.', closed: true });
             return finish(job, 'cancelled', 'Herdr workspace was closed with no changes.');
           }
           const rawPanes = panesByWs.get(ws.workspace_id) ?? [];
@@ -475,14 +568,17 @@ export function createHerdrRunner({
           }
 
           if (job.state === 'working' && lead) {
-            const leadDone = lead.status === 'done' || (lead.status === 'idle' && job.herdr.sawWorking);
+            const stopped = lead.status === 'done' || lead.status === 'idle';
             const newCompletion = lead.completionSeq != null && lead.completionSeq !== job.herdr.lastCompletionSeq;
-            if (leadDone && !working) {
+            const reacted = job.herdr.sawWorking || (lead.status === 'done' && newCompletion);
+            // a lost or instantly refused message must not leave the job "working" for good
+            const quiet = !reacted && now() - Date.parse(job.herdr.askedAt ?? job.herdr.promptedAt ?? job.createdAt) >= quietMs;
+            if (stopped && !working && (reacted || quiet)) {
               job.herdr.idlePolls = (job.herdr.idlePolls ?? 0) + 1;
               if ((lead.status === 'done' && newCompletion) || job.herdr.idlePolls >= idleSettlePolls) {
                 job.herdr.lastCompletionSeq = lead.completionSeq ?? job.herdr.lastCompletionSeq;
                 job.herdr.idlePolls = 0;
-                return presentShipCard(job);
+                return leadStopped(job);
               }
             } else {
               job.herdr.idlePolls = 0;
@@ -530,6 +626,7 @@ export function createHerdrRunner({
       card: job.card ? { kind: job.card.kind } : null,
       blocked: job.blocked?.reason ?? null,
       outcome: job.outcome ?? null,
+      unfinished: !!job.unfinished && ['awaiting_ship_card', 'shipping', 'done'].includes(job.state),
       plan: null,
       canCancel: !HERDR_FINAL.includes(job.state),
     };
@@ -546,6 +643,10 @@ export function createHerdrRunner({
     } else {
       const msg = String(text ?? '').trim();
       if (!msg) throw toModel('Provide text or keys to send to Herdr.');
+      await dropReport(job); // an earlier report must not speak for what is asked now
+      job.report = null;
+      job.unfinished = null;
+      if (job.herdr) job.herdr.nudgedAt = null;
       const isBlocked = (job.herdr?.panes ?? []).some((p) => (p.paneId === target || p.name === target) && p.status === 'blocked');
       if (isBlocked) {
         const pid = (job.herdr?.panes ?? []).find((p) => p.paneId === target || p.name === target)?.paneId ?? job.herdr.leadPaneId;
@@ -562,7 +663,7 @@ export function createHerdrRunner({
       tell(job, { type: 'card-retired', card: oldCard, why: 'Sent follow-up to Herdr.' });
     }
     job.blocked = null;
-    if (job.herdr) { job.herdr.sawWorking = false; job.herdr.idlePolls = 0; job.herdr.blockedSeq = null; }
+    if (job.herdr) { job.herdr.sawWorking = false; job.herdr.idlePolls = 0; job.herdr.blockedSeq = null; job.herdr.askedAt = iso(); }
     to(job, 'working', 'steered from chat');
     ensurePoller();
     return { state: job.state, target };
@@ -595,6 +696,8 @@ export function createHerdrRunner({
         blocked: null,
         op: null,
         outcome: null,
+        report: null, // the lead's own account of what it did (herdr-report.mjs)
+        unfinished: null,
       };
       jobs.set(job.id, job);
       event(job, 'created', { lane: job.lane });
@@ -652,6 +755,10 @@ export function createHerdrRunner({
             const msg = String(note ?? '').trim();
             if (!msg) throw toModel('Say what should change.');
             await doSteer(job, { text: msg });
+            return;
+          }
+          if (choice === 'finish') {
+            await doSteer(job, { text: finishPrompt(job, String(note ?? '').trim()) });
             return;
           }
           job.landOnly = choice === 'skip_ship';

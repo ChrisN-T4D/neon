@@ -58,6 +58,19 @@ test('failed, cancelled and not-landed builds are logged and the task stays open
   }
 });
 
+test('a build that ends unfinished leaves its task open, even when its work was merged', async () => {
+  const unfinished = { reported: true, open: 1, total: 2 };
+  for (const [landed, line] of [[true, 'merged, but not finished: Fix the layout'], [false, 'ended unfinished, nothing merged: Fix the layout']]) {
+    const t = setup();
+    await t.go('working');
+    await t.go('done', { landed, unfinished });
+    assert.equal(t.v().tasks.length, 2);
+    assert.deepEqual(t.v().done, []);
+    assert.equal(t.v().recent[0], `Dec 4 14:05 ${line}`);
+    assert.equal(t.v().now, '');
+  }
+});
+
 test('a /job whose text is a task is that task; the pipeline\'s project suffix is not part of it', async () => {
   const t = setup();
   const request = { text: 'check it on a phone\n\n(Project Site: work in the repo /home/owner/site on host.)' };

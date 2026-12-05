@@ -36,9 +36,9 @@
   // What a job is doing, for the chip and the list: k picks the dot (work | quiet | you | stuck | ended | done).
   function phase(j) {
     const name = STATE[j.state] ?? j.state.replace(/_/g, ' ');
-    if (FINAL.includes(j.state)) return { k: j.state === 'done' ? 'done' : 'ended', name, since: j.outcome?.at };
+    if (FINAL.includes(j.state)) return j.state === 'done' && j.unfinished ? { k: 'ended', name: 'Not finished', since: j.outcome?.at } : { k: j.state === 'done' ? 'done' : 'ended', name, since: j.outcome?.at };
     if (j.state === 'blocked') return { k: 'stuck', name };
-    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : j.state === 'awaiting_ship_card' ? 'Ready to ship' : j.state === 'awaiting_repo_card' ? 'Pick repo' : j.state === 'awaiting_private_card' ? 'Student data?' : 'Needs you', since: j.updatedAt };
+    if (j.card) return { k: 'you', name: j.state === 'awaiting_plan_card' ? 'Plan ready' : j.state === 'awaiting_permissions_card' ? 'Permissions' : j.state === 'awaiting_ship_card' ? (j.unfinished ? 'Not finished' : 'Ready to ship') : j.state === 'awaiting_repo_card' ? 'Pick repo' : j.state === 'awaiting_private_card' ? 'Student data?' : 'Needs you', since: j.updatedAt };
     if (j.backend === 'herdr') {
       const panes = j.herdr?.panes ?? [];
       const active = panes.filter((x) => x.status === 'working').length;
@@ -88,7 +88,7 @@
       if (j.op && !r) rows.push(el('div', { text: `Neon is ${({ check_step: 'running the step\'s checks', check_fix: 'running the fix\'s checks', final_checks: 'running the final checks', commit: 'committing', ship: 'shipping', 'neon-swap': 'restarting onto the new image' })[j.op] ?? j.op}.` }));
       if (j.card) rows.push(el('div', { class: 'jp-you', text: `Waiting on you: the ${CARD[j.card.kind] ?? j.card.kind} card in the chat.` }));
       if (j.state === 'blocked' && j.blocked) rows.push(el('div', { class: 'jp-bad', text: j.blocked }));
-      if (FINAL.includes(j.state) && j.outcome?.text) rows.push(el('div', { class: j.state === 'done' ? '' : 'jp-bad', text: j.outcome.text }));
+      if (FINAL.includes(j.state) && j.outcome?.text) rows.push(el('div', { class: j.state === 'done' && !j.unfinished ? '' : 'jp-bad', text: j.outcome.text }));
       if (!FINAL.includes(j.state)) {
         const acts = [];
         if (j.backend === 'herdr' && j.herdr?.workspaceId) {

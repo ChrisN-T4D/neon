@@ -200,3 +200,31 @@ test('the chat says when a job goes local because of student data; a card after 
   assert.deepEqual(q.options, ['Retry', 'Cancel the job'], 'a quota card offers Retry or Cancel, never Adjust the plan');
   assert.equal(q.details[0], 'Retry picks it up where it stopped once the quota resets.');
 });
+
+test('a Herdr job\'s card and end message lead with the builder\'s plain summary and say what is still open', async () => {
+  const events = [], answers = [];
+  const report = { summary: 'The chip is fixed; the phone layout is untouched.', asked: [{ item: 'Fix the chip', status: 'done', note: '' }, { item: 'Check it on a phone', status: 'not_done', note: 'no phone access' }], checks: ['npm test passed'], you_do: ['Open it on your phone'] };
+  const job = { id: 'job-abc', lane: 'job', backend: 'herdr', state: 'awaiting_ship_card', local: false, steps: [], request: { text: 'x' }, card: { id: 'pcard-1' }, report, unfinished: { reported: true, open: 1, total: 2 } };
+  const chat = createPipelineChat({ publish: (session, ev) => { events.push(ev); return ev; }, control: { get: () => job, answer: async (...a) => { answers.push(a); } }, store: { at: () => null, get: () => ({ config: { roles: {} } }) } });
+  const data = { backend: 'herdr', repo: '/home/owner/demo', branch: 'job/abc', files: [{ path: 'web/chip.js', added: 4, removed: 1 }], commits: ['abc Fix'], dirtyCount: 0, hasChanges: true, report, unfinished: job.unfinished, note: '', screen: '', shipText: 'Merge into main.' };
+  chat.card({ id: 'pcard-1', job, kind: 'ship', data, choices: ['finish', 'ship', 'skip_ship', 'cancel'] });
+  const card = events.at(-1).data;
+  assert.equal(card.question, 'Job abc is NOT finished: 1 of 2 parts of your request are still open. Ship what there is?');
+  assert.deepEqual(card.options, ['Send back to finish', 'Merge & ship anyway', 'Merge only anyway: no push or deploy', 'Discard']);
+  assert.deepEqual(card.details.slice(0, 5), [report.summary, 'Still open: Check it on a phone (not done: no phone access)', 'Done: Fix the chip', 'You still need to: Open it on your phone', 'Checked: npm test passed']);
+  assert.ok(card.details.includes('Changes: 1 file (+4 −1), 1 commit'));
+  assert.doesNotMatch(card.details.join('\n'), /web\/chip\.js/, 'no file list');
+  await chat.answer('pcard-1', { choice: 'Send back to finish' }, 'owner');
+  assert.deepEqual(answers.at(-1).slice(0, 3), ['job-abc', 'pcard-1', 'finish']);
+  chat.progress({ ...job, state: 'done', card: null, outcome: { text: 'NOT FINISHED (1 of 2 parts of the request still open). Merged.' } }, { type: 'state', from: 'shipping', to: 'done' });
+  assert.deepEqual(events.findLast((e) => e.type === 'plan.set').data.steps, [{ text: 'Job abc · not finished', status: 'todo' }]);
+  const end = events.at(-1).data.text;
+  assert.match(end, /^Job abc ended: NOT FINISHED \(1 of 2 parts of the request still open\)\. Merged\.\n\nThe chip is fixed/);
+  assert.match(end, /Still open: Check it on a phone/);
+
+  const clean = { ...report, asked: [report.asked[0]], you_do: [] };
+  const second = { ...job, id: 'job-def', card: { id: 'pcard-2' }, report: clean, unfinished: null };
+  chat.card({ id: 'pcard-2', job: second, kind: 'ship', data: { ...data, report: clean, unfinished: null }, choices: ['ship', 'skip_ship', 'cancel'] });
+  assert.equal(events.at(-1).data.question, 'Job def finished in Herdr. Review and ship?');
+  assert.deepEqual(events.at(-1).data.options, ['Merge & ship', 'Merge only: no push or deploy', 'Discard']);
+});

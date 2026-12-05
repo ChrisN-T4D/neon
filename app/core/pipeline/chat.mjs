@@ -5,6 +5,7 @@
 import { HOST_DEVICE, HOST_REPO } from '../config/host.mjs';
 import { randomBytes } from 'node:crypto';
 import { ENGINES, KIND_LABELS } from './config.mjs';
+import { itemLine, openItems } from './herdr-report.mjs';
 
 const ACTOR = { kind: 'system', id: 'pipeline' };
 const CHOICES = { // the buttons on each kind of card, and the runner's choice each one means
@@ -25,6 +26,53 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
 const FINAL = ['done', 'failed', 'cancelled', 'stopped'];
+// A Herdr build's report in lines: what is still open comes first, then what was done and what is left for the person.
+const reportLines = (r) => {
+  if (!r) return [];
+  const open = openItems(r), done = r.asked.filter((a) => a.status === 'done');
+  return [cut(r.summary, 900),
+    ...open.slice(0, 8).map((a) => cut(`Still open: ${itemLine(a)}`, 400)), ...(open.length > 8 ? [`…and ${open.length - 8} more parts still open`] : []),
+    ...(done.length ? [cut(`Done: ${done.map((a) => a.item).join(' · ')}`, 600)] : []),
+    ...r.you_do.slice(0, 6).map((t) => cut(`You still need to: ${t}`, 300))];
+};
+// The file list stays out of the card: how much changed is enough to decide on, and the branch has the rest.
+const changeLine = (data) => {
+  const files = data.files ?? [], sum = (k) => files.reduce((n, f) => n + (Number(f[k]) || 0), 0), commits = data.commits?.length ?? 0;
+  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const what = [...(files.length ? [`${count(files.length, 'file')} (+${sum('added')} −${sum('removed')})`] : []), ...(commits ? [count(commits, 'commit')] : []),
+    ...(data.dirtyCount ? [`${data.dirtyCount} not yet committed (Neon commits them before merging)`] : [])];
+  return what.length ? `Changes: ${what.join(', ')}` : null;
+};
+// The Ship card of a Herdr build. It says first whether the job is finished, from the builder's report (herdr-report.mjs).
+// A card stored before there were reports has neither field, and keeps its old wording.
+function herdrShipCard(j, data, choices) {
+  const u = data.unfinished, r = data.report, tail = data.hasChanges ? ' Ship what there is?' : ' It changed no files.';
+  const question = u?.reported ? `Job ${j} is NOT finished: ${u.open} of ${u.total} parts of your request are still open.${tail}`
+    : u ? `Job ${j} stopped without saying what it did, so it does not count as finished.${tail}`
+      : data.hasChanges ? `Job ${j} finished in Herdr. Review and ship?` : `Job ${j} finished in Herdr with no file changes.`;
+  const changes = changeLine(data), note = data.note ?? (data.summary ? `Last output: ${data.summary}` : ''), canFinish = choices?.includes('finish');
+  return {
+    question,
+    details: [
+      ...reportLines(r),
+      ...(r?.checks.length ? [cut(`Checked: ${r.checks.join(' · ')}`, 600)] : []),
+      ...(note ? [cut(note, 500)] : []),
+      ...(data.screen ? [cut(`Last lines on its screen: ${data.screen}`, 600)] : []),
+      ...(data.repo ? [`Repo: ${data.repo}${data.branch ? ` (branch ${data.branch})` : ''}`] : []),
+      ...(changes ? [changes] : []),
+      ...(data.hasChanges ? [`Ship: ${data.shipText ?? data.ship?.profile ?? 'merge'}`] : []),
+      canFinish ? 'Send back to finish gives the live builder the open parts again; or type what it should do instead.' : 'Type feedback here to send it straight back to the live Herdr planner instead.',
+    ],
+  };
+}
+// A job's closing message. A Herdr build that merged with parts open (or without a report) is not called done.
+const ENDED = { done: 'is done', failed: 'failed', stopped: 'stopped', cancelled: 'was cancelled' };
+const closing = (job, to) => {
+  const unfinished = job.backend === 'herdr' && to === 'done' && job.unfinished;
+  const head = `${job.lane === 'fix' ? 'Fix' : 'Job'} ${short(job.id)} ${unfinished ? 'ended' : ENDED[to]}: ${job.outcome?.text ?? ''}`; // an unfinished outcome opens with NOT FINISHED
+  const lines = job.backend === 'herdr' && to === 'done' ? reportLines(job.report) : [];
+  return [head, ...lines].join('\n\n');
+};
 // The buttons a card shows: its kind's, less any the runner left out (a blocked card whose error came straight back has no
 // Retry), with a quick fix's re-plan named for what it does.
 const labelsFor = (kind, choices, lane, data = {}) => {
@@ -35,7 +83,8 @@ const labelsFor = (kind, choices, lane, data = {}) => {
     return out;
   }
   if (kind === 'ship' && data.backend === 'herdr') {
-    const opts = [['Merge & ship', 'ship'], ['Merge only: no push or deploy', 'skip_ship'], ['Discard', 'cancel']];
+    const anyway = data.unfinished ? ' anyway' : ''; // shipping unfinished work is allowed, but the button says what it is
+    const opts = [['Send back to finish', 'finish'], [`Merge & ship${anyway}`, 'ship'], [`Merge only${anyway}: no push or deploy`, 'skip_ship'], ['Discard', 'cancel']];
     return opts.filter(([, v]) => !choices || choices.includes(v));
   }
   return (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'permissions' && data.step && v === 'approve' ? 'Approve and continue' : kind === 'permissions' && data.step && v === 'change' ? 'No, find another way' : kind === 'blocked' && v === 'retry' && data.asked ? 'Carry on as planned' : kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
@@ -76,7 +125,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   }
 
   // The question and the detail lines a card shows.
-  function describe(job, kind, data) {
+  function describe(job, kind, data, choices) {
     const j = short(job.id);
     switch (kind) {
       case 'plan': return {
@@ -108,22 +157,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
         question: cut(`Which repo should job ${j} work in? ${data.goal ?? ''}`, 400),
         details: [...(data.error ? [cut(`Note: ${data.error}`, 300)] : []), `Pick a repo below, or type its full path on ${HOST_DEVICE} (for example ${HOST_REPO}). Neon will make an isolated git worktree and open it in Herdr.`] };
       case 'ship':
-        if (data.backend === 'herdr') {
-          const files = (data.files ?? []).slice(0, 12).map((d) => `${d.path}${d.untracked ? ' (new)' : `: +${d.added} −${d.removed}`}`);
-          const more = (data.files?.length ?? 0) > 12 ? [`…and ${data.files.length - 12} more files`] : [];
-          return {
-            question: data.hasChanges ? `Job ${j} finished in Herdr. Review and ship?` : `Job ${j} finished in Herdr with no file changes.`,
-            details: [
-              ...(data.repo ? [`Repo: ${data.repo}${data.branch ? ` (branch ${data.branch})` : ''}`] : []),
-              ...(data.commits?.length ? [`Commits: ${data.commits.slice(0, 5).join(' · ')}`] : []),
-              ...(data.dirtyCount ? [`Uncommitted files in worktree: ${data.dirtyCount} (Neon will commit them on the job branch before merging).`] : []),
-              ...files, ...more,
-              ...(data.summary ? [cut(`Last output: ${data.summary}`, 500)] : []),
-              ...(data.hasChanges ? [`Ship: ${data.shipText ?? data.ship?.profile ?? 'merge'}`] : []),
-              'Type feedback here to send it straight back to the live Herdr planner instead.',
-            ],
-          };
-        }
+        if (data.backend === 'herdr') return herdrShipCard(j, data, choices);
         return { question: `Job ${j} is finished and signed off. Ship it?`, details: [`Ship: ${data.shipText ?? data.ship?.profile ?? 'none'}`, 'Merge only puts the work in the checkout and stops there. Cancel leaves it on the job\'s branch.'] };
       case 'blocked': {
         const fix = (data.lane ?? job.lane) === 'fix', replan = fix ? 'Make it a job plans it properly, with this error in hand.' : data.whole ? 'Re-plan sends the error to the orchestrator for a new plan; you approve that plan before anything runs.' : 'Adjust the plan gives the orchestrator the error to work around, inside what you approved.';
@@ -155,7 +189,8 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     }
     const status = (s) => (s.state === 'passed' || s.state === 'skipped' ? 'done' : ['running', 'checking', 'reviewing', 'committing'].includes(s.state) ? 'doing' : 'todo');
     const cfg = store.at(job.pipelineVersion) ?? store.get().config;
-    return [{ text: `Job ${short(job.id)}`, status: FINAL.includes(job.state) ? 'done' : 'doing' },
+    const open = job.state === 'done' && !!job.unfinished; // a Herdr build that ended with parts open is not ticked
+    return [{ text: `Job ${short(job.id)}${open ? ' · not finished' : ''}`, status: open ? 'todo' : FINAL.includes(job.state) ? 'done' : 'doing' },
       ...job.steps.map((s) => ({ text: `${s.title} · ${s.state === 'skipped' ? 'skipped' : cfg.roles[s.currentRole]?.name ?? s.currentRole}${s.state === 'reviewing' ? ' (in review)' : s.state === 'checking' ? ' (checks)' : s.state === 'committing' ? ' (committing)' : ''}`, status: status(s) })),
       ...(job.steps.length ? [{ text: 'Final checks and sign-off', status: job.state === 'accepting' ? 'doing' : ['awaiting_ship_card', 'shipping', 'done'].includes(job.state) ? 'done' : 'todo' }] : [])];
   }
@@ -168,7 +203,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
   return {
     // ports.card: put a job's card in the chat.
     card({ id, job, kind, data, choices }) {
-      const { question, details } = describe(job, kind, data), options = labelsFor(kind, choices, job.lane, data);
+      const { question, details } = describe(job, kind, data, choices), options = labelsFor(kind, choices, job.lane, data);
       const session = sessionFor(job);
       open.set(id, { job: job.id, kind, options, whole: !!data?.whole, session });
       publish(session, ev('ask.question', { askId: id, kind: 'question', question, options: options.map(([label]) => label), details }, { id, dataClass: job.local ? 'student' : 'normal' })); // a student-data job's cards never reach a cloud engine
@@ -260,7 +295,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       if (to === 'planning' && job.redo && ['blocked', 'executing'].includes(from)) say(`Job ${j}: re-planning with ${roleText(job, 'orchestrator')} because ${cut(job.redo.why, 300)}${job.redo.by === 'neon' ? ' (Neon did this on its own: retrying would fail the same way)' : ''}. You'll get the new plan to approve.`);
       if (from === 'new' && to === 'scoping') say(`Fix ${j}: sizing the change with ${roleText(job, 'fixer')} before anything is edited.`);
       if (FINAL.includes(to)) { for (const [askId, c] of open) if (c.job === job.id) this.retire(askId, 'No longer needed: the job ended.');
-        showRow(job); lastRow.delete(job.id); say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} ${({ done: 'is done', failed: 'failed', stopped: 'stopped', cancelled: 'was cancelled' })[to]}: ${job.outcome?.text ?? ''}`); return; }
+        showRow(job); lastRow.delete(job.id); say(closing(job, to)); return; }
       if (['executing', 'accepting', 'fixing', 'fix_checking', 'fix_reviewing', 'awaiting_diff_card', 'shipping'].includes(to)) showRow(job);
     },
     // `/job <what>` and `/fix <what>` from the chat. The message itself shows in the conversation like any other.

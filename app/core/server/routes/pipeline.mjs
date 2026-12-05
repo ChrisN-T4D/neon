@@ -13,6 +13,8 @@ const summary = (j) => ({
   worktree: j.worktree ? { device: j.worktree.device, root: j.worktree.root, branch: j.worktree.branch } : null,
   ...(j.herdr ? { herdr: { workspaceId: j.herdr.workspaceId, label: j.herdr.label, leadKind: j.herdr.leadKind, panes: j.herdr.panes ?? [] } } : {}),
   blocked: j.blocked ? { reason: j.blocked.reason } : null, outcome: j.outcome, counters: j.counters,
+  // A Herdr build's own report (core/pipeline/herdr-report.mjs): unfinished is set when parts are open or there is no report.
+  ...(j.backend === 'herdr' ? { unfinished: ['awaiting_ship_card', 'shipping', 'done'].includes(j.state) ? j.unfinished ?? null : null, reportSummary: j.report?.summary ?? null } : {}),
 });
 
 export async function pipelineRoutes({ pipeline, pipelineChat, intakeRouter, json, body }, { req, res, parts, who }) {

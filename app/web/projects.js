@@ -245,8 +245,9 @@
         } })
       ) : null;
       return el('div', { class: `pj-job${j.card && !ENDED.includes(j.state) ? ' needs' : ''}` },
-        el('div', { class: 'pj-head' }, el('h3', { text: `${j.lane === 'fix' ? 'Fix' : 'Job'} ${short(j.id)}` }), el('span', { class: 'pj-badge', text: j.state.replace(/_/g, ' ') })),
+        el('div', { class: 'pj-head' }, el('h3', { text: `${j.lane === 'fix' ? 'Fix' : 'Job'} ${short(j.id)}` }), el('span', { class: 'pj-badge', text: j.unfinished ? 'not finished' : j.state.replace(/_/g, ' ') })),
         el('div', { text: j.request?.text?.split('\n')[0]?.slice(0, 200) ?? '' }),
+        j.reportSummary ? el('p', { text: j.reportSummary }) : null,
         j.backend === 'herdr' && panes.length ? el('p', { class: 'pj-muted', text: `Herdr: ${panes.map((x) => `${x.agent || x.name || x.paneId} (${x.status})`).join(', ')}` }) : null,
         j.steps.length ? el('ol', { class: 'pj-steps' }, j.steps.map((s, i) => { const c = stepClass(s); return el('li', { class: c }, el('span', { class: 'pj-mark', 'aria-hidden': 'true', text: c === 'done' ? '✓' : c === 'stuck' ? '!' : '' }), el('span', { class: 'grow', text: `${i + 1}. ${s.title}` }), el('span', { class: 'pj-muted', text: s.state })); })) : null,
         j.card && !ENDED.includes(j.state) ? el('p', { class: 'pj-muted' }, el('b', { text: 'Waiting on you: ' }), `a ${j.card.kind} card. Answer it in the chat.`) : null,
