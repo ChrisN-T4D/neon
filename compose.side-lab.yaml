@@ -1,6 +1,9 @@
 # Side-instance integration with the existing lab services. No credentials are stored here.
 services:
   neon:
+    environment:
+      # This install's own repos and how each ships (side-config/ship-profiles.json). Missing or unreadable = nothing is pushed or deployed.
+      NEON_SHIP_PROFILES: /run/neon/ship-profiles.json
     volumes:
       - ./side-config:/run/neon:ro
 

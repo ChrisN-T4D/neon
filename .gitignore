@@ -1,6 +1,8 @@
 # Written by ./neon setup: secrets and per-install config at the top of the install. Never commit these.
 # (Anchored with a leading /, so code folders that happen to be named config/ are not caught.)
 /.env
+/.env.*
+!/.env.example
 /config/
 /secrets/
 /authelia/config/
@@ -23,3 +25,11 @@ modules/phone/android/local.properties
 # The host-side compose helper's socket folder
 /.neon-helper/
 /.fetch-stage/
+
+# The owner's own working notes and plans stay on this machine.
+/docs/local/
+/docs/*-PLAN.md
+/docs/CUTOVER.md
+/docs/SIDE-BY-SIDE.md
+/docs/SIDE-PARITY.md
+/docs/WORKSPACE-ACCESS.md

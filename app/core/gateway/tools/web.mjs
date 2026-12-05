@@ -31,7 +31,7 @@ export function register({ web, nextcloud, add, approve, log, tools }) {
     // A textbook (or any non-student file) inside a student-data folder: the assistant asks once, the owner's tap marks it, and from then on every
     // assistant may read it (core/gateway/nextcloud-policy.mjs nextcloud-safe-paths.json). Only the card marks; Settings > Gateway rules removes.
     add('mark_not_student_data', 'Ask the user to mark one Nextcloud file or folder inside a student-data folder (for example a textbook in /School Work) as NOT student data, so every assistant may read it from now on without a card. It puts a card in front of them; only their tap marks it, and it stays marked until they remove it in Settings. Never use it for anything that holds student work, grades or names.',
-      { path: { type: 'string', description: 'The full Nextcloud path, for example /School Work/Family Therapy An Overview 9th Edition.pdf' }, why: { type: 'string', description: 'What it is (for example: the course textbook)' } }, ['path', 'why'],
+      { path: { type: 'string', description: 'The full Nextcloud path, for example /School Work/Course Textbook 9th Edition.pdf' }, why: { type: 'string', description: 'What it is (for example: the course textbook)' } }, ['path', 'why'],
       async (a, caller) => {
         if (isNcSafe(a.path)) return { text: `${a.path} is already marked as not student data; read it with nc_cat or nc_ls.` };
         const problem = ncSafeProblem(a.path); if (problem) bad(problem);

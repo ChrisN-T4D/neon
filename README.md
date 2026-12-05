@@ -184,6 +184,8 @@ Only `maint-docker` has the Docker socket, and it answers four kinds of request 
 
 Add an account with `./neon user add NAME`, and change a password with `./neon user passwd NAME`. A new account can only use Neon once its name is added to `NEON_ALLOWED_USERS` in `.env`, followed by `./neon up`.
 
+**Settings and machine-specific values.** [`.env.example`](.env.example) lists every setting the compose files and `./neon` read from `.env`, which is untracked. A normal install gets its `.env` from `./neon setup`. The `compose.side-*.yaml` files hold no addresses, host names or personal folders: copy the last section of `.env.example` into `.env` and fill it in (a missing required value stops `docker compose` with a message). Two more optional files stay in the untracked `side-config/` folder: `compose.local.yaml` for your own mounts ([example](examples/compose.local.example.yaml)) and `ship-profiles.json` for how your own repos ship ([example](examples/ship-profiles.example.json)). The Nextcloud fetch helper (`tools/nextcloud-fetch.py`) has only generic walls built in; put folder names of your own to refuse in `~/.config/neon-fetch/deny.txt`, one per line.
+
 ## Security notes
 
 - Sign-in is Authelia behind Traefik, with HTTPS on every host name. Neon and Money Matters use OpenID Connect; the Job Board page is behind Authelia's forward-auth (its page carries the board's own API key). Two-factor sign-in is on unless you turned it off in setup. To register an authenticator app, Authelia sends a one-time code by "email". There is no mail server, so read the code with `./neon codes`.

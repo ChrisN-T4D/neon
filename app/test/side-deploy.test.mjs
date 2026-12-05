@@ -90,6 +90,13 @@ test('a good deploy tags a rollback and restarts only neon', async (t) => {
   assert.ok(fake.calls.find((c) => c.startsWith('compose')).endsWith('up -d --no-deps --no-build neon'));
 });
 
+test('this install\'s own compose file is applied last when it exists', async (t) => {
+  const w = world(t), fake = fakeDocker(w, { running: w.image('live', w.newer) });
+  w.put('side-config/compose.local.yaml', 'services: {}\n'); // untracked, so never compared with the commit
+  await run(w, fake, {});
+  assert.match(fake.calls.find((c) => c.startsWith('compose')), /compose\.side-a\.yaml -f \S*side-config\/compose\.local\.yaml up -d --no-deps --no-build neon$/);
+});
+
 test('a build that does not come up is rolled back', async (t) => {
   const w = world(t), fake = fakeDocker(w, { running: w.image('live', w.newer), boots: (image) => image === 'sha:running' });
   await assert.rejects(run(w, fake, {}), /previous Neon is running again/);

@@ -1,7 +1,7 @@
 # Private side-instance relay: staged, not activated
 
 The host relay owns two UNIX sockets under the user runtime directory. It forwards
-only to mainhost loopback ports 8952 (existing Board MCP), 8953 (existing registry
+only to the host's loopback ports 8952 (existing Board MCP), 8953 (existing registry
 MCP) and 8790 (the Writing workbench: it accepts the assistants' document delegation
 only from a loopback caller, so the relay is what lets the Neon container use it). A container listener on 127.0.0.1 forwards to each mounted socket. The
 relay does not authenticate or issue credentials: the existing upstream services

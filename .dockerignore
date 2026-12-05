@@ -1,5 +1,6 @@
 # The image needs only package*.json, contract/, app/ and docker/. Keep secrets and per-install files out of the build context.
 .env
+.env.*
 config/
 secrets/
 authelia/

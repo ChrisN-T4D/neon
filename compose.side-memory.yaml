@@ -53,11 +53,11 @@ services:
     cpus: 2
 
 networks:
-  ocr-net: # internal: no route out. Only Neon and the OCR container are on it. mainhost's Docker default pools are used up, so it gets a fixed subnet (172.29.2.x is unused there)
+  ocr-net: # internal: no route out. Only Neon and the OCR container are on it. It gets a fixed subnet (NEON_OCR_SUBNET in .env; pick one that is unused on this host)
     internal: true
     ipam:
       config:
-        - subnet: 172.29.2.0/24
+        - subnet: "${NEON_OCR_SUBNET:-172.29.2.0/24}"
 
 volumes:
   vault:

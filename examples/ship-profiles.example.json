@@ -1,0 +1,5 @@
+{
+  "/home/you/website": { "kind": "land", "label": "Website", "push": true, "production": true, "note": "A push to its tracked branch deploys to production." },
+  "/home/you/web-app": { "kind": "compose", "label": "Web app", "service": "web-app", "health": ["http://127.0.0.1:3000/"], "production": true, "note": "Restarting it ends live sessions." },
+  "/home/you/library": { "kind": "land", "label": "Library", "push": false }
+}

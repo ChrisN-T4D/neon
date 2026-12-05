@@ -1,14 +1,14 @@
 # Side-by-side instance, step 2: the modules that hold no personal data (engines, workspace, sandboxes, browser, web search).
 # Use with the sign-in file:  docker compose -f compose.side-login.yaml -f compose.side-modules.yaml up -d
 # Tokens live in ./secrets (gitignored), one per container. The workspace is ./workspace (gitignored, starts empty), not your home folder.
-# Web search uses the lab's existing SearXNG on mainhost instead of a bundled one.
+# Web search uses an existing SearXNG (NEON_SEARXNG_URL in .env) instead of a bundled one.
 services:
   neon:
     environment:
       NEON_DOCKER: "1"
       NEON_GATEWAY_URL: http://neon:8791/mcp/shell
       NEON_TERM_SOCKET: /run/neon-term/term.sock
-      NEON_SEARXNG_URL: http://192.168.1.20:8888
+      NEON_SEARXNG_URL: "${NEON_SEARXNG_URL:?Set NEON_SEARXNG_URL in .env (the SearXNG address Neon should use)}"
       NEON_APK_DIR: /run/neon-apk
     volumes:
       - ./workspace:/home/neon/workspace:ro
@@ -90,10 +90,10 @@ networks:
   default:
   sandbox-internal:
     internal: true
-  egress: # mainhost's Docker default pools are used up, so this one gets a fixed subnet (172.29.x is unused there)
+  egress: # a host whose Docker default address pools are used up needs a fixed, unused subnet: set NEON_EGRESS_SUBNET in .env
     ipam:
       config:
-        - subnet: 172.29.1.0/24
+        - subnet: "${NEON_EGRESS_SUBNET:-172.29.1.0/24}"
 
 volumes:
   instructions:

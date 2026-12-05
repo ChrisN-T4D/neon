@@ -129,6 +129,7 @@ export function createHerdrRunner({
     if (now() - repoCache.at < 60000 && repoCache.list.length) return repoCache.list;
     const found = new Map();
     for (const [path, p] of Object.entries(profiles)) {
+      if (path === '*') continue; // the default for unlisted repos, not a repo
       found.set(path, { path, label: p.label ?? basename(path), name: basename(path) });
     }
     try {

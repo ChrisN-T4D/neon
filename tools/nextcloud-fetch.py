@@ -28,7 +28,8 @@ RCLONE = shutil.which("rclone") or str(HOME / ".local" / "bin" / "rclone")  # sy
 
 MAX_LINES, MAX_REQUEST_BYTES, MAX_FILE_BYTES, MIN_FREE_AFTER, MAX_LISTED = 40, 4 * 2**30, 3 * 2**30, 8 * 2**30, 5000
 ALLOW_TOP = {"documents", "presentations", "templates", "zotero"}
-DENY_SEGMENTS = {"grading", "student datasets", "school work", "hermes", "filebrowser", "photos", "uploads", "backup-keys", ".ssh", ".git"}
+# Built-in generic walls. Personal folder names are NOT kept here: put them, one per line, in ~/.config/neon-fetch/deny.txt (also applied, never weaker).
+DENY_SEGMENTS = {"grading", "student datasets", "hermes", "filebrowser", "photos", "uploads", "backup-keys", ".ssh", ".git"}
 DENY_PATTERN = re.compile(r"(submission|gradebook|roster|password|secret|token|\.env\b|id_rsa|\.pem$|\.key$)", re.I)
 ZIPLIKE = (".zip", ".imscc")
 

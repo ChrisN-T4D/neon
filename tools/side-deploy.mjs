@@ -7,8 +7,8 @@
 //   node tools/side-deploy.mjs                check, build, tag a rollback, restart the neon service, roll back if it doesn't come up
 //   --ref <commit>   what to deploy (default HEAD)      --allow-lost   deploy although the listed files would be lost
 //
-// Only the `neon` service is restarted, with the side-by-side compose files below (never compose.yaml). NEON_SIDE_DIR, NEON_SIDE_PROJECT
-// and NEON_SIDE_FILES override the defaults.
+// Only the `neon` service is restarted, with the side-by-side compose files below (never compose.yaml), plus side-config/compose.local.yaml
+// if the install has one. NEON_SIDE_DIR, NEON_SIDE_PROJECT and NEON_SIDE_FILES override the defaults.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync, readdirSync, lstatSync, readlinkSync, existsSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const SIDE_FILES = ['compose.side-login.yaml', 'compose.side-modules.yaml', 'compose.side-memory.yaml', 'compose.side-lab.yaml', 'compose.side-bridge.yaml'];
 const CHECKED = ['app', 'contract', 'modules', 'package.json', 'package-lock.json']; // what the image takes from the repo and runs
+
+// This machine's own mounts and the like. Untracked, so it is not compared with the commit; applied last when it exists.
+export const LOCAL_FILE = 'side-config/compose.local.yaml';
 
 export class Refused extends Error {}
 
@@ -117,7 +120,8 @@ export async function sideDeploy({ repo, ref = 'HEAD', check = false, allowLost 
     dk(['build', '-f', join(ctx, 'docker/Dockerfile'), '--label', `org.opencontainers.image.revision=${sha}`, '-t', built, ctx], 'docker build', { inherit: true });
     if (liveImage() !== running) throw new Refused('the running Neon changed while this was building; run the deploy again');
     if (running) dk(['tag', running, rollback], 'tagging the rollback');
-    const compose = ['compose', '--project-name', project, '--project-directory', side, ...files.flatMap((f) => ['-f', join(side, f)])];
+    const applied = existsSync(join(side, LOCAL_FILE)) ? [...files, LOCAL_FILE] : files;
+    const compose = ['compose', '--project-name', project, '--project-directory', side, ...applied.flatMap((f) => ['-f', join(side, f)])];
     const up = () => docker([...compose, 'up', '-d', '--no-deps', '--no-build', 'neon'], { inherit: true });
     const state = () => { const id = containerId(); return id ? dk(['inspect', '--format', '{{.State.Status}} {{.RestartCount}}', id], 'docker inspect').trim() : 'missing'; };
     const answers = () => { const id = containerId(); return Boolean(id) && docker(['exec', id, 'curl', '-s', '-o', '/dev/null', '-w', '%{http_code}', 'http://127.0.0.1:8791/projects']).out.trim() === '401'; }; // signed out is refused: the server is up

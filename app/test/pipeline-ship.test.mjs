@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createShipper, describeShip, profileFor } from '../core/pipeline/ship.mjs';
+import { createShipper, describeShip, profileFor, loadProfiles } from '../core/pipeline/ship.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
 import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
@@ -165,12 +165,29 @@ test('neon: what it won\'t deploy by itself', async (t) => {
   assert.match((await w.shipper({ kind: 'neon' }).ship(await w.job('job-m4', { 'docs/only.md': 'd\n' }))).text, /^Shipped: merged into main; nothing in app\/ changed, so Neon needs no deploy\.$/);
 });
 
+const OWN = loadProfiles('own.json', { read: () => JSON.stringify({ '/home/owner/statassignments': { kind: 'land', push: true, production: true, label: 'Methods Market', note: 'A push to its tracked branch deploys Methods Market to production.' } }) });
+
 test('profiles and the card\'s ship line', () => {
-  assert.equal(profileFor('/home/owner/neon').kind, 'neon'); assert.equal(profileFor('/home/owner/statassignments').production, true);
-  assert.deepEqual(profileFor('/home/owner/somewhere-new'), { kind: 'land', push: true, label: 'somewhere-new' });
-  assert.match(describeShip({ repo: '/home/owner/statassignments', plan: { ship: {} } }), /then push if nothing else is waiting to be pushed\. Production: you get a ship card before it ships\. A push to its tracked branch deploys Methods Market/);
-  assert.match(describeShip({ repo: '/home/owner/statassignments', lane: 'fix' }), /Production: Apply and ship on this card is your go-ahead\./);
+  assert.equal(profileFor('/home/owner/neon').kind, 'neon'); assert.equal(profileFor('/home/owner/neon', OWN).kind, 'neon');
+  assert.equal(profileFor('/home/owner/statassignments', OWN).production, true);
+  assert.deepEqual(profileFor('/home/owner/somewhere-new', OWN), { kind: 'land', push: true, label: 'somewhere-new' });
+  assert.match(describeShip({ repo: '/home/owner/statassignments', plan: { ship: {} } }, OWN), /then push if nothing else is waiting to be pushed\. Production: you get a ship card before it ships\. A push to its tracked branch deploys Methods Market/);
+  assert.match(describeShip({ repo: '/home/owner/statassignments', lane: 'fix' }, OWN), /Production: Apply and ship on this card is your go-ahead\./);
   assert.match(describeShip({ repo: '/home/owner/neon', plan: { ship: { push: false } } }), /^Merge into the checkout's branch when it's safe\. Then deploy Neon/);
+});
+
+test('ship profiles come from a local file; one that cannot be used stops every push and deploy', () => {
+  const quiet = { log: () => {} };
+  assert.deepEqual(Object.keys(loadProfiles(undefined)), ['/home/owner/neon']);
+  const bad = [() => { throw new Error('ENOENT'); }, () => 'not json', () => '[]', () => '{"relative/path":{"kind":"land"}}', () => '{"/a":{}}', () => '{"/a":{"kind":"compose"}}'];
+  for (const read of bad) {
+    const p = loadProfiles('own.json', { read, ...quiet });
+    for (const repo of ['/home/owner/statassignments', '/home/owner/neon']) {
+      const x = profileFor(repo, p); assert.deepEqual([x.push ?? false, x.production], [false, true], `${repo} with ${read}`);
+    }
+  }
+  const strict = loadProfiles('own.json', { read: () => '{"*":{"push":false}}' });
+  assert.equal(profileFor('/somewhere/else', strict).push, false);
 });
 
 test('the runner: production gets a ship card, Merge only stops after the merge, a throw blocks with a retry, Neon\'s restart is reported by the Neon that comes back', async (t) => {
@@ -181,7 +198,7 @@ test('the runner: production gets a ship card, Merge only stops after the merge,
     run: async ({ key }) => { const scope = keyring.resolve(key).pipeline; setImmediate(async () => { if (scope.purpose === 'work') await p.submit(scope, 'submit_result', { summary: 'done' }); if (scope.purpose === 'accept') await p.submit(scope, 'submit_acceptance', { accept: true, reasons: 'ok' }); }); return { done: new Promise(() => {}) }; },
     card: async ({ kind, data }) => { cardData.push([kind, data]); return `c${cardData.length}`; }, checks: async () => ({ results: [] }), diff: async () => [{ path: 'README.md', added: 1, removed: 0 }],
     worktree: { create: async (j) => ({ device: 'mainhost', repo: j.repo, root: `/tmp/x/${j.id}`, branch: `job/${j.id}`, base: 'b', baseBranch: 'main' }), commit: async () => {}, discard: async () => {} },
-    shipProfile: (j) => profileFor(j.repo), shipDescribe: (j) => describeShip(j),
+    shipProfile: (j) => profileFor(j.repo, OWN), shipDescribe: (j) => describeShip(j, OWN),
     ship: async ({ job }) => { if (throwOnce) { throwOnce = false; throw new Error('reading the checkout\'s branch failed'); } shipped.push([job.id, !!job.landOnly]); return job.repo.endsWith('/neon') && !job.landOnly ? { ok: true, text: 'merged into main', swap: { image: 'neon:job-x', rollback: 'neon:before-job-x', id: 'sha256:new', rollbackId: 'sha256:old' } } : { ok: true, text: job.landOnly ? 'Applied: merged.' : 'Shipped: merged.' }; },
     restartNeon: async (swap) => { restarts.push(swap.image); }, verifyNeon: async () => verify,
   } }); };

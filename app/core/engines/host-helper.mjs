@@ -83,7 +83,9 @@ export function validateHelperRequest(input, actions = ACTIONS) {
 export function createHostHelper({ socketPath, composeFiles = [], docker = 'docker', run = spawn, log = () => {}, root = process.cwd(), natives = moduleSecrets(), actions = { ...moduleActions(), ...ACTIONS } } = {}) {
   if (!socketPath) throw new Error('socketPath is required');
   const files = [...composeFiles].filter((x) => typeof x === 'string' && x.length > 0);
-  const compose = ['compose', ...files.flatMap((f) => ['-f', f])];
+  // A side-by-side install's own compose file (untracked) goes last, so nothing the helper recreates loses this machine's mounts.
+  const local = 'side-config/compose.local.yaml';
+  const compose = () => ['compose', ...[...files, ...(files.some((f) => f.includes('compose.side-')) && existsSync(join(root, local)) ? [local] : [])].flatMap((f) => ['-f', f])];
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     let buf = '', handled = false;
     socket.setEncoding('utf8');
@@ -109,7 +111,7 @@ export function createHostHelper({ socketPath, composeFiles = [], docker = 'dock
     }
     return new Promise((resolve) => {
       const first = REPLY_FIRST.has(action); if (first) write(socket, { ok: true, started: true });
-      const child = run(docker, [...compose, ...actions[action]], { stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = '';
+      const child = run(docker, [...compose(), ...actions[action]], { stdio: ['ignore', 'pipe', 'pipe'] }); let out = '', err = '';
       child.stdout?.on('data', (d) => { out += d; }); child.stderr?.on('data', (d) => { err += d; });
       child.on('error', (e) => { if (!first) write(socket, { ok: false, error: e.message.slice(0, 200) }); else log({ action, error: e.message.slice(0, 120) }); resolve(); });
       child.on('close', (code) => { if (!first) write(socket, { ok: code === 0, code, output: `${out}${err}`.slice(-4000) }); else log({ action, code }); resolve(); });

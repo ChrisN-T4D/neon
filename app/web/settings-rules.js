@@ -46,7 +46,7 @@
     sec.appendChild(list);
 
     const form = el('form');
-    const pathInput = el('input', { type: 'text', required: true, placeholder: '/School Work/Family Therapy An Overview 9th Edition.pdf' });
+    const pathInput = el('input', { type: 'text', required: true, placeholder: '/School Work/Course Textbook 9th Edition.pdf' });
     const whyInput = el('input', { type: 'text', required: true, placeholder: 'the course textbook' });
     form.appendChild(el('label', {}, 'Nextcloud path ', pathInput)); // the label wraps its input, so it is announced with it
     form.appendChild(el('label', {}, ' What it is ', whyInput));

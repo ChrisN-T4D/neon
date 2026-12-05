@@ -17,6 +17,8 @@
 //                 Neon comes up and puts the old image back if not. The Neon that comes up reports how it went.
 //   Only checks made before anything changes may throw (the runner then blocks with a retry). After the merge, every
 //   failure comes back as text that says what was and wasn't done.
+import { readFileSync } from 'node:fs';
+
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const out = (r) => String(r.output ?? '').split('\n[stderr]\n')[0].trim();
 const lines = (r) => String(r.output ?? '').split('\n[stderr]\n')[0].split('\n').filter((l) => l.trim()); // untrimmed: porcelain lines start with a space
@@ -24,22 +26,40 @@ const tail = (s, n = 400) => { const t = String(s ?? '').trim(); return t.length
 const ident = (cmd) => `if git config user.email >/dev/null; then ${cmd}; else git -c user.name='Neon pipeline' -c user.email=neon-pipeline@localhost ${cmd.replace(/^git /, '')}; fi`;
 const few = (xs, n = 3) => `${xs.slice(0, n).join(', ')}${xs.length > n ? ` and ${xs.length - n} more` : ''}`;
 
-// Ship profiles for the repos Neon knows. Anything else: land, and push when it's safe.
-export const DEFAULT_PROFILES = Object.freeze({
-  '/home/owner/neon': { kind: 'neon', push: true, label: 'Neon' },
-  '/home/owner/statassignments': { kind: 'land', push: true, production: true, label: 'Methods Market', note: 'A push to its tracked branch deploys Methods Market to production.' },
-  '/home/owner/horde-store': { kind: 'land', production: true, label: 'Horde store', note: 'Horde store deploys through Railway; that step stays manual for now.' },
-  // Class Tools holds live class sessions in memory: a restart ends them, so it always gets its own ship card (Projects plan, phase 3).
-  '/home/owner/class-tools': { kind: 'compose', service: 'class-tools', health: ['http://192.168.1.20:8130/', 'http://192.168.1.20:8131/'], production: true, label: 'Class tools', note: 'Restarting it ends any live class session, so ship between classes.' },
-  '/home/owner/batch-grader': { kind: 'compose', service: 'grader-engine', label: 'Batch grader' },
-  '/home/owner/novel-engine': { kind: 'compose', service: 'novel-engine', health: 'http://127.0.0.1:3080/', push: true, label: 'Novel engine' },
-});
+// Ship profiles. Only Neon's own repo is built in. A machine's own repos are listed in a local file, never in this repo:
+// NEON_SHIP_PROFILES names a JSON object, { "/abs/path/to/repo": { kind, label, push, production, note, service, health } }
+// (see examples/ship-profiles.example.json). An entry "*" changes the default for every repo that has none.
+// Anything else: land, and push when it's safe. If the named file can't be used, nothing is pushed or deployed automatically,
+// because a repo whose push IS a production deploy may have been listed in it.
+const BUILT_IN = { '/home/owner/neon': { kind: 'neon', push: true, label: 'Neon' } };
+const UNREADABLE = 'The ship profiles file could not be read, so nothing is pushed or deployed for you.';
+
+export function loadProfiles(file, { read = (f) => readFileSync(f, 'utf8'), log = (m) => console.warn(m) } = {}) {
+  if (!file) return Object.freeze({ ...BUILT_IN });
+  try {
+    const own = JSON.parse(read(file));
+    const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!plain(own)) throw new Error('it is not a JSON object');
+    for (const [path, p] of Object.entries(own)) {
+      if (path !== '*' && !path.startsWith('/')) throw new Error(`"${path}" is not an absolute repo path`);
+      if (!plain(p) || (path !== '*' && !['land', 'compose', 'neon'].includes(p.kind))) throw new Error(`"${path}" needs a kind: land, compose or neon`);
+      if (p.kind === 'compose' && !p.service) throw new Error(`"${path}" needs the compose service name`);
+    }
+    return Object.freeze({ ...BUILT_IN, ...own });
+  } catch (e) {
+    log(`ship profiles: ${file}: ${e.message}. ${UNREADABLE}`);
+    const held = { push: false, production: true, note: UNREADABLE };
+    return Object.freeze({ '*': held, '/home/owner/neon': { kind: 'neon', label: 'Neon', ...held } });
+  }
+}
+
+export const DEFAULT_PROFILES = loadProfiles(process.env.NEON_SHIP_PROFILES?.trim());
 
 const files0 = (l) => l.why === 'the job changed nothing'; // nothing to merge: done is done
 
 export function profileFor(repo, profiles = DEFAULT_PROFILES) {
   const r = String(repo ?? '').replace(/\/+$/, '');
-  return profiles[r] ?? { kind: 'land', push: true, label: r.split('/').pop() || 'repo' };
+  return profiles[r] ?? { kind: 'land', push: true, label: r.split('/').pop() || 'repo', ...profiles['*'] };
 }
 
 // One line for the plan card (or the quick fix's diff card): what shipping this will do.

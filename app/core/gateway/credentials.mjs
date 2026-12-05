@@ -17,7 +17,7 @@
 //   "host-shop": { "device": "myhost", "deviceHome": "/home/you", "cwd": "~/shop", "env": { ... }, "commands": [ ... ] }
 //   The secret is still resolved here and sent for that one run. A folder on that machine is not looked for here (the node refuses to start a program
 //   in a folder it does not have), but a `pin` or `reviewDir` script is still read and hashed HERE, so its folder must be visible to Neon at the same
-//   path, read-only (compose.side-bridge.yaml mounts the lab's); a script this process cannot see never runs.
+//   path, read-only (on a side-by-side install, mount it in side-config/compose.local.yaml); a script this process cannot see never runs.
 // `railway:PROJECT/ENV/SERVICE#VAR` (or a #template such as postgresql://{PGUSER|url}:{PGPASSWORD|url}@{HOST}:{PORT}/{DB}) is fetched from Railway by the shell with the
 // railway-api credential, so a value the assistant may not read through railway_api can still be USED. A rule may also set `cwd` (its own folder), `note` (shown on
 // the approval card), `valueRe` (a pattern per value flag) and `pin` ([{file, sha256}]): the file must hash to exactly that, checked when the command is
@@ -293,7 +293,7 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
     }
     if (policyHits([['ls', dir]], klass)) throw bad('cwd is a protected folder');
     // On another machine this process cannot see the folder; the node will not start a program in one that is not there. (Pinned and reviewed
-    // scripts are still read HERE, so those folders must be visible at the same path, read-only: see compose.side-bridge.yaml.)
+    // scripts are still read HERE, so those folders must be visible at the same path, read-only: see examples/compose.local.example.yaml.)
     if (!c.deviceHome && (!existsSync(dir) || !statSync(dir).isDirectory())) throw bad(`there is no folder ${dir}`);
     return dir;
   };

@@ -1,0 +1,16 @@
+# This machine's own additions to a side-by-side install. Copy to side-config/compose.local.yaml (untracked) and edit.
+# tools/side-deploy.mjs and the host compose helper apply it last, when it exists. Add it to COMPOSE_FILE in .env too.
+services:
+  neon:
+    volumes:
+      # Scripts that a credential pins or shows on an approval card are checked inside Neon, so mount their folders at the host's own paths,
+      # read-only. Mount only the scripts folder, never a whole project folder that also holds tokens or .env files.
+      - { type: bind, source: /home/you/my-project/tools, target: /home/you/my-project/tools, read_only: true, bind: { create_host_path: false } }
+
+  # The workspace device (where Neon reads and writes files) can read extra host folders under /home/neon/workspace/reference/<name>.
+  # Add a bind line, `mkdir -p workspace/reference/<name>`, then recreate only the workspace service.
+  workspace:
+    volumes:
+      - { type: bind, source: /home/you/reference-files, target: /home/neon/workspace/reference/files, read_only: true, bind: { create_host_path: false } }
+    # tmpfs: # an empty tmpfs hides a subfolder of a mount from the device
+    #   - /home/neon/workspace/reference/files/not-for-neon:ro,size=1m

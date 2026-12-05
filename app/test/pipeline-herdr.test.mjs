@@ -151,7 +151,7 @@ test('herdr-runner: student-data repo forces local opencode and hides from cloud
   const dir = mkdtempSync(join(tmpdir(), 'neon-herdr-local-'));
   try {
     const env = makeFakeEnv();
-    const runner = createHerdrRunner({ dir, herdr: env.herdr, devices: env.devices, ports: env.ports, pollMs: 0 });
+    const runner = createHerdrRunner({ dir, herdr: env.herdr, devices: env.devices, ports: env.ports, pollMs: 0, profiles: { '/home/owner/batch-grader': { kind: 'compose', service: 'grader-engine', label: 'Batch grader' } } }); // a repo listed in this install's ship profiles
     const id = await runner.start({ lane: 'job', request: { text: 'Update rubric parser in batch-grader', from: 'owner' } });
     await runner.settled(id);
 
