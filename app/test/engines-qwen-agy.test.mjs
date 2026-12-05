@@ -137,7 +137,7 @@ test('qwen runs on its own sign-in, with the gateway added as its system setting
   const home = mkdtempSync(`${tmpdir()}/qr-`), data = `${home}/data`;
   let spec = null;
   const engines = { status: { qwen: { installed: true, loggedIn: true } }, spawn: (bin, args, opts) => { spec = { bin, args, opts }; const { EventEmitter } = require_events(); const c = new EventEmitter(); const { PassThrough } = require_stream(); c.stdout = new PassThrough(); c.stderr = new PassThrough(); c.stdin = new PassThrough(); c.kill = () => {}; setImmediate(() => { c.stdout.end(); c.emit('close', 0, null); }); return c; } };
-  const r = buildChatRunners({ home, dataDir: data, cwd: `${data}/cwd`, cfgDir: home, shellMcp: { url: 'http://neon:8791/mcp/shell', tokens: { claude: 'a', codex: 'b', opencode: 'c', qwen: 'QWEN-TOKEN', agy: 'e' } }, toolNames: [], engines });
+  const r = buildChatRunners({ home, dataDir: data, cwd: `${data}/cwd`, cfgDir: home, shellMcp: { url: 'http://neon:8791/mcp/shell', tokens: { claude: 'a', codex: 'b', opencode: 'c', qwen: 'QWEN-TOKEN', agy: 'e' } }, engines });
   const run = r.factories.qwen().start({ prompt: 'hi', cwd: `${data}/cwd` }); for await (const _ of run.events) { /* drain */ }
   assert.equal(spec.bin, 'qwen');
   assert.equal(spec.opts.env.QWEN_HOME, undefined, 'the real ~/.qwen (sign-in, provider) is used');
