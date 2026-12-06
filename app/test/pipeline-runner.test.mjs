@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore, defaultPipeline } from '../core/pipeline/config.mjs';
+import { setExtraRules } from '../core/policy/policy.mjs';
+import { applySecretMarks } from './user-marks.mjs';
 
 const T0 = Date.parse('2026-11-29T12:00:00Z');
 const STEP1 = { id: 's1', kind: 'code1', title: 'Add greet()', spec: 'export function greet(name)', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test test/greet.test.js' }] };
@@ -840,10 +842,20 @@ test('job: done means landed: work the checkout cannot take waits on a card (ret
 // ---- the permissions card (core/pipeline/permissions.mjs): after the plan card on every job, before anything runs.
 const permPorts = (over = {}) => ({ rootOf: (job) => job.worktree?.root ?? `/home/owner/neon-jobs/${job.id}`, homeDir: () => '/home/owner', checkCredentials: () => [], credentialStatus: async () => ({ ok: true, missing: [] }),
   pushAccess: async () => null, credentialDevice: () => 'host', credentialsFor: () => [{ name: 'railway-mre', description: 'Rental app deploys', device: 'host', commands: ['railway status (runs directly)'] }], ...over });
+const withSecretMarks = (t) => { applySecretMarks({ home: '/home/owner' }); t.after(() => setExtraRules(null)); };
 const tap = async (w, id, choice, note) => { await w.p.answer(id, w.card().id, choice, { note }); await w.p.settled(id); }; // one card only (answer() also approves the permissions card)
 const PW_STEP = { ...STEP1, kind: 'codeN', files: ['src/greet.js', 'src/ChangePasswordForm.js'] };
 
-test('permissions: every job gets the card after its plan card; a file the device protects by name is listed, approved once, and carried on the job\'s keys', async (t) => {
+test('permissions: with default empty secret rules, name-matching files need no lift on the permissions card', async (t) => {
+  const w = world({ ports: permPorts() }); t.after(w.cleanup);
+  const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
+  await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, steps: [PW_STEP, STEP2] });
+  await tap(w, id, 'approve');
+  assert.deepEqual(w.card().data.lift, []);
+});
+
+test('permissions: every job gets the card after its plan card; a file matched by opted-in secret name rules is listed, approved once, and carried on the job\'s keys', async (t) => {
+  withSecretMarks(t);
   const w = world({ ports: permPorts() }); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
   assert.equal(w.last('plan').task.credentials[0].name, 'railway-mre', 'the orchestrator is told which credentials it may name');
@@ -863,7 +875,8 @@ test('permissions: every job gets the card after its plan card; a file the devic
   assert.deepEqual(w.cards.map((x) => x.kind), ['plan', 'permissions'], 'one permissions card, not one per step');
 });
 
-test('permissions: what no card can allow (a .env file, a word the device refuses outside a path) goes back to the orchestrator before the user sees anything', async (t) => {
+test('permissions: what no card can allow (a .env file, a word matched by opted-in secret rules outside a path) goes back to the orchestrator before the user sees anything', async (t) => {
+  withSecretMarks(t);
   const w = world({ ports: permPorts({ checkCredentials: (needs) => needs.filter((n) => n.name === 'nope').map(() => 'needs.credentials: there is no credential "nope" open to this job.') }) }); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
   const bad = { ...PLAN, steps: [{ ...STEP1, kind: 'codeN', files: ['src/greet.js', 'config/.env.example'], checks: [{ type: 'command', run: 'node --test test/greet.test.js --test-name-pattern=password' }] }, STEP2], needs: { credentials: [{ name: 'nope', commands: ['nope deploy'], why: 'ship it' }] } };
@@ -919,6 +932,7 @@ test('permissions: a push that can\'t reach its remote blocks the start; Change 
 });
 
 test('permissions: a step that gains a protected path mid-job gets a card for just that, before it runs', async (t) => {
+  withSecretMarks(t);
   const w = world({ ports: permPorts() }); t.after(w.cleanup);
   const id = await approved(w);
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
@@ -934,6 +948,7 @@ test('permissions: a step that gains a protected path mid-job gets a card for ju
 });
 
 test('permissions: "No, find another way" on a mid-job card adjusts the plan; a restart shows the waiting card again', async (t) => {
+  withSecretMarks(t);
   const w = world({ ports: permPorts() }); t.after(w.cleanup);
   const id = await approved(w);
   for (let i = 0; i < 2; i++) { w.checkQueue.push(1); await hand(w, id, w.last('work'), 'submit_result', { summary: 'no' }); }
@@ -947,7 +962,8 @@ test('permissions: "No, find another way" on a mid-job card adjusts the plan; a 
   assert.match(w2.last('adapt').task.trigger.text, /the user didn't approve what step pw needs .*Find a way that doesn't need it \(their note: Leave the password form alone\.\)/);
 });
 
-test('permissions: a quick fix that touches a file the device protects by name becomes a job (a fix has no permissions card)', async (t) => {
+test('permissions: a quick fix that touches a file matched by opted-in secret name rules becomes a job (a fix has no permissions card)', async (t) => {
+  withSecretMarks(t);
   const w = world({ ports: permPorts() }); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'fix', request: { text: 'fix the password form' } }); await w.p.settled(id);
   assert.match(await hand(w, id, w.last('scope'), 'submit_scope', { ...SCOPE, files: ['src/ChangePasswordForm.js'] }), /bigger than a quick fix/);
@@ -956,6 +972,7 @@ test('permissions: a quick fix that touches a file the device protects by name b
 });
 
 test('permissions: the chat can send a job back from its permissions card with a note (pipeline_jobs replan), like "Change the plan"', async (t) => {
+  withSecretMarks(t);
   const w = world({ ports: permPorts() }); t.after(w.cleanup);
   const id = await w.p.start({ lane: 'job', request: { text: 'add a greeting' } }); await w.p.settled(id);
   await hand(w, id, w.last('plan'), 'submit_plan', { ...PLAN, steps: [PW_STEP, STEP2] });

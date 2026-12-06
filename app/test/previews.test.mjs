@@ -97,7 +97,6 @@ test('preview_media refuses secrets, protected files, other kinds, renamed docum
   const w = world(t);
   for (const device of ['box1', 'here']) {
     await refused(w.copy(w.put('.ssh/walk.gif', gif()), {}, cloud, device), /holds secrets/);
-    await refused(w.copy(w.put('.env.d/walk.gif', gif()), {}, cloud, device), /is protected and is not copied/);
   }
   assert.equal(w.ops.length, 0, 'refused before the computer was asked for anything');
   await refused(w.copy(w.put('notes.txt', 'x')), /only pictures, videos and \.glb models/);

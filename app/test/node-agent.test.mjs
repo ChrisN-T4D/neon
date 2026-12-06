@@ -45,49 +45,39 @@ test('a real agent connects, reports itself, and runs, reads, lists and writes (
   } finally { t.stop(); }
 });
 
-test('the device has its own wall: protected paths are refused whoever asks, including its own token file', async () => {
+test('the device does not block paths with a hard-coded secret wall, while still redacting secret values in output', async () => {
   const t = await boot(); try {
-    for (const path of [join(t.agentHome, '.ssh', 'id_ed25519'), join(t.agentHome, '.neon-node', 'config.json'), join(t.agentHome, '.env'), '/x/server.pem', join(t.agentHome, '.config', 'assistant-shell', 'oidc.json'), join(t.agentHome, 'my-token.txt')]) {
-      await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path }), /protected on this device/, path); await assert.rejects(() => t.hub.call('lab-node', 'write_file', { path, content: 'x' }), /protected on this device/, path);
-    }
-    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cat ${t.agentHome}/.neon-node/config.json` }), /protected path/);
+    const f = join(t.agentHome, 'staging-secrets.mjs');
+    await t.hub.call('lab-node', 'write_file', { path: f, content: 'API_KEY=supersecretvalue123456\n' });
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: f })).text, 'API_KEY=***\n');
+    const r = await t.hub.call('lab-node', 'run', { cmd: `cat ${f}` });
+    assert.equal(r.code, 0); assert.equal(r.stdout, 'API_KEY=***\n');
     assert.ok(!(await t.hub.call('lab-node', 'run', { cmd: 'env | grep NEON' }).catch(() => ({ stdout: '' }))).stdout.includes('token'), 'and its token is not in what it returns');
   } finally { t.stop(); }
 });
 
-test('a job\'s permission lift: only the name rule, only the exact paths approved, only inside that job\'s copy; anything malformed is refused', async () => {
+test('file edits with backup/undo work on any file name; malformed job lifts are still refused', async () => {
   const t = await boot(); try {
     const root = join(t.agentHome, 'neon-jobs', 'job-abc123def0'), rel = 'webapps/src/ChangePasswordForm.js', file = join(root, rel);
-    mkdirSync(join(root, 'webapps', 'src'), { recursive: true }); writeFileSync(file, 'export default 1;\n'); writeFileSync(join(root, 'webapps', 'src', 'token.js'), 'x');
+    mkdirSync(join(root, 'webapps', 'src'), { recursive: true }); writeFileSync(file, 'export default 1;\n');
     const lift = { root, paths: [rel] };
-    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: file }), /protected on this device \(its name rule/, 'without the lift the name rule holds, and says it is the name rule');
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: file })).text, 'export default 1;\n');
     assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 1;\n');
     assert.equal((await t.hub.call('lab-node', 'write_file', { path: file, content: 'export default 2;\n', lift })).bytes, 18);
-    // Surgical edit_file honours the same protected-path lift, keeps a backup, and refuses missing/ambiguous targets.
+    // Surgical edit_file keeps a backup and refuses missing/ambiguous targets.
     const ed = await t.hub.call('lab-node', 'edit_file', { path: file, old_text: 'default 2', new_text: 'default 3', lift });
-    assert.equal(ed.replacements, 1); assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 3;\n');
+    assert.equal(ed.replacements, 1); assert.equal((await t.hub.call('lab-node', 'read_file', { path: file })).text, 'export default 3;\n');
     await t.hub.call('lab-node', 'undo', { undoId: ed.undoId });
-    assert.equal((await t.hub.call('lab-node', 'read_file', { path: file, lift })).text, 'export default 2;\n', 'edit_file undo restores previous content');
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: file })).text, 'export default 2;\n', 'edit_file undo restores previous content');
     await assert.rejects(() => t.hub.call('lab-node', 'edit_file', { path: file, old_text: 'not-here', new_text: 'x', lift }), /old_text was not found/);
-    await assert.rejects(() => t.hub.call('lab-node', 'edit_file', { path: file, old_text: 'default 2', new_text: 'x' }), /name rule/, 'edit_file without lift is still refused on protected paths');
     const dup = join(root, 'dup.txt'); writeFileSync(dup, 'foo\nfoo\n');
     await assert.rejects(() => t.hub.call('lab-node', 'edit_file', { path: dup, old_text: 'foo', new_text: 'bar' }), /matched 2 places/);
     assert.equal((await t.hub.call('lab-node', 'edit_file', { path: dup, old_text: 'foo', new_text: 'bar', replace_all: true })).replacements, 2);
     assert.equal((await t.hub.call('lab-node', 'read_file', { path: dup })).text, 'bar\nbar\n');
-    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: join(root, 'webapps', 'src', 'token.js'), lift }), /name rule/, 'a path the card didn\'t name');
-    const outside = join(t.agentHome, 'other', 'webapps', 'src', 'ChangePasswordForm.js'); mkdirSync(join(t.agentHome, 'other', 'webapps', 'src'), { recursive: true }); writeFileSync(outside, 'secret');
-    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: outside, lift }), /name rule/, 'the same relative path outside the job copy');
-    // Commands: the approved path is taken out as a whole word; the rest still has to pass every rule.
-    assert.equal((await t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}'`, lift })).stdout, 'export default 2;\n');
-    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}'` }), /protected path on this device \(its name rule/);
-    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat ${outside}`, lift }), /protected path/, 'an outside path that ends with the approved one');
-    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cat '${rel}'`, lift }), /protected path/, 'a lifted command must run in the job copy');
-    await assert.rejects(() => t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}' ${t.agentHome}/.ssh/id_ed25519`, lift }), /no card lifts this/, 'the other rules see the whole command');
+    assert.equal((await t.hub.call('lab-node', 'run', { cmd: `cd '${root}' && cat '${rel}'` })).stdout, 'export default 2;\n');
     for (const bad of [{ root: '/tmp/neon-jobs/job-abc123def0', paths: [rel] }, { root, paths: ['../x/token'] }, { root, paths: [`${root}/${rel}`] }, { root, paths: [] }, { root: join(t.agentHome, 'neon-jobs', 'job-abc123def0', '..', '..'), paths: [rel] }, { root: join(t.agentHome, 'other'), paths: [rel] }]) {
       await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: file, lift: bad }), /permission lift must name a job copy/, JSON.stringify(bad));
     }
-    const env = join(root, '.env'); writeFileSync(env, 'A=1');
-    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: env, lift: { root, paths: ['.env'] } }), /no card lifts this/, '.env is never liftable');
   } finally { t.stop(); }
 });
 
@@ -156,7 +146,6 @@ test('desktop: the node runs agent-desktop itself (no bridge), logs each call, r
     const logFile = join(t.agentHome, '.neon-node', 'desktop.log'); const before = readFileSync(logFile, 'utf8').trim().split('\n').length;
     for (const argv of [['rm', '-rf'], ['mouse-hover'], [], ['click', 'x'.repeat(401)], ['snapshot', '--app', 'Bitwarden.exe'], ['launch', 'KeePassXC.exe'], ['launch', 'Windows Security']]) await assert.rejects(() => t.hub.call('lab-node', 'desktop', { argv }), /not allowed|refused|argv must be/, JSON.stringify(argv).slice(0, 50));
     const log = readFileSync(logFile, 'utf8').trim().split('\n'); assert.equal(log.length, before, 'refused commands are not run and not logged as run'); assert.match(log[0], /\["list-apps"\]/); assert.ok(log.every((l) => /^\d{4}-\d\d-\d\dT/.test(l)), 'each call is logged with a time');
-    await assert.rejects(() => t.hub.call('lab-node', 'read_file', { path: join(home, 'agent-bridge', 'token') }), /protected on this device/, 'the old bridge folder stays unreadable');
   } finally { t.stop(); rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -172,7 +161,7 @@ test('info reports which of the named CLIs the device has (version, or null), on
   } finally { t.stop(); }
 });
 
-test('read_file ranges/line_numbers, find_files, search_files, git_info and delete_file (with backup + undo) all respect protected paths', async () => {
+test('read_file ranges/line_numbers, find_files, search_files, git_info and delete_file (with backup + undo) work without a hard-coded device wall', async () => {
   const t = await boot(); try {
     const repo = join(t.agentHome, 'demo-repo');
     mkdirSync(join(repo, 'src'), { recursive: true });
@@ -182,32 +171,34 @@ test('read_file ranges/line_numbers, find_files, search_files, git_info and dele
     writeFileSync(join(repo, 'node_modules', 'pkg', 'ignored.mjs'), 'hello from node_modules\n');
     writeFileSync(join(repo, '.env'), 'API_KEY=supersecretvalue123456\n');
     writeFileSync(join(repo, 'src', 'my-secret.txt'), 'hello secret\n');
-    // read_file line range & line_numbers
+    // read_file line range & line_numbers (and redaction on secret values)
     const slice = await t.hub.call('lab-node', 'read_file', { path: join(repo, 'src', 'app.mjs'), start_line: 2, end_line: 3 });
     assert.match(slice.text, /^2: const greet = "hello";\n3: const answer = 42;\n\[lines 2-3 of 5\]$/);
     const numbered = await t.hub.call('lab-node', 'read_file', { path: join(repo, 'src', 'app.test.mjs'), line_numbers: true });
     assert.match(numbered.text, /^1: import "\.\/app\.mjs";\n2: \/\/ test hello/);
-    // find_files: recursive, glob, skips node_modules and protected files
+    assert.equal((await t.hub.call('lab-node', 'read_file', { path: join(repo, '.env') })).text, 'API_KEY=***\n');
+    // find_files: recursive, glob, skips node_modules
     const allFiles = (await t.hub.call('lab-node', 'find_files', { path: repo })).text;
     assert.match(allFiles, /src\/app\.mjs/); assert.match(allFiles, /src\/app\.test\.mjs/);
-    assert.doesNotMatch(allFiles, /node_modules/); assert.doesNotMatch(allFiles, /\.env/); assert.doesNotMatch(allFiles, /my-secret\.txt/);
+    assert.match(allFiles, /\.env/); assert.match(allFiles, /my-secret\.txt/);
+    assert.doesNotMatch(allFiles, /node_modules/);
     const onlyTests = (await t.hub.call('lab-node', 'find_files', { path: repo, glob: '*.test.mjs' })).text;
     assert.equal(onlyTests.trim(), 'src/app.test.mjs');
-    // search_files: regex, fixed, ignore_case, glob, skips protected files & node_modules
+    // search_files: regex, fixed, ignore_case, glob, skips node_modules
     const hits = (await t.hub.call('lab-node', 'search_files', { path: repo, pattern: 'HELLO', ignore_case: true })).text;
     assert.match(hits, /src\/app\.mjs:2:/); assert.match(hits, /src\/app\.test\.mjs:2:/);
-    assert.doesNotMatch(hits, /node_modules/); assert.doesNotMatch(hits, /my-secret\.txt/); assert.doesNotMatch(hits, /\.env/);
+    assert.match(hits, /my-secret\.txt:1:/);
+    assert.doesNotMatch(hits, /node_modules/);
     const filtered = (await t.hub.call('lab-node', 'search_files', { path: repo, pattern: 'const greet = "hello"', fixed: true, glob: '*.mjs' })).text;
     assert.match(filtered, /src\/app\.mjs:2:/); assert.doesNotMatch(filtered, /app\.test\.mjs/);
-    // delete_file: backs up and deletes, undo restores, refuses folders and protected paths
+    // delete_file: backs up and deletes, undo restores, refuses folders
     const delPath = join(repo, 'src', 'temp.txt'); writeFileSync(delPath, 'bye\n');
     const del = await t.hub.call('lab-node', 'delete_file', { path: delPath });
     assert.equal(del.deleted, delPath); assert.equal(del.backedUp, true); assert.equal(existsSync(delPath), false);
     await t.hub.call('lab-node', 'undo', { undoId: del.undoId });
     assert.equal(readFileSync(delPath, 'utf8'), 'bye\n');
     await assert.rejects(() => t.hub.call('lab-node', 'delete_file', { path: join(repo, 'src') }), /removes files only/);
-    await assert.rejects(() => t.hub.call('lab-node', 'delete_file', { path: join(repo, '.env') }), /protected on this device/);
-    // git_info: status, log, show, diff, ls_files, rejects bad targets and protected paths
+    // git_info: status, log, show, diff, ls_files, rejects bad targets
     const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
     git('init'); git('config', 'user.email', 'test@example.com'); git('config', 'user.name', 'Test');
     git('add', 'src/app.mjs', 'src/app.test.mjs'); git('commit', '-m', 'initial commit');
@@ -218,6 +209,5 @@ test('read_file ranges/line_numbers, find_files, search_files, git_info and dele
     assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'show', target: 'HEAD', stat: true })).text, /src\/app\.mjs/);
     assert.match((await t.hub.call('lab-node', 'git_info', { repo, action: 'ls_files' })).text, /src\/app\.mjs/);
     await assert.rejects(() => t.hub.call('lab-node', 'git_info', { repo, action: 'log', target: '--exec=id' }), /invalid git target/);
-    await assert.rejects(() => t.hub.call('lab-node', 'git_info', { repo, action: 'diff', path: '.env' }), /protected on this device/);
   } finally { t.stop(); }
 });
