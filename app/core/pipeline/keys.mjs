@@ -46,10 +46,26 @@ export function createKeyring({ random = () => randomBytes(24).toString('base64u
       keys.set(bearer, Object.freeze({ user: engine, kind: 'agent', class: cls, scope: 'mcp-shell', docSession: `job:${job}`, pipeline: scope }));
       return bearer;
     },
+    // Herdr job key: gives a Herdr lead the same gateway tools, credentials, and approval-card rules as Neon chat,
+    // without exposing any raw upstream token. Revoked as soon as the Herdr workspace closes or the job ends.
+    mintHerdr({ job, engine, cls = 'cloud', session = 'main', projectSession = null, leadName = null }) {
+      if (!job || !engine) throw new Error('mintHerdr needs job and engine');
+      const bearer = random();
+      const targetSession = projectSession || session || 'main';
+      keys.set(bearer, Object.freeze({
+        user: engine,
+        kind: 'agent',
+        class: cls,
+        scope: 'mcp-shell',
+        ...(projectSession ? { projectSession } : {}),
+        herdrJob: Object.freeze({ job, engine, cls, session: targetSession, leadName: leadName ?? null }),
+      }));
+      return bearer;
+    },
     resolve: (bearer) => (typeof bearer === 'string' ? keys.get(bearer) : undefined),
     revoke: (bearer) => keys.delete(bearer),
-    revokeRun: (run) => { for (const [b, t] of keys) if (t.pipeline.run === run) keys.delete(b); },
-    revokeJob: (job) => { for (const [b, t] of keys) if (t.pipeline.job === job) keys.delete(b); },
+    revokeRun: (run) => { for (const [b, t] of keys) if (t.pipeline?.run === run) keys.delete(b); },
+    revokeJob: (job) => { for (const [b, t] of keys) if (t.pipeline?.job === job || t.herdrJob?.job === job) keys.delete(b); },
     get size() { return keys.size; },
   };
 }

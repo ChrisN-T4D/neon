@@ -19,6 +19,7 @@ import { buildChatRunners } from '../core/engines/runners.mjs';
 import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createHerdrClient } from '../core/pipeline/herdr-client.mjs';
 import { createHerdrRunner, createHybridPipelineControl } from '../core/pipeline/herdr-runner.mjs';
+import { hostGatewayUrl } from '../core/pipeline/herdr-bridge.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { createPorts } from '../core/pipeline/ports.mjs';
@@ -215,7 +216,7 @@ let gateway; // approvals created by the gateway are carried out by it, after th
 const APPROVABLE = ['run_command', 'write_file', 'edit_file', 'delete_file', 'read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'nc_ls', 'nc_cat', 'sandbox_run', 'browser_open'];
 const asks = new Asks({ dir: DATA, executor: createExecutor({ actions, ha: ha ?? noHa, ...(upstreams.board?.tools.length ? { board: boardCall, boardProjects } : {}), extra: { gateway_call: {
   followUp: true,
-  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool, a.args)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class, ...(typeof a.caller.projectSession === 'string' ? { projectSession: a.caller.projectSession } : {}), ...(typeof a.caller.docSession === 'string' ? { docSession: a.caller.docSession } : {}) } }; },
+  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool, a.args)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class, ...(typeof a.caller.projectSession === 'string' ? { projectSession: a.caller.projectSession } : {}), ...(typeof a.caller.docSession === 'string' ? { docSession: a.caller.docSession } : {}), ...(a.caller.herdrJob?.job ? { herdrJob: a.caller.herdrJob } : {}) } }; },
   say: (o) => gateway.describe(o.tool, o.args).say,
   alt: (o) => gateway.describe(o.tool, o.args).alt,
   run: (o, _who, opts) => gateway.executeApproved(o.tool, o.args, o.caller, opts),
@@ -607,11 +608,26 @@ pipelinePorts.bind(pipelineRunner);
 // When Herdr's host Unix socket is mounted (NEON_HERDR_SOCKET), /job, /fix, hand_off and builds from /brainstorm run
 // in Herdr workspaces on the host (isolated git worktrees + Neon's Review & Ship card); /brainstorm stays on pipelineRunner.
 let pipelineControl = pipelineRunner;
+let projectRoutingRef = null;
 if (process.env.NEON_HERDR_SOCKET) {
   const herdrClient = createHerdrClient({ socketPath: process.env.NEON_HERDR_SOCKET });
-  const herdrRunner = createHerdrRunner({ dir: `${DATA}/pipeline`, herdr: herdrClient, devices, device: HOST_DEVICE, ports: pipelinePorts, store: pipelineStore, log: (m) => console.log(m) });
+  const herdrGatewayUrl = hostGatewayUrl(process.env);
+  const herdrRunner = createHerdrRunner({
+    dir: `${DATA}/pipeline`,
+    herdr: herdrClient,
+    devices,
+    device: HOST_DEVICE,
+    ports: pipelinePorts,
+    store: pipelineStore,
+    keyring: pipelineRunner.mcp.keys,
+    asks,
+    gatewayUrl: herdrGatewayUrl,
+    localModel: lm,
+    sessionFor: (job) => projectRoutingRef?.sessionForJob?.(job) ?? 'main',
+    log: (m) => console.log(m),
+  });
   pipelineControl = createHybridPipelineControl({ herdr: herdrRunner, legacy: pipelineRunner });
-  console.log(`pipeline: Herdr build backend enabled (${process.env.NEON_HERDR_SOCKET})`);
+  console.log(`pipeline: Herdr build backend enabled (${process.env.NEON_HERDR_SOCKET}, gateway ${herdrGatewayUrl})`);
 }
 // The operator key: lets a script inside the container drive /pipeline/* (the server refuses it from anywhere else). Kept like the tool tokens.
 { const f = `${CFG}/pipeline-operator.token`; if (!existsSync(f)) writeFileSync(f, randomBytes(24).toString('base64url'), { mode: 0o600 });
@@ -628,6 +644,7 @@ projectsRef = projects;
 setTimeout(() => { projects.refreshAllWorktrees(); setInterval(() => projects.refreshAllWorktrees(), 600000).unref(); }, 60000).unref();
 // Projects routing (off | shadow | on) and the main-chat fence share one switch and one shadow log.
 const projectRouting = createProjectRouting({ registry: projects, modeFile: `${CFG}/projects-mode.json`, shadowFile: `${DATA}/projects-routing-shadow.jsonl`, log: (m) => console.log(m) });
+projectRoutingRef = projectRouting;
 projectGrants = createProjectGrants({ file: `${DATA}/project-grants.json`, registry: projects, home: (d) => devices.homeOf?.(d) ?? HOME, log: (m) => console.log(m) });
 projectFence = createProjectFence({ registry: projects, mode: projectRouting.mode, shadowFile: `${DATA}/projects-routing-shadow.jsonl`, classify: (d, c) => (devices.classifyFor ? devices.classifyFor(d, c) : classifyCommand(c)), home: (d) => devices.homeOf?.(d) ?? HOME, log: (m) => console.log(m) });
 const engineControl = createEngineControl({ engines, home: HOME, localModel: lm, config, configFile: `${CFG_DIR}/local-model.json`, seenFile: `${CFG_DIR}/engines-seen.json`, addons: config.addons, board: !!boardTok, maintenance: addon('maintenance') });

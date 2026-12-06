@@ -91,6 +91,13 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const settleAnswer = async (r, user = 'owner') => {
     const session = r.session ?? 'main';
     publish(session, forSession(session, r.event)); cache.home = null; let delivered = null;
+    if (r.herdrJob && pipeline?.control?.deliverApproval) {
+      if (r.followUp) {
+        try { delivered = !!(await pipeline.control.deliverApproval(r.herdrJob, { askId: r.event?.data?.askId ?? null, outcome: r.event?.data?.outcome ?? 'answered', text: r.followUp })); }
+        catch { delivered = false; }
+      }
+      return delivered;
+    }
     // A project session is rebuilt from its saved state if it was let go; a document session that isn't loaded keeps the answer for later.
     let target = session === 'main' ? chatMgr : documents?.byId(session) ?? null;
     if (!target && isProjectSession(session)) { try { target = projectSessions?.get(projectOfSession(session)) ?? null; } catch { target = null; } }

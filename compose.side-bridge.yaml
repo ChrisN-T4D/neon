@@ -9,6 +9,7 @@ services:
       NEON_RELAY_DIR: /run/neon-relay
       NEON_TERM_SOCKET: /run/neon-herdr-term/term.sock
       NEON_HERDR_SOCKET: /run/neon-herdr/herdr.sock
+      NEON_HOST_GATEWAY_URL: "http://127.0.0.1:${NEON_SIDE_PORT:-8898}/mcp/shell"
     volumes:
       - type: bind
         source: /run/user/${NEON_UID:-1000}/neon-relay

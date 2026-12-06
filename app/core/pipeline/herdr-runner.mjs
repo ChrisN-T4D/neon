@@ -16,6 +16,7 @@ import { ENGINES } from './config.mjs';
 import { CONTEXT_CAP, CLAUDE_COMPACT_WINDOW } from '../engines/context-cap.mjs';
 import { REPORT_FILE, REPORT_LIMIT, disputedItems, itemLine, openItems, parseReport, reportRules, unfinishedOf, unfinishedPrefix } from './herdr-report.mjs';
 import { claimsDone, readChanges, reviewKey, snapshotTree } from './herdr-review.mjs';
+import { buildRuntimeSpec, delegationGuide, gatewayGuide } from './herdr-bridge.mjs';
 
 export const HERDR_FINAL = Object.freeze(['done', 'failed', 'cancelled', 'stopped']);
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -36,18 +37,19 @@ const LEAD_CONFIG = {
 // The pipeline role's model, for the CLIs that take --model with the names Settings > Pipeline offers.
 const modelArgs = (engine, model) => (['claude', 'codex', 'agy'].includes(engine) && model && model !== 'default' ? ['--model', model] : []);
 
-function leadPrompt(job, out = []) {
-  const outNote = out.length ? `\n- Out of quota right now, so start no panes for them: ${out.join('; ')}.` : '';
+function leadPrompt(job, { out = [], cfg = null, hasGateway = false, hasLocalModel = false, leadKind = 'claude' } = {}) {
   const brief = job.request?.brief;
   const briefLines = brief
     ? `\n\nSettled in brainstorm:\n- Goal: ${brief.goal ?? ''}${brief.decided?.length ? `\n- Decided:\n${brief.decided.map((d) => `  - ${d}`).join('\n')}` : ''}${brief.open?.length ? `\n- Open:\n${brief.open.map((o) => `  - ${o}`).join('\n')}` : ''}`
     : '';
-  const localNote = job.local
-    ? '\n- PRIVACY: This repository is private. Stay strictly local: do NOT spawn cloud agents (no claude, codex, gemini, or agy panes). Only use local tools or opencode on the local model.'
-    : '\n- You are running inside Herdr (HERDR_ENV=1). For larger or multi-part work, you can run `herdr --skill` and spawn/watch/steer sibling panes (for example `codex`, `opencode`, `claude`, or `agy`) in this workspace instead of doing everything sequentially.';
+  const delegation = `\n${delegationGuide({ cfg, localOnly: !!job.local, leadKind, hasLocalModel, out })}`;
   const laneNote = job.lane === 'fix'
     ? '\n- This was started as a quick fix: keep the change focused and minimal unless a broader fix is clearly needed.'
     : '';
+  const gwBlock = gatewayGuide({ hasGateway });
+  const finishRule = hasGateway
+    ? `- Do NOT merge into ${job.worktree.baseBranch || 'main'} yourself, and do NOT bypass Neon approvals with a personal CLI login or raw \`git push\`: Neon's Ship card handles merge, push, and rollback of code changes, and Neon's MCP gateway tools handle approval-gated external/Railway actions.`
+    : `- Do NOT merge into ${job.worktree.baseBranch || 'main'}, do NOT git push, and do NOT deploy: Neon will show the diff on a Ship card and handle merge, push, deploy, and rollback after approval.`;
   return `You are the lead builder for Neon job ${short(job.id)}.
 
 Request: ${job.request.text}${briefLines}
@@ -55,12 +57,12 @@ Request: ${job.request.text}${briefLines}
 Working environment:
 - Isolated git worktree: ${job.worktree.root}
 - Git branch: ${job.worktree.branch} (branched from ${job.worktree.baseBranch || 'HEAD'} in ${job.repo})
-- You have full local CLI tools here: read, search, edit, run tests, and build freely inside this worktree.${laneNote}${localNote}${job.local ? '' : outNote}
+- You have full local CLI tools here: read, search, edit, run tests, and build freely inside this worktree.${laneNote}${delegation}${gwBlock}
 
 Finishing rules:
 - Run the relevant tests/checks before finishing.
 - Commit all finished changes cleanly on branch ${job.worktree.branch}.
-- Do NOT merge into ${job.worktree.baseBranch || 'main'}, do NOT git push, and do NOT deploy: Neon will show the diff on a Ship card and handle merge, push, deploy, and rollback after approval.
+${finishRule}
 
 ${reportRules()}`;
 }
@@ -105,6 +107,11 @@ export function createHerdrRunner({
   ports,
   store = null,
   profiles = DEFAULT_PROFILES,
+  keyring = null,
+  asks = null,
+  gatewayUrl = null,
+  localModel = null,
+  sessionFor = null,
   pollMs = 3000,
   idleSettlePolls = 2,
   quietMs = 5 * 60000, // a lead that never visibly reacts to a message is treated as stopped after this
@@ -210,16 +217,24 @@ export function createHerdrRunner({
     return { repo: null, candidates: repos };
   }
 
-  // Who leads a build: the orchestrator's engine and model, unless that plan is out of quota or past the pipeline's reserve ceiling; then its
-  // fallback role, then any other cloud engine a role uses. A reserve ceiling is soft (used when nothing healthier exists), a full window is not.
+  // Who leads a build:
+  // - Private jobs always run locally on opencode (Strata).
+  // - Quick fixes (/fix) route to the configured fixer role first (opencode / local Strata by default) so smaller work uses
+  //   the local GPU instead of spending cloud quota, falling back to fixer.fallback / orchestrator only when unavailable.
+  // - Full jobs lead with the orchestrator (usually cloud) and delegate smaller subtasks to local Strata via `neon-worker local`.
   // Returns { kind, args, engine, why (null unless it moved), out: [engines with nothing left] }, or { none: reason, out }.
   async function pickLead(job) {
     const lead = (engine, model) => ({ kind: LEAD_CONFIG[engine].kind, args: [...LEAD_CONFIG[engine].args, ...modelArgs(engine, model)], engine });
     if (job.local) return { ...lead('opencode'), why: null, out: [] };
     const cfg = store?.get?.()?.config, roles = cfg?.roles ?? {};
     const orch = LEAD_CONFIG[roles.orchestrator?.engine] ? roles.orchestrator : { engine: 'claude', model: '' };
+    const fixer = job.lane === 'fix' && LEAD_CONFIG[roles.fixer?.engine] ? roles.fixer : null;
+    const primary = fixer ?? orch;
     const candidates = [];
-    for (const r of [orch, roles[orch.fallback], ...Object.values(roles).filter((x) => ENGINES[x.engine]?.cls === 'cloud')]) {
+    const order = fixer
+      ? [fixer, roles[fixer.fallback], orch, roles[orch.fallback], ...Object.values(roles).filter((x) => ENGINES[x.engine]?.cls === 'cloud')]
+      : [orch, roles[orch.fallback], ...Object.values(roles).filter((x) => ENGINES[x.engine]?.cls === 'cloud')];
+    for (const r of order) {
       if (r && LEAD_CONFIG[r.engine] && !candidates.some((c) => c.engine === r.engine)) candidates.push(r);
     }
     const seen = [];
@@ -232,7 +247,7 @@ export function createHerdrRunner({
     const out = seen.filter((x) => !x.st.ok && x.st.kind !== 'reserve').map((x) => x.st.reason);
     const chosen = seen.find((x) => x.st.ok) ?? seen.find((x) => x.st.kind === 'reserve');
     if (!chosen) return { none: seen.map((x) => x.st.reason).join('; '), out };
-    return { ...lead(chosen.r.engine, chosen.r.model), why: chosen.r.engine === orch.engine ? null : seen[0].st.reason, wanted: orch.engine, out };
+    return { ...lead(chosen.r.engine, chosen.r.model), why: chosen.r.engine === primary.engine ? null : seen[0].st.reason, wanted: primary.engine, out };
   }
 
   async function raise(job, kind, data, choices) {
@@ -250,11 +265,77 @@ export function createHerdrRunner({
     await raise(job, 'blocked', { reason, lane: job.lane, backend: 'herdr', whole: true }, ['retry', 'cancel']);
   }
 
+  async function writeHostFile(filePath, content, mode = '0600') {
+    const b64 = Buffer.from(String(content), 'utf8').toString('base64');
+    const dirPath = filePath.replace(/\/[^/]+$/, '');
+    let r = await sh(`mkdir -p ${q(dirPath)} && : > ${q(filePath)} && chmod ${mode} ${q(filePath)}`, 30000);
+    if (!r.ok) throw new Error(`preparing ${filePath} failed: ${tail(r.output, 200)}`);
+    for (let i = 0; i < b64.length; i += 4000) {
+      const chunk = b64.slice(i, i + 4000);
+      r = await sh(`printf %s ${q(chunk)} | base64 -d >> ${q(filePath)}`, 30000);
+      if (!r.ok) throw new Error(`writing ${filePath} failed: ${tail(r.output, 200)}`);
+    }
+    await sh(`chmod ${mode} ${q(filePath)}`, 15000);
+  }
+
+  async function setupRuntime(job, lead, leadName) {
+    const runtimeDir = `${home()}/neon-jobs/_runtime/${job.id}`;
+    const targetSession = sessionFor?.(snapshot(job)) ?? (job.projectId ? `project:${job.projectId}` : 'main');
+    const isLocalLead = !!job.local || lead.kind === 'opencode';
+    let token = null;
+    if (keyring?.mintHerdr && gatewayUrl) {
+      keyring.revokeJob?.(job.id);
+      token = keyring.mintHerdr({
+        job: job.id,
+        engine: lead.engine || lead.kind,
+        cls: isLocalLead ? 'local' : 'cloud',
+        session: targetSession,
+        projectSession: targetSession.startsWith('project:') ? targetSession : null,
+        leadName,
+      });
+    }
+    const spec = buildRuntimeSpec({
+      runtimeDir,
+      home: home(),
+      jobId: job.id,
+      jobShort: short(job.id),
+      kind: lead.kind,
+      gatewayUrl: token ? gatewayUrl : null,
+      token,
+      localModel,
+      localOnly: !!job.local,
+      outOfQuota: lead.out ?? [],
+    });
+    try {
+      await sh(`mkdir -p ${q(runtimeDir)} && chmod 700 ${q(runtimeDir)}`, 30000);
+      for (const f of spec.files) await writeHostFile(f.path, f.content, f.mode);
+      if (spec.codexOverlay) {
+        const d = spec.codexOverlay, h = home();
+        await sh(`mkdir -p ${q(d)} && chmod 700 ${q(d)} && { [ -e ${q(`${h}/.codex/auth.json`)} ] && ln -sf ${q(`${h}/.codex/auth.json`)} ${q(`${d}/auth.json`)} || true; } && { [ -f ${q(`${h}/.codex/config.toml`)} ] && cat ${q(`${h}/.codex/config.toml`)} ${q(`${d}/neon-mcp.toml`)} > ${q(`${d}/config.toml`)} || cp ${q(`${d}/neon-mcp.toml`)} ${q(`${d}/config.toml`)}; } && chmod 600 ${q(`${d}/config.toml`)}`, 30000);
+      }
+      return { runtimeDir, ...spec };
+    } catch (e) {
+      log(`herdr ${job.id}: runtime setup skipped (${e.message})`);
+      if (token) keyring?.revokeJob?.(job.id);
+      return { runtimeDir: null, env: {}, leadArgs: [], hasGateway: false, hasLocalModel: false };
+    }
+  }
+
+  async function cleanupRuntime(job) {
+    keyring?.revokeJob?.(job.id);
+    const dirPath = job.herdr?.runtimeDir;
+    if (!dirPath) return;
+    job.herdr.runtimeDir = null;
+    try { await sh(`rm -rf ${q(dirPath)}`, 30000); } catch (e) { log(`herdr ${job.id}: runtime cleanup ignored: ${e.message}`); }
+  }
+
   async function closeWorkspace(job) {
     const ws = job.herdr?.workspaceId;
-    if (!ws) return;
-    try { await herdr.workspaceClose(ws); } catch (e) { log(`herdr ${job.id}: workspaceClose(${ws}) ignored: ${e.message}`); }
-    job.herdr.closedAt = iso();
+    if (ws) {
+      try { await herdr.workspaceClose(ws); } catch (e) { log(`herdr ${job.id}: workspaceClose(${ws}) ignored: ${e.message}`); }
+      job.herdr.closedAt = iso();
+    }
+    await cleanupRuntime(job);
   }
 
   // in the worktree but never part of the work: the folders linked in from the checkout, and the lead's report
@@ -364,7 +445,8 @@ export function createHerdrRunner({
     if (lead.none) return failOrBlock(job, `Every engine that could lead this build is out of quota (${lead.none}). Retry after a reset.`);
     const label = `job-${short(job.id)}`;
     const leadName = `lead-${short(job.id).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 12)}`;
-    const created = await herdr.workspaceCreate({ cwd: job.worktree.root, label, focus: false });
+    const rt = await setupRuntime(job, lead, leadName);
+    const created = await herdr.workspaceCreate({ cwd: job.worktree.root, label, ...(Object.keys(rt.env).length ? { env: rt.env } : {}), focus: false });
     const workspaceId = created.workspace.workspace_id;
     const paneId = created.root_pane.pane_id;
     job.herdr = {
@@ -373,17 +455,28 @@ export function createHerdrRunner({
       leadPaneId: paneId,
       leadName,
       leadKind: lead.kind,
+      runtimeDir: rt.runtimeDir,
+      hasGateway: !!rt.hasGateway,
+      hasLocalModel: !!rt.hasLocalModel,
+      delegation: { localWorkers: [], cloudWorkers: [], usedLocal: lead.kind === 'opencode' },
       panes: [{ paneId, name: leadName, agent: lead.kind, status: 'starting', title: label }],
       sawWorking: false,
       idlePolls: 0,
       lastCompletionSeq: null,
       blockedSeq: null,
     };
+    job.pendingAsk = null;
     save(job);
 
-    await herdr.agentStart({ name: leadName, kind: lead.kind, paneId, args: lead.args, timeoutMs: 60000 });
+    await herdr.agentStart({ name: leadName, kind: lead.kind, paneId, args: [...lead.args, ...rt.leadArgs], timeoutMs: 60000 });
     await waitForLeadReady(job, paneId, lead.kind);
-    await herdr.agentPrompt(leadName, leadPrompt(job, lead.out));
+    await herdr.agentPrompt(leadName, leadPrompt(job, {
+      out: lead.out,
+      cfg: store?.get?.()?.config ?? null,
+      hasGateway: !!rt.hasGateway,
+      hasLocalModel: !!rt.hasLocalModel,
+      leadKind: lead.kind,
+    }));
     if (lead.why) { event(job, 'lead-switched', { from: lead.wanted, to: lead.engine, why: lead.why }); tell(job, { type: 'lead-switched', from: ENGINES[lead.wanted]?.label ?? lead.wanted, to: ENGINES[lead.engine]?.label ?? lead.engine, why: lead.why }); }
     job.herdr.promptedAt = iso();
     to(job, 'working', `Herdr lead (${lead.kind}) started in ${job.worktree.root}`);
@@ -556,16 +649,18 @@ export function createHerdrRunner({
 
   async function finish(job, state, text) {
     abandonCheck(job);
+    await cleanupRuntime(job);
     job.op = null;
     job.card = null;
     job.blocked = null;
+    job.pendingAsk = null;
     job.outcome = { status: state, text: state === 'done' ? `${unfinishedPrefix(job.unfinished)}${text}${checkSuffix(job.review)}` : text, at: iso() };
     to(job, state, job.outcome.text);
     try { await ports.report?.(snapshot(job)); } catch (e) { log(`herdr ${job.id}: report failed: ${e.message}`); }
     maybeStopPoller();
   }
 
-  const needsPoll = () => [...jobs.values()].some((j) => j.herdr?.workspaceId && ['working', 'blocked', 'awaiting_ship_card'].includes(j.state));
+  const needsPoll = () => [...jobs.values()].some((j) => j.herdr?.workspaceId && ['working', 'blocked', 'awaiting_approval_card', 'awaiting_ship_card'].includes(j.state));
   function ensurePoller() {
     if (pollTimer || !pollMs) return;
     pollTimer = setInterval(() => { pollOnce().catch((e) => log(`herdr poll: ${e.message}`)); }, pollMs);
@@ -590,9 +685,9 @@ export function createHerdrRunner({
       const agentByPane = new Map((snap.agents ?? []).map((a) => [a.pane_id, a]));
 
       for (const job of [...jobs.values()]) {
-        if (!job.herdr?.workspaceId || !['working', 'blocked', 'awaiting_ship_card'].includes(job.state)) continue;
+        if (!job.herdr?.workspaceId || !['working', 'blocked', 'awaiting_approval_card', 'awaiting_ship_card'].includes(job.state)) continue;
         await enqueue(job.id, async () => {
-          if (!['working', 'blocked', 'awaiting_ship_card'].includes(job.state)) return;
+          if (!['working', 'blocked', 'awaiting_approval_card', 'awaiting_ship_card'].includes(job.state)) return;
           const ws = wsById.get(job.herdr.workspaceId);
           if (job.checking && !ws) { // the card the check leads to says so
             job.herdr.panes = [];
@@ -620,6 +715,26 @@ export function createHerdrRunner({
           });
           job.herdr.panes = panes;
           job.herdr.lastPollAt = iso();
+          // Record any delegated sibling panes so the owner can see whether local Strata pulled its weight.
+          const del = job.herdr.delegation ?? (job.herdr.delegation = { localWorkers: [], cloudWorkers: [], usedLocal: job.herdr.leadKind === 'opencode' });
+          for (const p of panes) {
+            if (p.paneId === job.herdr.leadPaneId || (p.name && p.name === job.herdr.leadName)) continue;
+            const kind = String(p.agent ?? '').toLowerCase();
+            if (!kind || kind === 'shell') continue;
+            const label = p.name || `${kind}:${p.paneId}`;
+            if (kind.includes('opencode') || /^strata-/i.test(String(p.name ?? ''))) {
+              if (!del.localWorkers.includes(label)) del.localWorkers.push(label);
+              del.usedLocal = true;
+            } else if (!del.cloudWorkers.includes(label)) {
+              del.cloudWorkers.push(label);
+            }
+          }
+
+          if (job.state === 'awaiting_approval_card' || job.pendingAsk) {
+            // Waiting for the owner's decision on a Neon approval card: never mistake the paused lead for finished.
+            job.herdr.idlePolls = 0;
+            return;
+          }
 
           const blocked = panes.find((p) => p.status === 'blocked');
           const working = panes.some((p) => p.status === 'working');
@@ -689,6 +804,44 @@ export function createHerdrRunner({
     }
   }
 
+  // Watch Neon's approval cards (asks.mjs): when a Herdr lead triggers a Neon approval card (e.g. railway_api mutation),
+  // pause idle-completion detection until the owner answers and deliverApproval() sends the result back to the lead pane.
+  const unwatchAsks = asks?.watch?.({
+    raised(h) {
+      if (!h?.herdrJob || !jobs.has(h.herdrJob)) return;
+      enqueue(h.herdrJob, async () => {
+        const job = jobs.get(h.herdrJob);
+        if (!job || HERDR_FINAL.includes(job.state)) return;
+        job.pendingAsk = { askId: h.askId, kind: h.kind, at: iso() };
+        if (job.herdr) job.herdr.idlePolls = 0;
+        to(job, 'awaiting_approval_card', `waiting on Neon ${h.kind} card (${h.askId})`);
+      }).catch((e) => log(`herdr ${h.herdrJob}: ask raised handler failed: ${e.message}`));
+    },
+  }) ?? null;
+
+  async function deliverApproval(jobId, { askId = null, outcome = 'answered', text = '' } = {}) {
+    if (!jobs.has(jobId)) return false;
+    return enqueue(jobId, async () => {
+      const job = jobs.get(jobId);
+      if (!job || HERDR_FINAL.includes(job.state) || !job.herdr?.leadName) return false;
+      const target = job.herdr.leadName;
+      const msg = String(text ?? '').trim() || `[Neon approval card ${askId ?? ''} settled: ${outcome}. Continue.]`;
+      job.pendingAsk = null;
+      job.blocked = null;
+      if (job.herdr) {
+        job.herdr.sawWorking = false;
+        job.herdr.idlePolls = 0;
+        job.herdr.blockedSeq = null;
+        job.herdr.askedAt = iso();
+      }
+      await herdr.agentPrompt(target, msg);
+      event(job, 'approval-delivered', { askId, outcome, target });
+      to(job, 'working', `Neon approval card ${outcome}; resumed Herdr lead`);
+      ensurePoller();
+      return true;
+    });
+  }
+
   for (const id of existsSync(dir) ? readdirSync(dir) : []) {
     const f = `${dir}/${id}/state.json`;
     if (!existsSync(f)) continue;
@@ -713,10 +866,10 @@ export function createHerdrRunner({
       repo: job.repo ?? null,
       createdAt: job.createdAt,
       updatedAt: job.updatedAt,
-      run: ['working', 'starting', 'blocked'].includes(job.state)
-        ? { purpose: 'herdr', role: 'Lead', engine: job.herdr?.leadKind ?? 'herdr', local: !!job.local, model: null, startedAt: job.herdr?.promptedAt ?? job.createdAt, calls: panes.length, lastTool: job.checking ? 'checking the report' : blockedPane ? `${blockedPane.agent} blocked` : activeCount ? `${activeCount} working` : 'idle', lastAt: job.herdr?.lastPollAt ?? job.updatedAt }
+      run: ['working', 'starting', 'blocked', 'awaiting_approval_card'].includes(job.state)
+        ? { purpose: 'herdr', role: 'Lead', engine: job.herdr?.leadKind ?? 'herdr', local: !!job.local || job.herdr?.leadKind === 'opencode', model: null, startedAt: job.herdr?.promptedAt ?? job.createdAt, calls: panes.length, lastTool: job.state === 'awaiting_approval_card' ? 'waiting for Neon approval' : job.checking ? 'checking the report' : blockedPane ? `${blockedPane.agent} blocked` : activeCount ? `${activeCount} working` : 'idle', lastAt: job.herdr?.lastPollAt ?? job.updatedAt }
         : null,
-      herdr: job.herdr ? { workspaceId: job.herdr.workspaceId, label: job.herdr.label, leadKind: job.herdr.leadKind, panes } : null,
+      herdr: job.herdr ? { workspaceId: job.herdr.workspaceId, label: job.herdr.label, leadKind: job.herdr.leadKind, hasGateway: !!job.herdr.hasGateway, delegation: job.herdr.delegation ?? null, panes } : null,
       steps: { done: 0, total: 0, current: null },
       planTries: 0,
       op: job.op?.name ?? null,
@@ -975,14 +1128,22 @@ export function createHerdrRunner({
             tell(job, { type: 'card-retired', card: c.id });
             return raise(job, c.kind, c.data ?? {}, c.choices);
           }
-          if (job.herdr?.workspaceId && ['working', 'blocked'].includes(job.state)) ensurePoller();
+          if (job.state === 'awaiting_approval_card') {
+            const open = job.pendingAsk?.askId && asks?.peek?.(job.pendingAsk.askId)?.status === 'open';
+            if (!open) {
+              job.pendingAsk = null;
+              to(job, 'working', 'Neon restarted after approval card settled');
+            }
+          }
+          if (job.herdr?.workspaceId && ['working', 'blocked', 'awaiting_approval_card'].includes(job.state)) ensurePoller();
         });
       }
       if (needsPoll()) ensurePoller();
     },
 
+    deliverApproval,
     pollOnce,
-    stopPoller: () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } },
+    stopPoller: () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } unwatchAsks?.(); },
     get: (id) => (jobs.has(id) ? snapshot(jobs.get(id)) : null),
     list: () => [...jobs.values()].map(snapshot),
     status: ({ endedWithinMs = 15 * 60000 } = {}) => [...jobs.values()]
@@ -1035,6 +1196,7 @@ export function createHybridPipelineControl({ herdr, legacy }) {
     quotas: (...a) => legacy.quotas?.(...a),
     readPane: (jobId, opts) => herdr.readPane(jobId, opts),
     steer: (jobId, opts) => herdr.steer(jobId, opts),
+    deliverApproval: (jobId, opts) => (herdr.owns(jobId) ? herdr.deliverApproval(jobId, opts) : false),
     markReady: (jobId) => herdr.markReady(jobId),
     focusWorkspace: (jobId) => herdr.focusWorkspace(jobId),
     cancel: (jobId, why) => byId(jobId).cancel(jobId, why),

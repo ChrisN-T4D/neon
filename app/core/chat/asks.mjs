@@ -57,9 +57,14 @@ export class Asks {
   // answer belong to that session only: a card raised while working on a document never pauses or lands in the main chat, and the other way round.
   #held = new Map(); #watchers = [];
   watch(w) { this.#watchers.push(w); return () => { const i = this.#watchers.indexOf(w); if (i >= 0) this.#watchers.splice(i, 1); }; } // returns the way to stop watching
-  static session(who) { return (typeof who === 'object' && (who?.docSession || who?.projectSession)) || 'main'; } // a project's own conversation (who.projectSession) is its own session too
-  static #asker(who) { if (typeof who === 'string') return who; const own = who.docSession ?? who.projectSession; return own ? `${who.user}@${own}` : who.user; }
-  #hold(id, who, kind) { const h = { askId: id, asker: Asks.#asker(who), runner: RUNNER_OF[who.user] ?? null, session: Asks.session(who), kind }; this.#held.set(id, h); for (const w of [...this.#watchers]) w.raised?.(h); }
+  static session(who) { return (typeof who === 'object' && (who?.docSession || who?.projectSession || who?.herdrJob?.session)) || 'main'; } // a project's own conversation (who.projectSession) or Herdr job session
+  static #asker(who) {
+    if (typeof who === 'string') return who;
+    if (who?.herdrJob?.job) return `${who.user}@herdr:${who.herdrJob.job}`;
+    const own = who.docSession ?? who.projectSession;
+    return own ? `${who.user}@${own}` : who.user;
+  }
+  #hold(id, who, kind) { const h = { askId: id, asker: Asks.#asker(who), runner: RUNNER_OF[who.user] ?? null, session: Asks.session(who), kind, ...(who?.herdrJob?.job ? { herdrJob: who.herdrJob.job } : {}) }; this.#held.set(id, h); for (const w of [...this.#watchers]) w.raised?.(h); }
   // -> null (go ahead) | { askId, kind, asker, runner }. A refused attempt is reported to the watchers (a run that keeps calling tools is ended).
   checkPaused(who) { // who: the caller ({ user, docSession? }) or just the engine's user name
     const asker = Asks.#asker(who);
@@ -95,7 +100,7 @@ export class Asks {
     if (!Array.isArray(options) || options.length > 6 || options.some((o) => typeof o !== 'string' || !o.trim() || o.length > 60)) bad('options must be up to 6 short strings');
     options = options.map((o) => o.trim()); this.#assertFree(who);
     const id = `ask-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    this.items[id] = { kind: 'question', question, options, status: 'open', at: this.now(), runner: RUNNER_OF[who.user] ?? null, asker: Asks.#asker(who), session: Asks.session(who) }; this.#save(); this.#hold(id, who, 'question');
+    this.items[id] = { kind: 'question', question, options, status: 'open', at: this.now(), runner: RUNNER_OF[who.user] ?? null, asker: Asks.#asker(who), session: Asks.session(who), ...(who?.herdrJob?.job ? { herdrJob: who.herdrJob.job } : {}) }; this.#save(); this.#hold(id, who, 'question');
     return this.#event('ask.question', { askId: id, kind: 'question', question, ...(options.length ? { options } : {}) }, { kind: 'agent', id: who.user, class: who.class }, id);
   }
 
@@ -106,7 +111,7 @@ export class Asks {
     const id = `ask-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const question = say[0];
     const at = this.now();
-    this.items[id] = { kind: 'approval', question, details: say.slice(1), type: args.type, args: clean, ...(alt ? { alt } : {}), status: 'open', at, expires: at + EXPIRY_MS, runner: RUNNER_OF[who.user] ?? null, asker: Asks.#asker(who), session: Asks.session(who), followUp: this.executor.followUp(args.type) }; this.#save(); this.#hold(id, who, 'approval');
+    this.items[id] = { kind: 'approval', question, details: say.slice(1), type: args.type, args: clean, ...(alt ? { alt } : {}), status: 'open', at, expires: at + EXPIRY_MS, runner: RUNNER_OF[who.user] ?? null, asker: Asks.#asker(who), session: Asks.session(who), ...(who?.herdrJob?.job ? { herdrJob: who.herdrJob.job } : {}), followUp: this.executor.followUp(args.type) }; this.#save(); this.#hold(id, who, 'approval');
     return this.#event('ask.question', { askId: id, kind: 'approval', question, options: ['Approve', ...(alt ? [alt] : []), 'Deny'], ...(alt ? { alt } : {}), mode: modeOf(args.type), expires: at + EXPIRY_MS, ...(say.length > 1 ? { details: say.slice(1) } : {}), ...(reason ? { reason } : {}) }, { kind: 'agent', id: who.user, class: who.class }, id);
   }
 
@@ -139,14 +144,14 @@ export class Asks {
     } catch (e) { if(!a.decision) a.status='open'; throw e; }
     if(a.decision) a.execution=data.outcome;
     a.status = 'answered'; a.answer = data.text; const h = this.#held.get(id); if (h) for (const w of [...this.#watchers]) w.answered?.(h); /* the manager ends a run still winding down before the pause lifts */ this.#held.delete(id); this.#save();
-    return { event: this.#event('ask.answer', data, actor, `ans-${id}`), runner: a.runner, session: a.session ?? 'main', followUp: a.kind === 'question' ? `[Answer to your question "${a.question.slice(0, 160)}"] ${data.text}` : a.followUp ? (data.outcome === 'denied' ? `[The user denied your proposal: "${a.question.slice(0, 160)}". Do not do it; ask what they would prefer.]` : `[Result of the action the user approved ("${a.question.slice(0, 160)}")]\n${String(full).slice(0, 4000)}`) : null };
+    return { event: this.#event('ask.answer', data, actor, `ans-${id}`), runner: a.runner, session: a.session ?? 'main', ...(a.herdrJob ? { herdrJob: a.herdrJob } : {}), followUp: a.kind === 'question' ? `[Answer to your question "${a.question.slice(0, 160)}"] ${data.text}` : a.followUp ? (data.outcome === 'denied' ? `[The user denied your proposal: "${a.question.slice(0, 160)}". Do not do it; ask what they would prefer.]` : `[Result of the action the user approved ("${a.question.slice(0, 160)}")]\n${String(full).slice(0, 4000)}`) : null };
   }
 
   // An approval nobody answered in time is denied; the assistant that raised it is told (when it waits for the outcome) so it can ask again.
   #expire(id, a) {
     const data = { askId: id, text: 'Expired, denied', choice: 'Deny', outcome: 'expired' };
     a.status = 'answered'; a.answer = data.text; const h = this.#held.get(id); if (h) for (const w of [...this.#watchers]) w.answered?.(h); this.#held.delete(id); this.#save();
-    return { event: this.#event('ask.answer', data, { kind: 'system', id: 'timeout' }, `ans-${id}`), runner: a.runner, session: a.session ?? 'main', followUp: a.followUp ? `[Your proposal "${a.question.slice(0, 160)}" expired: the user did not answer in time, so it was denied and nothing was done. Do not do it unless they ask again.]` : null };
+    return { event: this.#event('ask.answer', data, { kind: 'system', id: 'timeout' }, `ans-${id}`), runner: a.runner, session: a.session ?? 'main', ...(a.herdrJob ? { herdrJob: a.herdrJob } : {}), followUp: a.followUp ? `[Your proposal "${a.question.slice(0, 160)}" expired: the user did not answer in time, so it was denied and nothing was done. Do not do it unless they ask again.]` : null };
   }
   recoverInterrupted() {
     const out=[];
@@ -154,7 +159,7 @@ export class Asks {
       if(a.status!=='answering'||!a.decision)continue;
       a.status='answered';a.execution='unknown';a.answer='Approved; execution outcome unknown after restart';
       // followUp: the engine that asked was waiting for this result and never got it; the server tells it after start-up (chat/board-notices.mjs restartNotices)
-      out.push({session:a.session??'main',runner:a.runner??null,event:this.#event('ask.answer',{askId:id,text:a.answer,choice:'Approve',outcome:'interrupted',result:'Approval saved; completion not recorded. Check before retrying.'},{kind:'system',id:'recovery'},'interrupted-'+id),
+      out.push({session:a.session??'main',runner:a.runner??null,...(a.herdrJob?{herdrJob:a.herdrJob}:{}),event:this.#event('ask.answer',{askId:id,text:a.answer,choice:'Approve',outcome:'interrupted',result:'Approval saved; completion not recorded. Check before retrying.'},{kind:'system',id:'recovery'},'interrupted-'+id),
         followUp:a.followUp?`Neon went down while it was carrying out the action the user had approved ("${String(a.question??'').slice(0,160)}"), so whether it finished is not recorded. Check its effect before retrying it (if the action was the restart itself, it worked).`:null});
     }
     if(out.length)this.#save();return out;

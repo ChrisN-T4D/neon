@@ -45,10 +45,13 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           if (scope.submit.includes(name)) { if (!pipeline) return text('The job runner is not running.', true); try { return text(await pipeline.submit(scope, name, rq.params.arguments ?? {}), false); } catch (e) { return text(e.message, true); } }
           if (!scope.tools.includes(name) || !gateway?.has(name)) return text(`refused: this step's key can't use ${name}. It can use: ${scope.tools.filter((t) => scope.submit.includes(t) || gateway?.has(t)).join(', ')}.`, true);
         }
-        if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, who.projectSession ? PROJECT_OPEN_TOOL : OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL, JOBS_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
+        if (rq.method === 'tools/list') {
+          if (who.herdrJob) return rpc({ tools: [...(asks ? [ASK_TOOL] : []), ...(gateway ? gateway.list() : [])] });
+          return rpc({ tools: [HISTORY_TOOL, who.projectSession ? PROJECT_OPEN_TOOL : OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL, JOBS_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
+        }
         // Where this engine's tool output goes: the session its token belongs to (main, one document session, or one project's own conversation).
         // Document events are always private; a project's are private only when the user marked it private (server.mjs forSession).
-        const toolSession = who.docSession ?? who.projectSession ?? 'main', toSession = (ev) => forSession(toolSession, ev);
+        const toolSession = who.docSession ?? who.projectSession ?? who.herdrJob?.session ?? 'main', toSession = (ev) => forSession(toolSession, ev);
         const publishTool = (ev) => publish(toolSession, toSession(ev));
         if (rq.method === 'tools/call' && asks) { // a card is waiting for the user: this engine may not do anything else, whatever the tool (also catches the rest of a parallel batch)
           const p = asks.checkPaused(who);
@@ -57,7 +60,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         if (rq.method === 'tools/call' && rq.params?.name === 'hand_off') {
           const out = (t, isError) => rpc({ content: [{ type: 'text', text: t }], isError });
           if (!pipelineChat) return out('The build pipeline is not running on this Neon.', true);
-          if (who.docSession) return out('hand_off works in the main Neon chat and project conversations, not in a document chat.', true);
+          if (who.docSession || who.herdrJob) return out('hand_off works in the main Neon chat and project conversations, not inside a document chat or a running Herdr job.', true);
           const a = rq.params.arguments ?? {}, request = String(a.request ?? '').trim();
           if (!['job', 'fix', 'brainstorm'].includes(a.lane)) return out('lane is job, fix or brainstorm.', true);
           if (who.projectSession && a.lane === 'brainstorm') return out('Brainstorms run in the main Neon chat; use lane "job" or "fix" from a project conversation.', true);
@@ -150,9 +153,12 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         }
         if (rq.method === 'tools/call' && gateway && gateway.has(rq.params?.name)) { // the unified toolbox: same tools, same policy, for every assistant
           try {
-            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}), ...(who.projectSession ? { projectSession: who.projectSession } : {}), ...(scope ? { pipeline: scope } : {}) });
+            const r = await gateway.call(rq.params.name, rq.params.arguments ?? {}, { user: who.user, class: who.class, ...(who.docSession ? { docSession: who.docSession } : {}), ...(who.projectSession ? { projectSession: who.projectSession } : {}), ...(who.herdrJob ? { herdrJob: who.herdrJob } : {}), ...(scope ? { pipeline: scope } : {}) });
             if (r.ev && !publishTool(r.ev)) throw Object.assign(new Error('could not publish the approval card'), { tool: true });
-            return rpc({ content: [{ type: 'text', text: String(r.text).slice(0, 62000) }], isError: false });
+            const replyText = r.ev && who.herdrJob
+              ? `${r.text}\n(Neon paused this job while the approval card is open in chat. Wait for Neon to send you the result; do not write .neon-report.json or bypass the card with a personal CLI.)`
+              : String(r.text);
+            return rpc({ content: [{ type: 'text', text: replyText.slice(0, 62000) }], isError: false });
           } catch (e) { return rpc({ content: [{ type: 'text', text: String(e.message).slice(0, 2000) }], isError: true }); }
         }
         if (rq.method === 'tools/call' && asks && (rq.params?.name === 'ask_user' || rq.params?.name === 'propose_action')) {

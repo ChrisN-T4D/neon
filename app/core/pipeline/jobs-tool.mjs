@@ -70,7 +70,8 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
     return JSON.stringify({
       id: short(j.id), lane: j.lane, ...(j.backend ? { backend: j.backend } : {}), ...(j.projectId ? { projectId: j.projectId } : {}), state: j.state, stateText: j.checking ? 'having its report checked against the changes' : stateText(j.state), request: cut(j.request?.text, 1500), repo: j.repo, goal: j.plan?.goal ?? null,
       steps: (j.steps ?? []).map((s) => ({ id: s.id, title: s.title, state: s.state, files: s.files, ...(s.defects?.length && s.state !== 'passed' ? { lastProblem: cut(s.defects[0].what, 400) } : {}) })),
-      ...(j.herdr ? { herdr: { workspaceId: j.herdr.workspaceId, leadName: j.herdr.leadName, leadKind: j.herdr.leadKind, panes: j.herdr.panes ?? [] } } : {}),
+      ...(j.herdr ? { herdr: { workspaceId: j.herdr.workspaceId, leadName: j.herdr.leadName, leadKind: j.herdr.leadKind, hasGateway: !!j.herdr.hasGateway, delegation: j.herdr.delegation ?? null, panes: j.herdr.panes ?? [] } } : {}),
+      ...(j.pendingAsk ? { pendingApproval: j.pendingAsk } : {}),
       // What the builder says it did, part by part, and what a second model made of that against the changes. unfinished is set
       // while a part is open or disputed, or when it left no report.
       ...(j.backend === 'herdr' ? { unfinished: j.unfinished ?? null, builderReport: j.report ?? null, reportCheck: j.review ? { ...j.review, key: undefined } : null } : {}),
