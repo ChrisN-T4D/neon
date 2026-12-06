@@ -15,7 +15,7 @@ const SAFE_PATH = '/usr/local/bin:/usr/bin:/bin';
 const onPath = (name) => (process.env.PATH ?? '').split(':').some((d) => d && existsSync(`${d}/${name}`));
 
 export const RUNNER_INFO = {
-  'direct-local': { label: 'Local model', klass: 'local', attach: 'text', note: 'Direct local model connection through the Neon gateway.' },
+  'direct-local': { label: 'Local model', klass: 'local', attach: 'vision', note: 'Direct local model connection through the Neon gateway. Sees images; reads text and PDF text.' },
   // attach = how an attached file reaches the engine (see chat/manager.mjs #attachmentBlock): native = image and PDF content blocks,
   // path = images shown, other files at a read-only path inside its sandbox, text = text and PDF text only (cannot see images),
   // vision = like text, but images are shown too; only while the engine runs on the local model (chat/manager.mjs falls back to text otherwise)

@@ -26,14 +26,18 @@ export class DirectLocalRunner {
     Object.assign(this, { baseUrl: baseUrl.replace(/\/$/, ''), model, apiKey, gatewayUrl, gatewayToken, fetchImpl, threads, maxSteps, maxCalls });
   }
 
-  start({ prompt, session, workspace, dataClass = 'normal', systemPrompt, resume }) {
+  start({ prompt, session, workspace, dataClass = 'normal', systemPrompt, resume, attachments = [] }) {
     checkPolicy(this, { dataClass });
     if (resume && !this.threads.has(resume)) throw new Error('local conversation is unavailable; start a new segment');
     const thread = resume || randomUUID();
     const previous = resume ? this.threads.get(resume) : [];
     const messages = previous.map((m) => structuredClone(m));
     if (!resume && systemPrompt) messages.push({ role: 'system', content: systemPrompt });
-    messages.push({ role: 'user', content: prompt });
+    const images = (attachments ?? []).filter((a) => a.kind === 'image' && a.path);
+    const content = images.length
+      ? [{ type: 'text', text: prompt }, ...images.map((a) => ({ type: 'image_url', image_url: { url: `data:${a.mime || 'image/png'};base64,${readFileSync(a.path).toString('base64')}` } }))]
+      : prompt;
+    messages.push({ role: 'user', content });
     const emit = makeEmitter({ runnerId: this.id, klass: this.klass, session, workspace, dataClass });
     const queue = new EventQueue(), abort = new AbortController();
     let cancelled = false, finished = false;

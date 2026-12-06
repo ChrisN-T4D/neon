@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DirectLocalRunner, createThreadStore } from '../core/engines/runners/direct-local.mjs';
@@ -160,5 +160,28 @@ test('factory exposes direct local even if the OpenCode container is unavailable
     assert.equal(rr.info[0].ok, true);
     assert.equal(rr.info.find((r) => r.id === 'opencode').ok, false);
     assert.equal(rr.factories['direct-local']().id, 'direct-local');
+    assert.equal(rr.info[0].attach, 'vision');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('direct runner sends image attachments as OpenAI image_url data URIs and ignores non-image attachments', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'neon-direct-img-'));
+  try {
+    const imgPath = join(dir, 'shot.png'), png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    writeFileSync(imgPath, png);
+    const s = make([{ content: 'I see the image.' }]);
+    const events = await collect(s.runner.start({
+      prompt: 'what is in this image?',
+      attachments: [{ kind: 'image', name: 'shot.png', mime: 'image/png', path: imgPath }, { kind: 'pdf', name: 'doc.pdf', mime: 'application/pdf', path: join(dir, 'doc.pdf') }],
+    }));
+    assert.equal(events.at(-1).type, 'run.finished');
+    const req = s.seen.find((x) => x.url.endsWith('/chat/completions'));
+    assert.deepEqual(req.body.messages.at(-1), {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'what is in this image?' },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${png.toString('base64')}` } },
+      ],
+    });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
