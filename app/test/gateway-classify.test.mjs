@@ -3,6 +3,10 @@ import { classifyPs } from '../core/policy/classify-ps.mjs';
 import assert from 'node:assert/strict';
 import { classify, policyHits, tokenize, shq } from '../core/policy/classify.mjs';
 import { isStudentPath, isSecretPath, redact, hideList } from '../core/policy/policy.mjs';
+import { marksForFile } from './user-marks.mjs';
+
+// Neon does not guess what is private: these tests run as a user who listed the usual folders, containers and search roots themselves.
+marksForFile();
 
 const tier = (c) => classify(c).tier;
 
@@ -46,22 +50,22 @@ test('quoting: single quotes are literal; a double-quoted substitution is refuse
   assert.equal(shq("it's"), "'it'\\''s'");
 });
 
-test('secrets are off limits to everyone; student data is off limits to cloud callers only', () => {
+test('opted-in secrets are off limits to everyone; path-based privacy rules are removed', () => {
   for (const c of ['cat /home/neon/.ssh/id_ed25519', 'cat /home/neon/old-app/.env', 'ls /home/neon/.ssh', 'cat /home/neon/.config/neon/oidc.json', 'cat /home/neon/.codex/auth.json', 'cat /x/my-token.txt', 'cat /home/neon/.claude.json']) {
     const h = policyHits(classify(c).segs, 'local'); assert.equal(h?.kind, 'secret', c);
   }
-  for (const c of ['ls /home/neon/workspace/private/grades', 'cat /srv/private/x.docx', 'docker logs nextcloud', 'cat /home/neon/.local/share/neon/main.jsonl', "grep -r foo /home/neon", "find / -name 'x'", 'ls -R /home/neon/', 'docker logs nextcloud']) {
-    assert.ok(['student', 'broad'].includes(policyHits(classify(c).segs, 'cloud')?.kind), `cloud blocked: ${c}`);
+  for (const c of ['ls /home/neon/workspace/private/grades', 'cat /srv/private/x.docx', 'docker logs nextcloud', 'cat /home/neon/.local/share/neon/main.jsonl', "grep -r foo /home/neon", "find / -name 'x'", 'ls -R /home/neon/']) {
+    assert.equal(policyHits(classify(c).segs, 'cloud'), null, `not blocked by path/name: ${c}`);
     assert.equal(policyHits(classify(c).segs, 'local'), null, `local allowed: ${c}`);
   }
   assert.equal(policyHits(classify('ls /home/neon/stacks').segs, 'cloud'), null); assert.equal(policyHits(classify("grep -rn 'x' /home/neon/old-workbench/shell").segs, 'cloud'), null, 'a project folder is fine');
 });
 
 test('path helpers, redaction and the hide list', () => {
-  assert.ok(isStudentPath('/home/neon/workspace/private/grades/a.json') && isStudentPath('/x/private/y.docx') && !isStudentPath('/home/neon/old-workbench/shell/README.md'));
+  assert.equal(isStudentPath('/home/neon/workspace/private/grades/a.json'), false);
   assert.ok(isSecretPath('/home/neon/.ssh/config') && isSecretPath('/a/b/.env') && isSecretPath('/a/server.pem') && !isSecretPath('/home/neon/old-workbench/shell/chat/persona.md'));
   assert.equal(redact('Authorization: Bearer abcdefghijklmnop1234'), 'Authorization: Bearer ***'); assert.match(redact('HA_TOKEN=abcdefghijklmnopqrst'), /HA_TOKEN=\*\*\*/); assert.equal(redact('hello world'), 'hello world'); assert.ok(!redact('x eyJhbGciOiJIUzI1NiJ9abcdefghij.abcdefghijklm.abcdefghijklm y').includes('eyJhbGci'));
-  assert.ok(hideList({ home: '/h', klass: 'cloud' }).includes('/h/workspace/private') && !hideList({ home: '/h', klass: 'local' }).includes('/h/workspace/private') && hideList({ home: '/h', klass: 'local' }).includes('/h/.ssh'));
+  assert.ok(hideList({ home: '/h', klass: 'local' }).includes('/h/.ssh') && hideList({ home: '/h', klass: 'cloud' }).includes('/h/.ssh'));
 });
 
 
@@ -76,10 +80,10 @@ test('chains, ~/ and discard-only redirects are understood; real redirects and b
   assert.equal(tier('npm test | tail'), 'safe', 'a change may feed a pipe'); assert.equal(tier('ls;'), 'read', 'trailing ;');
 });
 
-test('a chain is judged as a whole and every command is checked by the policy rules', () => {
+test('a chain is judged as a whole and every command is checked by the opted-in secret rules', () => {
   assert.equal(policyHits(classify('cd ~/.ssh && ls').segs, 'local')?.kind, 'secret');
   assert.equal(policyHits(classify('ls /tmp; cat /home/neon/old-app/.env').segs, 'local')?.kind, 'secret');
-  assert.equal(policyHits(classify('ls /tmp && cat /srv/private/x').segs, 'cloud')?.kind, 'student');
+  assert.equal(policyHits(classify('ls /tmp && cat /srv/private/x').segs, 'cloud'), null);
   assert.equal(policyHits(classify('cd ~ && ls ~/.ssh').segs, 'local')?.kind, 'secret');
 });
 
@@ -95,7 +99,17 @@ test('PowerShell: only looking is direct; every PowerShell feature and every cha
   for (const c of risky) assert.equal(classifyPs(c).tier, 'risky', JSON.stringify(c).slice(0, 60));
   assert.equal(classifyPs('Get-ChildItem | Remove-Item').tier, 'risky', 'a write at the end of a pipeline');
   assert.ok(isSecretPath('C:\\Users\\alex\\.ssh\\config') && isSecretPath('C:\\Users\\alex\\.config\\neon\\oidc.json') && !isSecretPath('C:\\Users\\alex\\Documents\\notes.txt'), 'a secret folder is recognised with backslashes');
-  assert.equal(policyHits(classifyPs('Get-Content C:\\Users\\alex\\.ssh\\id_ed25519').segs, 'local')?.kind, 'secret', 'Windows paths are checked for secrets');
-  assert.equal(policyHits(classifyPs('Get-ChildItem C:\\Users\\alex\\Documents\\Grading\\Class1').segs, 'cloud')?.kind, 'student', 'and for student data');
+  assert.equal(policyHits(classifyPs('Get-Content C:\\Users\\alex\\.ssh\\id_ed25519').segs, 'local')?.kind, 'secret', 'Windows paths are checked for opted-in secrets');
+  assert.equal(policyHits(classifyPs('Get-ChildItem C:\\Users\\alex\\Documents\\Grading\\Class1').segs, 'cloud'), null);
   assert.equal(policyHits(classifyPs('Get-ChildItem C:\\Users\\alex\\Documents\\Grading\\Class1').segs, 'local'), null);
+});
+
+test('by default nothing is blocked by path or name: secrets lists start empty and path-based privacy rules are gone', async () => {
+  const { setExtraRules } = await import('../core/policy/policy.mjs'); setExtraRules(null);
+  for (const c of ['ls /home/neon/workspace/private/grades', 'cat /home/neon/Grading/c1/a.docx', 'docker logs nextcloud', 'grep -r foo /home/neon', 'ls -R /home/neon/', 'cat /home/neon/.local/share/neon/main.jsonl', 'cat /home/neon/.ssh/id_ed25519', 'cat /home/neon/shop/.railway-deploy/x']) {
+    assert.equal(policyHits(classify(c).segs, 'cloud'), null, c);
+  }
+  assert.equal(isSecretPath('/home/neon/.ssh/id_ed25519'), false);
+  assert.equal(isStudentPath('/home/neon/workspace/private/grades/a.json'), false);
+  assert.deepEqual(hideList({ home: '/h', klass: 'cloud' }), []);
 });

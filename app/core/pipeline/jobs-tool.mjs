@@ -1,6 +1,6 @@
 // pipeline_jobs: the main chat's engine can see Neon's build-pipeline jobs and steer one that is stuck or ended unfinished.
 // It can't run, approve or ship anything: a re-plan or a restart goes to the orchestrator, and the new plan waits on a plan
-// card that only the user's tap approves. A job that touches student data is shown (id and state only) and steered by a
+// card that only the user's tap approves. A private job is shown (id and state only) and steered by a
 // local engine only.
 import { stateText } from './chat.mjs';
 import { unfinishedPrefix } from './herdr-report.mjs';
@@ -25,12 +25,12 @@ const idOf = (s) => { const t = String(s ?? '').trim().replace(/^#/, ''); return
 const why = (j) => (j.state === 'blocked' ? j.blocked?.reason : FINAL.includes(j.state) ? j.outcome?.text : j.state === 'awaiting_ship_card' ? unfinishedPrefix(j.unfinished).trim() || null : null);
 
 // A short private line per job that matters now (not finished, or ended in the last 3 hours), for the chat engine's prompt.
-// It never carries a student-data job's text. Null when there is nothing to say.
+// It never carries a private job's text. Null when there is nothing to say.
 export function jobsNote(control, { now = Date.now(), within = 3 * 3600000, max = 4 } = {}) {
   const at = (j) => Date.parse(j.outcome?.at ?? j.updatedAt ?? j.createdAt ?? 0) || 0;
   const live = control.list().filter((j) => j.lane !== 'brainstorm' && j.state !== 'new' && (!FINAL.includes(j.state) || now - at(j) < within)).sort((a, b) => at(b) - at(a)).slice(0, max);
   if (!live.length) return null;
-  const line = (j) => `- ${j.lane === 'fix' ? 'Quick fix' : 'Job'} ${short(j.id)} ${j.local ? '(touches student data)' : `"${cut(j.plan?.goal ?? j.request?.text, 120)}"`}: ${stateText(j.state)}${!j.local && why(j) ? ` (${cut(why(j), 200)})` : ''}`;
+  const line = (j) => `- ${j.lane === 'fix' ? 'Quick fix' : 'Job'} ${short(j.id)} ${j.local ? '(private)' : `"${cut(j.plan?.goal ?? j.request?.text, 120)}"`}: ${stateText(j.state)}${!j.local && why(j) ? ` (${cut(why(j), 200)})` : ''}`;
   return `[Neon pipeline, private. Jobs right now:\n${live.map(line).join('\n')}\nIf the user talks about one of these, look at it with pipeline_jobs (get or read) before answering. If they want to redirect, answer a blocked prompt, ship, or redo a job, use pipeline_jobs (steer, ready, replan, restart, or cancel); don't do the job's work yourself. Otherwise don't mention this note.]`;
 }
 
@@ -45,11 +45,11 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
   if (args.action === 'list') {
     const all = control.list().sort((a, b) => Date.parse(b.updatedAt ?? b.createdAt ?? 0) - Date.parse(a.updatedAt ?? a.createdAt ?? 0)).slice(0, 15);
     if (!all.length) return 'No pipeline jobs yet.';
-    return all.map((j) => `${short(j.id)} · ${j.lane} · ${stateText(j.state)} · ${(j.updatedAt ?? j.createdAt ?? '').slice(0, 16).replace('T', ' ')} UTC · ${hidden(j) ? '(touches student data: only the private chat sees it)' : `${cut(j.plan?.goal ?? j.request?.text, 140)}${why(j) ? ` · ${cut(why(j), 240)}` : ''}`}`).join('\n');
+    return all.map((j) => `${short(j.id)} · ${j.lane} · ${stateText(j.state)} · ${(j.updatedAt ?? j.createdAt ?? '').slice(0, 16).replace('T', ' ')} UTC · ${hidden(j) ? '(private: only the private chat sees it)' : `${cut(j.plan?.goal ?? j.request?.text, 140)}${why(j) ? ` · ${cut(why(j), 240)}` : ''}`}`).join('\n');
   }
   if (args.action === 'get') {
     const j = pick();
-    if (hidden(j)) return JSON.stringify({ id: short(j.id), lane: j.lane, state: stateText(j.state), note: 'This job touches student data: only the private (local) chat can see its details.' });
+    if (hidden(j)) return JSON.stringify({ id: short(j.id), lane: j.lane, state: stateText(j.state), note: 'This job is private: only the private (local) chat can see its details.' });
     // The last events, with a block of lines that repeats (a card answered Retry 40 times: answer, state, state, card)
     // folded into one copy and a count.
     const events = [];
@@ -85,21 +85,21 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
   }
   if (args.action === 'read') {
     const j = pick();
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can read its output.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can read its output.');
     if (!control.readPane) throw new Error('Live pane reading is only available for Herdr jobs.');
     const r = await control.readPane(j.id, { pane: args.pane ?? null, lines: args.lines ?? 100 });
     return JSON.stringify({ id: short(j.id), paneId: r.paneId, panes: r.panes, truncated: r.truncated, output: r.text }, null, 1);
   }
   if (args.action === 'steer') {
     const j = pick();
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can steer it.');
     if (!control.steer) throw new Error('Live steering is only available for Herdr jobs.');
     const r = await control.steer(j.id, { text: String(args.note ?? '').trim().slice(0, 2000), pane: args.pane ?? null, keys: Array.isArray(args.keys) ? args.keys : null });
     return `Sent to Herdr (${r.target}) for job ${short(j.id)}; it is now ${r.state}. Tell the user in a line.`;
   }
   if (args.action === 'ready') {
     const j = pick();
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can trigger its ship card.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can trigger its ship card.');
     if (!control.markReady) throw new Error('Manual ship-card trigger is only available for Herdr jobs.');
     const r = await control.markReady(j.id);
     if (r?.checking) return `A second model is checking job ${short(j.id)}'s report against its changes; the Review & Ship card opens in the chat when that is done. Tell the user in a line.`;
@@ -107,26 +107,26 @@ export async function runJobsTool(control, args = {}, { local = false } = {}) {
   }
   if (args.action === 'cancel') {
     const j = pick();
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can cancel it.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can cancel it.');
     const note = String(args.note ?? '').trim();
     await control.cancel(j.id, note ? `Cancelled from chat: ${note}` : 'Cancelled from chat.');
     return `Cancelled job ${short(j.id)} and cleaned up its workspace. Tell the user in a line.`;
   }
   if (args.action === 'resend_card') {
     const j = pick();
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can steer it.');
     const r = await control.resendCard(j.id, { by: 'chat' });
     return `Re-sent job ${short(j.id)}'s open ${r.kind} card to the chat. Tell the user in a line.`;
   }
   if (args.action === 'retry') {
     const j = pick();
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can steer it.');
     await control.retry(j.id, { by: 'chat' });
     return `Retried job ${short(j.id)} from where it was blocked. Tell the user in a line, and don't do the work yourself.`;
   }
   if (args.action === 'replan' || args.action === 'restart') {
     const j = pick(), note = String(args.note ?? '').trim().slice(0, 2000);
-    if (hidden(j)) throw new Error('This job touches student data: only the private (local) chat can steer it.');
+    if (hidden(j)) throw new Error('This job is private: only the private (local) chat can steer it.');
     if (args.action === 'replan') {
       const r = await control.replan(j.id, { note, by: 'chat' });
       if (j.backend === 'herdr') return `Sent your note to Herdr for job ${short(j.id)}. Tell the user in a line, and don't do the work yourself.`;

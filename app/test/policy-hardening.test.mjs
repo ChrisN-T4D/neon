@@ -7,6 +7,10 @@ import { classify, policyHits, searchPatternIndexes } from '../core/policy/class
 import { redact, needsCardToWrite } from '../core/policy/policy.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { marksForFile } from './user-marks.mjs';
+
+// Neon does not guess what is private: these tests run as a user who listed their own private folders.
+marksForFile();
 
 const HOME = '/home/neon';
 // What the gateway does for run_command: classify, then check with the folder-aware pass switched on.
@@ -17,8 +21,8 @@ test('a path written relative to the home folder or to an earlier cd is checked 
     'cd ~ && grep -r x .ssh', 'cd ~ && cat --file=.ssh/x', 'cd ~/proj; cd ..; ls .codex', 'cd ~/proj && cd .. && cat .aws/credentials', 'cd /home/neon/shop && ls ../.ssh']) {
     for (const klass of ['cloud', 'local']) assert.equal(verdict(cmd, klass), 'secret', `${klass}: ${cmd}`);
   }
-  // the same walk catches student data written relative to the folder, for cloud callers only
-  assert.equal(verdict('cd ~/workspace && cat private/grades.json', 'cloud'), 'student');
+  // path-based privacy rules are removed; private folders are not blocked by path
+  assert.equal(verdict('cd ~/workspace && cat private/grades.json', 'cloud'), null);
   assert.equal(verdict('cd ~/workspace && cat private/grades.json', 'local'), null);
 });
 
@@ -75,8 +79,10 @@ const cloud = { user: 'claude', class: 'cloud' };
 
 test('gateway: the relative-path escape is refused, the approved re-check refuses it too, and allowed output has URL passwords masked', async () => {
   const w = world();
-  await assert.rejects(() => w.gw.call('run_command', { device: 'neon', command: 'cd ~ && cat .ssh/config' }, cloud), /is a secret/);
-  await assert.rejects(() => w.gw.call('run_command', { device: 'remote1', command: 'cd ~/shop && ls .railway-deploy' }, cloud), /is a secret/);
+  await assert.rejects(() => w.gw.call('run_command', { device: 'neon', command: 'cd ~ && cat .ssh/config' }, cloud), (e) => /is a secret/.test(e.message) && /your rule "\.ssh"/.test(e.message) && /path\/name pattern rule/.test(e.message));
+  await assert.rejects(() => w.gw.call('run_command', { device: 'remote1', command: 'cd ~/shop && ls .railway-deploy' }, cloud), (e) => /is a secret/.test(e.message) && /your rule "\.railway\*"/.test(e.message) && /Settings > Gateway rules/.test(e.message));
+  await assert.rejects(() => w.gw.call('list_dir', { device: 'remote1', path: '/home/neon/shop/.railway-deploy' }, cloud), (e) => /holds secrets/.test(e.message) && /your rule "\.railway\*"/.test(e.message) && /not a check of its contents/.test(e.message));
+  await assert.rejects(() => w.gw.call('read_file', { device: 'remote1', path: '/home/neon/shop/token-helper.js' }, cloud), (e) => /holds secrets/.test(e.message) && /your rule "\*token\*"/.test(e.message));
   await assert.rejects(() => w.gw.executeApproved('run_command', { device: 'neon', command: 'cd ~ && rm -rf .ssh' }, cloud), /refused even with approval: secret/);
   assert.equal(w.ran.length, 0); assert.equal(w.audit.filter((e) => e.outcome === 'refused:secret').length, 2);
   const ok = await w.gw.call('run_command', { device: 'neon', command: "cd ~/proj && find . -name '*token*'" }, cloud);

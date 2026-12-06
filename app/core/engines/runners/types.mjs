@@ -13,7 +13,7 @@ export class PolicyError extends Error {}
 
 export function checkPolicy(runner, { dataClass = 'normal' }) {
   if (dataClass === 'student' && runner.klass !== 'local') {
-    throw new PolicyError(`runner '${runner.id}' is ${runner.klass} class and may not handle student data`);
+    throw new PolicyError(`runner '${runner.id}' is ${runner.klass} class and may not handle private data`);
   }
 }
 

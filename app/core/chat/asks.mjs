@@ -40,7 +40,7 @@ export function createExecutor({ actions, ha, board = null, boardProjects = asyn
       const d = def[type]; if (!d) bad(`unknown action '${type}'. Known: ${Object.keys(def).join(', ')}`);
       const o = d.check(args ?? {});
       if (type === 'board_create_card') { const known = await boardProjects(); if (known && !known.some((p) => p === o.project || p.toLowerCase() === o.project.toLowerCase())) bad(`unknown Board project '${o.project}'. Known: ${known.join(', ')}`); }
-      const alt = d.alt?.(o) ?? null; // a second way to say yes, worded by the shell ("Always: not student data")
+      const alt = d.alt?.(o) ?? null; // a second way to say yes, worded by the shell ("Always: not private")
       return { args: o, say: d.say(o), ...(alt ? { alt: String(alt).slice(0, 60) } : {}) };
     },
     async run(type, args, who, opts) { const d = def[type]; const r = await d.run(args, who, opts); return typeof r === 'string' ? r.slice(0, 6000) : 'done'; },

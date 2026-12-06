@@ -9,6 +9,10 @@ import { createDevices } from '../devices/devices.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { classify } from '../core/policy/classify.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+// Secret lists start empty by default; these tests apply the classic opt-in secret rules.
+secretMarksForFile({ home: '/home/neon' });
 
 const canNs = spawnSync('unshare', ['-Urm', 'true']).status === 0;
 // A scratch "home" under the real home (the sandbox hides /tmp, so a scratch home must live elsewhere)
@@ -19,13 +23,13 @@ mkdirSync(join(home, 'projects/demo'), { recursive: true }); writeFileSync(join(
 test.after(() => rmSync(home, { recursive: true, force: true }));
 const dataDir = mkdtempSync(join(tmpdir(), 'gwdata-'));
 
-test('on neon the sandbox really hides secrets from everyone, and student data from cloud callers only', { skip: !canNs }, async () => {
+test('on neon the sandbox really hides opt-in secrets from everyone (no path-based privacy hiding)', { skip: !canNs }, async () => {
   const d = createDevices({ remotes: { remote1: 'remote1' }, home, dataDir });
   const run = (cmd, klass) => d.runCommand('neon', cmd, { classified: classify(cmd), klass });
   const cloudSecret = await run(`cat ${home}/.ssh/id_ed25519`, 'cloud'), localSecret = await run(`cat ${home}/.ssh/id_ed25519`, 'local');
   assert.ok(!cloudSecret.output.includes('PRIVATE-KEY') && !localSecret.output.includes('PRIVATE-KEY'), 'secrets are invisible to every caller');
-  assert.ok(!(await run(`cat ${home}/workspace/private/grades.json`, 'cloud')).output.includes('STUDENT-GRADES'), 'student data is invisible to a cloud caller');
-  assert.ok((await run(`cat ${home}/workspace/private/grades.json`, 'local')).output.includes('STUDENT-GRADES'), 'but visible to the local (private) model');
+  assert.ok((await run(`cat ${home}/workspace/private/grades.json`, 'cloud')).output.includes('STUDENT-GRADES'), 'no path-based privacy wall');
+  assert.ok((await run(`cat ${home}/workspace/private/grades.json`, 'local')).output.includes('STUDENT-GRADES'), 'visible to local model too');
   const ok = await run(`cat ${home}/projects/demo/a.txt`, 'cloud'); assert.equal(ok.ok, true); assert.ok(ok.output.includes('hello'), 'ordinary files are readable');
   const pipe = await run(`ls ${home}/projects/demo | grep a.txt`, 'cloud'); assert.equal(pipe.output.trim(), 'a.txt', 'pipelines work without a shell');
   const rm = await d.runCommand('neon', 'rm -rf /nonexistent', { classified: classify('rm -rf /nonexistent') }).catch((e) => e); assert.match(rm.message, /needs approval/, 'a risky command never runs without approval');
@@ -81,25 +85,24 @@ test('approve runs it and the OUTPUT goes back to the assistant; deny tells it n
   assert.equal(w.ranWith.length, 1); assert.match(no.followUp, /The user denied your proposal/);
 });
 
-test('secrets: refused for everyone, with no card; student data: refused for cloud, allowed for the local model', async () => {
+test('opt-in secrets: refused for everyone, with no card; path/container privacy walls are removed', async () => {
   const w = world();
   for (const caller of [cloud, local]) {
     await assert.rejects(() => w.gw.call('read_file', { device: 'neon', path: '/home/neon/.ssh/id_ed25519' }, caller), /holds secrets/);
     await assert.rejects(() => w.gw.call('run_command', { device: 'neon', command: 'cat /home/neon/old-app/.env' }, caller), /secret/);
     await assert.rejects(() => w.gw.call('write_file', { device: 'neon', path: '/home/neon/.config/neon/oidc.json', content: 'x' }, caller), /holds secrets/);
   }
-  // student rule is overridable: the cloud call becomes a card (the user's tap is the override), nothing runs until then
-  await assert.rejects(() => w.gw.call('run_command', { device: 'neon', command: "find / -name 'x'" }, cloud), /Name the folder/);
+  // Path- and container-based privacy walls are removed (privacy is mode-only)
   assert.match((await w.gw.call('read_file', { device: 'neon', path: '/home/neon/workspace/private/grades/a.json' }, local)).text, /contents of/);
-  const r1 = await w.gw.call('read_file', { device: 'neon', path: '/home/neon/workspace/private/grades/a.json' }, cloud); assert.match(r1.text, /student-data rule.*card/s); assert.ok(r1.ev);
-  const w2 = world(); const r2 = await w2.gw.call('run_command', { device: 'neon', command: 'docker logs nextcloud' }, cloud); assert.match(r2.text, /override card/); assert.ok(r2.ev);
-  assert.equal(w.ranWith.length, 0); assert.ok(w.audit.some((a) => a.outcome === 'refused:secret') && w.audit.some((a) => a.tier === 'student-override'));
+  const r1 = await w.gw.call('read_file', { device: 'neon', path: '/home/neon/workspace/private/grades/a.json' }, cloud); assert.match(r1.text, /contents of/); assert.ok(!r1.ev);
+  const w2 = world(); const r2 = await w2.gw.call('run_command', { device: 'neon', command: 'docker logs nextcloud' }, cloud); assert.match(r2.text, /ran: docker logs nextcloud/); assert.ok(!r2.ev);
+  assert.equal(w.ranWith.length, 0); assert.ok(w.audit.some((a) => a.outcome === 'refused:secret'));
 });
 
-test('approval never lifts the rules: a tampered approval for a secret or student path is refused at execution', async () => {
+test('approval never lifts the rules: a tampered approval for an opt-in secret path is refused at execution', async () => {
   const w = world();
   await assert.rejects(() => w.gw.executeApproved('run_command', { device: 'neon', command: 'cat /home/neon/.ssh/id_ed25519' }, cloud), /refused even with approval/);
-  await assert.rejects(() => w.gw.executeApproved('run_command', { device: 'neon', command: 'cat /home/neon/workspace/private/grades/x' }, cloud), /refused even with approval/);
+  await assert.rejects(() => w.gw.executeApproved('run_command', { device: 'neon', command: 'cat /home/neon/old-app/.env' }, cloud), /refused even with approval/);
   await assert.rejects(() => w.gw.executeApproved('write_file', { device: 'neon', path: '/home/neon/.ssh/authorized_keys', content: 'x' }, cloud), /holds secrets/);
   await assert.rejects(() => w.gw.executeApproved('delete_everything', {}, cloud), /cannot execute/); assert.equal(w.ranWith.length, 0);
 });
@@ -153,7 +156,7 @@ test('the phone: a session-aware MCP call (initialize, session id, initialized, 
     { name: 'phone_read_notifications', upstream: 'phone_read_notifications', description: 'Read notifications', inputSchema: { type: 'object', properties: {} }, tier: 'confirm', localOnly: true }] } } });
   const r = await gw.call('phone_battery', {}, cloud); assert.match(r.text, /"level":82/);
   assert.deepEqual(seen.map((s) => [s.method, s.sid]), [['initialize', null], ['notifications/initialized', 'S-1'], ['tools/call', 'S-1']], 'the session handshake happens, then the call carries the session id'); assert.ok(seen.every((s) => s.auth === 'Bearer PHONE-TOKEN'));
-  await assert.rejects(() => gw.call('phone_read_notifications', {}, cloud), /only the private \(local\) model/); assert.equal(seen.length, 3, 'a refused call never reaches the phone'); assert.equal(audit.at(-1).outcome, 'refused:personal');
+  await assert.rejects(() => gw.call('phone_read_notifications', {}, cloud), /Private mode only/); assert.equal(seen.length, 3, 'a refused call never reaches the phone'); assert.equal(audit.at(-1).outcome, 'refused:connection');
   assert.match((await gw.call('phone_read_notifications', {}, local)).text, /"ok":true/); assert.match(gw.list().find((t) => t.name === 'phone_read_notifications').description, /Private mode only/);
 });
 

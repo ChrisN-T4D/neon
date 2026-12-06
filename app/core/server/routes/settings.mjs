@@ -2,7 +2,6 @@
 import { ENGINES, ENGINE_LABEL, RUNNER_OF, LOCAL_MODEL, effectiveView, engineStatus } from '../../engines/engine-roles.mjs';
 import { explainPath } from '../../policy/policy.mjs';
 import { ncSafePaths, markNcSafe, unmarkNcSafe, ncStudentFolders, setNcPrivate } from '../../gateway/nextcloud-policy.mjs';
-import { isGradingRecords } from '../../policy/overrides.mjs';
 import { NEXT } from './next.mjs';
 import { KEY as ACCOUNT_KEY } from '../../email/accounts.mjs';
 import { ADDONS, config } from '../../config/index.mjs';
@@ -142,7 +141,7 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
         } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 1500), ...(e.errors ? { errors: e.errors } : {}) }); }
         return json(res, 404, { error: 'not found' });
       }
-      // Settings > Gateway rules: Nextcloud files and folders marked "not student data" (a textbook inside /School Work; gateway/nextcloud-policy.mjs).
+      // Settings > Gateway rules: Nextcloud files and folders marked "not private" inside a private folder (a textbook; gateway/nextcloud-policy.mjs).
       // An assistant asks with mark_not_student_data (a card); here the owner sees the list, adds one directly, or removes one. Signed-in owner only.
       if (parts[0] === 'settings' && parts[1] === 'nextcloud-safe') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'for the signed-in user only' });
@@ -153,16 +152,15 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
           return json(res, 405, { error: 'method not allowed' });
         } catch (e) { return json(res, e.status ?? 500, { error: String(e.message).slice(0, 300) }); }
       }
-      // Settings > Gateway rules: which Nextcloud folders are private (local model only). Signed-in owner only; grading records stay listed.
+      // Settings > Gateway rules: which Nextcloud folders are private (local model only). Signed-in owner only.
       if (parts[0] === 'settings' && parts[1] === 'nextcloud-private') {
         if (who.kind !== 'ui') return json(res, 403, { error: 'for the signed-in user only' });
-        const view = () => ({ folders: ncStudentFolders().map((path) => ({ path, fixed: isGradingRecords(path) })) });
+        const view = () => ({ folders: ncStudentFolders().map((path) => ({ path })) });
         try {
           if (req.method === 'GET') return json(res, 200, view());
           if (req.method === 'POST') { const b = await body(req, 4000); setNcPrivate(b?.path, true); return json(res, 200, view()); }
           if (req.method === 'DELETE') {
             const path = String(new URL(req.url, 'http://neon').searchParams.get('path') ?? '');
-            if (isGradingRecords(path)) return json(res, 409, { error: `${path} holds grading records, so this screen won't open it.` });
             setNcPrivate(path, false); return json(res, 200, view());
           }
           return json(res, 405, { error: 'method not allowed' });
@@ -178,6 +176,16 @@ export async function settingsRoutes({ tokens, gateway, engineRoles, gatewayRule
           if (!parts[2] && req.method === 'PUT') { gatewayRules.store.save(await body(req, 100000), who.user); return json(res, 200, view()); }
           if (parts[2] === 'reset' && req.method === 'POST') { gatewayRules.store.reset(who.user); return json(res, 200, view()); }
         } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 1500), ...(e.errors ? { errors: e.errors } : {}) }); }
+        return json(res, 404, { error: 'not found' });
+      }
+      if (parts[0] === 'settings' && parts[1] === 'connections') { // Settings > Connections: for each connection and kind of permission, who may use it (all engines, the local model only, or off) and whether it asks. A save applies to the next tool call.
+        if (!gateway?.connections) return json(res, 404, { error: 'connection settings are not available' });
+        if (who.kind !== 'ui') return json(res, 403, { error: 'settings are for the signed-in user only' });
+        try {
+          if (!parts[2] && req.method === 'GET') return json(res, 200, gateway.connections());
+          if (!parts[2] && req.method === 'PUT') { const b = await body(req, 100000); return json(res, 200, gateway.setConnections(b?.changes, who.user)); }
+          if (parts[2] === 'reset' && req.method === 'POST') return json(res, 200, gateway.resetConnections(who.user));
+        } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 600) }); }
         return json(res, 404, { error: 'not found' });
       }
       if (parts[0] === 'settings' && parts[1] === 'tokens') { // Settings > Tokens: paste a token once so an assistant can use it through the credential broker without reading it. Write-only.

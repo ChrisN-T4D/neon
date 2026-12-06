@@ -5,8 +5,9 @@ import { docxText } from '../../memory/extract.mjs';
 import { buildAttachmentIndex, searchAttachmentIndex } from './attachment-index.mjs';
 
 // Files and images attached to the Neon chat. They live under the shell's data directory (never in the repo), one folder per session:
-//   <dir>/uploads/<session>/<id>.<ext> plus <id>.json (name, type, size, whether it may be student data).
-// An upload is treated as STUDENT DATA until the user says otherwise, so by default only the private (local) engine may be given it.
+//   <dir>/uploads/<session>/<id>.<ext> plus <id>.json (name, type, size, whether it is private: the `student` field).
+// Any engine may be given an upload unless the user keeps it private (the label on its chip) or shares it in a private turn. Nothing is guessed
+// from the file's name or type.
 // Nothing here copies file contents anywhere else (no memory, no vault, no Zotero): this store is the only place the bytes live.
 export const LIMITS = { image: 5 * 1024 * 1024, pdf: 20 * 1024 * 1024, docx: 20 * 1024 * 1024, text: 1024 * 1024, perMessage: 6, perSession: 200 };
 export const TEXT_EXT = new Set(['txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'log', 'yaml', 'yml', 'xml', 'html', 'htm', 'css', 'js', 'mjs', 'ts', 'py', 'sh', 'sql', 'tex', 'bib', 'ini', 'toml', 'r', 'rmd', 'sps', 'syntax']);
@@ -67,7 +68,7 @@ export class AttachmentStore {
     if (readdirSync(d).filter((f) => f.endsWith('.json')).length >= LIMITS.perSession) throw fail(429, `This chat is holding ${LIMITS.perSession} uploads, the most it keeps. Uploads are deleted 14 days after they were added; remove one you have not sent, or wait for the oldest to expire.`);
     const id = randomBytes(12).toString('hex'), file = `${id}.${EXT[t.mime]}`;
     writeFileSync(join(d, file), buf, { mode: 0o600 });
-    const m = { id, session, user, name, mime: t.mime, kind: t.kind, size: buf.length, file, sha256: createHash('sha256').update(buf).digest('hex'), student: t.kind !== 'image', at: new Date(this.now()).toISOString(), sent: false };
+    const m = { id, session, user, name, mime: t.mime, kind: t.kind, size: buf.length, file, sha256: createHash('sha256').update(buf).digest('hex'), student: false, at: new Date(this.now()).toISOString(), sent: false };
     this.#write(m);
     return publicView(m);
   }
@@ -91,8 +92,10 @@ export class AttachmentStore {
     const matches = searchAttachmentIndex(index, q);
     return { file: m.name, query: q, matches: matches.map((x) => ({ location: x.location, text: x.text, score: Number(x.score.toFixed(3)) })), ...(index.note ? { note: index.note } : {}) };
   }
-  // The user's call about one file. Only an explicit false makes it available to cloud engines.
-  mark(id, { student }) { const m = this.#meta(id); if (!m) throw fail(404, 'That upload is gone.'); m.student = student !== false; m.decided = true; this.#write(m); return publicView(m); } // decided: the user said, so nobody asks again
+  // The user's own call about one file (the label on its chip). Anything but an explicit false keeps it private.
+  mark(id, { student }) { const m = this.#meta(id); if (!m) throw fail(404, 'That upload is gone.'); m.student = student !== false; m.decided = true; this.#write(m); return publicView(m); } // decided: the user said, so hold() leaves it alone
+  // A file that went into a private turn stays private afterwards, unless the user marked it open themselves. Takes and returns a stored record.
+  hold(m) { if (m.student !== true && !(m.decided && m.student === false)) { m.student = true; this.#write(m); } return m; }
   markSent(ids) { for (const id of ids) { const m = this.#meta(id); if (m && !m.sent) { m.sent = true; this.#write(m); } } }
   // Removes a file that was attached but never sent (the chip's ×).
   discard(id) { const m = this.#meta(id); if (!m) return false; if (m.sent) throw fail(409, 'That file is already part of the conversation.'); rmSync(this.path(m), { force: true }); rmSync(join(this.#dir(m.session), `${m.id}.json`), { force: true }); this.indexes.delete(id); return true; }
@@ -102,7 +105,7 @@ export class AttachmentStore {
     if (ids.length > LIMITS.perMessage) throw fail(413, `At most ${LIMITS.perMessage} files per message.`);
     return [...new Set(ids.map(String))].map((id) => { const m = this.#meta(id); if (!m || m.session !== session) throw fail(400, 'One of the attached files is gone. Remove it and attach it again.'); return m; });
   }
-  // Uploads are possibly student records: delete them after a while (default 14 days). Returns how many went.
+  // Uploads may hold anything, student records included: delete them after a while (default 14 days). Returns how many went.
   sweep(days = 14) {
     let n = 0; if (!existsSync(this.root)) return 0;
     for (const s of readdirSync(this.root)) {

@@ -50,6 +50,7 @@ import { createRulesStore } from '../core/policy/rules-store.mjs';
 import { createElevation } from '../core/policy/elevation.mjs';
 import { createAdminCode } from '../core/policy/admin-code.mjs';
 import { setElevationCheck, redact, isSecretPath, isStudentPath, setPrivateSites } from '../core/policy/policy.mjs';
+import { createConnectionPerms } from '../core/gateway/connection-perms.mjs';
 import { describeLogic, describeTools } from '../core/policy/rules-describe.mjs';
 import { AttachmentStore } from '../core/chat/attachments.mjs';
 import { buildHome } from '../core/home/home.mjs';
@@ -214,7 +215,7 @@ let gateway; // approvals created by the gateway are carried out by it, after th
 const APPROVABLE = ['run_command', 'write_file', 'edit_file', 'delete_file', 'read_file', 'list_dir', 'find_files', 'search_files', 'git_info', 'nc_ls', 'nc_cat', 'sandbox_run', 'browser_open'];
 const asks = new Asks({ dir: DATA, executor: createExecutor({ actions, ha: ha ?? noHa, ...(upstreams.board?.tools.length ? { board: boardCall, boardProjects } : {}), extra: { gateway_call: {
   followUp: true,
-  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class, ...(typeof a.caller.projectSession === 'string' ? { projectSession: a.caller.projectSession } : {}), ...(typeof a.caller.docSession === 'string' ? { docSession: a.caller.docSession } : {}) } }; },
+  check: (a) => { if (!(APPROVABLE.includes(a.tool) || gateway?.needsApproval?.(a.tool, a.args)) || !a.caller?.user) throw Object.assign(new Error('not an action that can be approved'), { tool: true }); return { tool: a.tool, args: a.args, caller: { user: a.caller.user, class: a.caller.class, ...(typeof a.caller.projectSession === 'string' ? { projectSession: a.caller.projectSession } : {}), ...(typeof a.caller.docSession === 'string' ? { docSession: a.caller.docSession } : {}) } }; },
   say: (o) => gateway.describe(o.tool, o.args).say,
   alt: (o) => gateway.describe(o.tool, o.args).alt,
   run: (o, _who, opts) => gateway.executeApproved(o.tool, o.args, o.caller, opts),
@@ -379,8 +380,12 @@ const rolesStore = createRolesStore({ file: `${DATA}/engine-roles.json` });
 // Credentials the assistants may USE but never read (gateway/credentials.mjs): pointers only, in credentials.json; values come from Settings > Tokens (`store:NAME`).
 const credentials = createCredentials({ file: `${CFG}/credentials.json`, home: HOME, devices, tokenStore });
 const browserWs = DOCKER && readSecret('/run/secrets/browser/token') ? `${process.env.NEON_BROWSER_URL || 'ws://browser:3000'}/${readSecret('/run/secrets/browser/token')}` : null;
-// The user's Nextcloud site is private as a whole: cloud engines get no web page of it (the nc_ tools, with their per-folder cards, are the way in).
-setPrivateSites([config.nextcloud?.url].flatMap((u) => { try { return u ? [new URL(u).host] : []; } catch { return []; } }));
+// Settings > Connections (gateway/connection-perms.mjs): who may use each connection and whether it asks. A save applies to the next tool call.
+// The user's Nextcloud site's web pages go to cloud engines only while Nextcloud reading is open to all engines there (the nc_ tools, with their per-folder cards, are the way in otherwise).
+const ownSites = [config.nextcloud?.url].flatMap((u) => { try { return u ? [new URL(u).host] : []; } catch { return []; } });
+const connectionPerms = createConnectionPerms({ file: `${CFG}/connection-perms.json`, audit, onChange: () => setPrivateSites(connectionPerms.whoOf({ key: 'nextcloud.read', defaultWho: 'all' }) === 'all' ? [] : ownSites) });
+setPrivateSites(connectionPerms.whoOf({ key: 'nextcloud.read', defaultWho: 'all' }) === 'all' ? [] : ownSites);
+setInterval(() => { try { connectionPerms.refresh(); } catch (e) { console.log(`connection settings: ${e.message}`); } }, 5000).unref();
 const browser = addon('browser') ? createBrowser({ launch: () => launchChromium({ home: HOME, wsEndpoint: browserWs }) }) : null; // ONE browser: the `browser` tool and the Stage's Website tab share it
 const skills = createSkills({ home: HOME, settingsFile: `${DATA}/skills.json`, isSecretPath, isStudentPath,
   // your own skills first (~/workspace/skills wins on a name clash), then the ones Neon ships (the coding-practices pack), then the CLIs' own
@@ -457,7 +462,7 @@ let checklistsRef = null, checklistKeeper = null; // each project's task list (c
 const RESEARCH_RUNNER = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', qwen: 'qwen', agy: 'agy', directlocal: 'direct-local' };
 const research = lm ? createResearch({ nextcloud, devices, readPdf: pdfText, llm: () => lm, log: (m) => console.log(m) }) : null;
 gateway = createGateway({ mediaDir: `${DATA}/mockup-media`, mockupsDir: `${WORKSPACE}/mockups`, rules: gatewayRulesStore, checklists: () => checklistsRef, research, deliverResearch: (caller, text) => srv?.deliverResult(Asks.session(caller), text, RESEARCH_RUNNER[caller?.user] ?? null), projects: () => projectsRef, openProject: (caller, args, opts) => srv?.openProjectFor?.(caller, args, opts), isSourcePrivate: (caller) => srv?.isSourcePrivate?.(caller) ?? false, projectFence: (n, a, c) => projectFence?.(n, a, c) ?? null, projectGrants: { covers: (...a) => projectGrants?.covers(...a) ?? { ok: false } }, email: emailClient, goals, roomorg: roomOrganizer(), siteMapFile: siteMapFile(), railway: addon('railway'), devices, ha, upstreams, asks, audit, credentials, home: HOME, vision, scheduler, cardGate, workbench, catalogs, web: addon('websearch') ? createWeb({ searxUrl: config.websearch.url }) : null,
-  nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list() });
+  nextcloud, browser, elevation, adminCode, autoReview, skills, slots: () => slots.list(), perms: connectionPerms });
 console.log(`gateway: ${gateway.list().length} tools for every engine`);
 setInterval(() => devices.sandboxSweep(24).then((r) => r.length && console.log(`sandbox sweep removed: ${r.join(', ')}`)).catch(() => {}), 3600e3).unref();
 
@@ -495,7 +500,7 @@ if (memory && taskCtx.propose) {
   const folderOf = (rel, folders) => folders.filter((f) => rel === f || rel.startsWith(`${f}/`)).sort((a, b) => b.length - a.length)[0] ?? '';
   memory.importer = createImporter({
     extract: (name, buf) => extractText(name, buf, { ocr }),    curator: memory.curator, propose: taskCtx.propose, llm: taskCtx.llm, stateFile: `${DATA}/memory-import.json`,
-    collect: ({ folders }) => { // the same walls as Index documents: secrets and student data are never read, whatever folder they sit in
+    collect: ({ folders }) => { // the same walls as Index documents: secrets and paths listed as private are never read, whatever folder they sit in
       const clean = folders.map((f) => String(f).replace(/^\/+|\/+$/g, '')).filter(Boolean), r = collectDocuments({ root: wsRoot, folders: clean, isSecretPath, isStudentPath, pattern: READABLE, maxBytes: 25_000_000 });
       // read each file only when its turn comes (50 big PDFs are not held in memory at once)
       return { refused: r.refused, held: r.held, files: r.files.map((rel) => ({ rel, folder: folderOf(rel, clean), load: async () => (BINARY.test(rel) ? { buffer: readFileSync(join(wsRoot, rel)) } : { text: readFileSync(join(wsRoot, rel), 'utf8') }) })) };

@@ -8,7 +8,7 @@ const web = (f) => readFileSync(new URL(`../web/${f}`, import.meta.url), 'utf8')
 test('the shared top bar has an accessible Settings button and loads settings on every page', () => {
   const html = web('index.html');
   assert.match(html, /<button[^>]+id="settings-open"[^>]+type="button"[^>]+aria-label="Open Settings"[^>]*>Settings<\/button>/);
-  for (const script of ['settings.js', 'settings-engines.js', 'settings-rules.js', 'settings-tokens.js', 'settings-devices.js', 'settings-memory.js', 'settings-instructions.js', 'settings-schedules.js', 'settings-maintenance.js', 'settings-autoreview.js']) assert.match(html, new RegExp(`src="/${script}"`), script);
+  for (const script of ['settings.js', 'settings-engines.js', 'settings-rules.js', 'settings-connections.js', 'settings-tokens.js', 'settings-devices.js', 'settings-memory.js', 'settings-instructions.js', 'settings-schedules.js', 'settings-maintenance.js', 'settings-autoreview.js']) assert.match(html, new RegExp(`src="/${script}"`), script);
 });
 
 test('clicking the top-bar Settings button opens the settings dialog', async () => {

@@ -12,6 +12,10 @@ import { ensureCard } from '../jobs/card.mjs';
 import { isSecretPath, isStudentPath } from '../core/policy/policy.mjs';
 import { jobsRoutes } from '../core/server/routes/jobs.mjs';
 import { NEXT } from '../core/server/routes/next.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+// Opt-in secret path/name rules for document-indexing secret exclusion checks.
+secretMarksForFile({ home: '/home/neon' });
 
 const dir = () => mkdtempSync(`${tmpdir()}/jobs-`);
 const fakeTask = (over = {}) => ({ id: 'tidy', builtin: true, label: 'Tidy up', schedule: { cron: '0 3 * * *' }, settings: [{ key: 'n', label: 'Count', type: 'number', default: 2, min: 1, max: 5 }], available: (c) => c.on !== false, run: async () => ({ ok: true, detail: 'fine' }), ...over });
@@ -65,17 +69,17 @@ test('every built-in kind has a form the scheduler accepts', () => {
   for (const k of s.kinds().filter((x) => x.group === 'task')) assert.ok(k.label && k.about, k.id);
 });
 
-test('index documents: the walls apply to every file; links are not followed; folders outside the workspace are refused', async () => {
+test('index documents: opt-in secret walls apply to every file; links are not followed; folders outside the workspace are refused; path names alone do not wall folders', async () => {
   const root = dir(); const w = (p, t = 'x') => { mkdirSync(`${root}/${p}`.replace(/\/[^/]+$/, ''), { recursive: true }); writeFileSync(`${root}/${p}`, t); };
-  w('notes/plan.md', '# plan'); w('notes/todo.txt', 'todo'); w('notes/.env', 'KEY=1'); w('notes/students/paper.md', 'a student paper'); w('notes/pic.png'); w('notes/node_modules/x.md');
-  w('Grading/rubric.md'); symlinkSync(`${root}/Grading`, `${root}/notes/linked`);
-  const r = collectDocuments({ root, folders: ['notes', 'Grading', '../etc', 'missing'], isSecretPath, isStudentPath });
-  assert.deepEqual(r.files.sort(), ['notes/plan.md', 'notes/todo.txt']);
-  assert.deepEqual(r.refused, ['Grading (walled: secrets or student data)', '../etc (outside the workspace)', 'missing (not found)']);
+  w('notes/plan.md', '# plan'); w('notes/todo.txt', 'todo'); w('notes/.env', 'KEY=1'); w('notes/api_secret.md', 'secret'); w('notes/students/paper.md', 'a note'); w('notes/pic.png'); w('notes/node_modules/x.md');
+  w('.ssh/config.md', 'host x'); w('other/extra.md', 'linked'); symlinkSync(`${root}/other`, `${root}/notes/linked`);
+  const r = collectDocuments({ root, folders: ['notes', '.ssh', '../etc', 'missing'], isSecretPath, isStudentPath });
+  assert.deepEqual(r.files.sort(), ['notes/plan.md', 'notes/students/paper.md', 'notes/todo.txt']);
+  assert.deepEqual(r.refused, ['.ssh (walled: secrets or student data)', '../etc (outside the workspace)', 'missing (not found)']);
   const out = dir(); let asked = 0;
   const res = await indexDocuments.run({ settings: { folders: ['notes'] }, ctx: { documents: { root, out, isSecretPath, isStudentPath }, reindex: async () => { asked++; } } });
   assert.equal(res.ok, true); assert.equal(asked, 1);
-  assert.deepEqual(readdirSync(`${out}/notes`).sort(), ['plan.md', 'todo.txt.md']);
+  assert.deepEqual(readdirSync(`${out}/notes`).sort(), ['plan.md', 'students', 'todo.txt.md']);
   await indexDocuments.run({ settings: { folders: [] }, ctx: { documents: { root, out, isSecretPath, isStudentPath } } });
   assert.deepEqual(readdirSync(out), [], 'no folders chosen: the copy is emptied');
 });
@@ -151,7 +155,10 @@ test('Settings > Schedules: owner only; add, edit, pause, run and remove', async
   await call('PUT', `/settings/jobs/${id}`, { cron: '*/5 * * * *' }); assert.equal(out.at(-1)[1].job.cron, '*/5 * * * *');
   assert.equal(await call('PUT', `/settings/jobs/${id}`, { cron: 'bad' }), 400);
   await call('POST', `/settings/jobs/${id}/pause`, { paused: true }); assert.equal(jobs.get(id).paused, true);
-  await call('POST', '/settings/jobs/b-tidy/run'); assert.equal(out.at(-1)[1].finished, true); assert.equal(out.at(-1)[1].job.lastDetail, 'fine');
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (...args) => origSetTimeout(...args).unref();
+  try { await call('POST', '/settings/jobs/b-tidy/run'); } finally { globalThis.setTimeout = origSetTimeout; }
+  assert.equal(out.at(-1)[1].finished, true); assert.equal(out.at(-1)[1].job.lastDetail, 'fine');
   assert.equal(await call('DELETE', '/settings/jobs/b-tidy'), 400, 'a built-in job is not removed');
   await call('DELETE', `/settings/jobs/${id}`); assert.equal(jobs.list().length, 1);
 });

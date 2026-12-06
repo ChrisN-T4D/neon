@@ -17,6 +17,10 @@ import { createPipelineChat } from '../core/pipeline/chat.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+// Opt-in secret rules so git diff gathering skips .env files.
+secretMarksForFile({ home: '/home/owner' });
 
 const REPORT = { summary: 'The chip shows the job and the phone layout is fixed.', asked: [{ item: 'Fix the header chip', status: 'done', note: '' }, { item: 'Fix the phone layout', status: 'done', note: '' }, { item: 'Try it on a phone', status: 'not_done', note: 'no phone here' }], checks: ['npm test passed'], you_do: [] };
 const REQUEST = 'Fix the header chip and the phone layout, and add a dark mode switch to Settings.';
@@ -154,7 +158,7 @@ test('student data: only the local model is ever asked, even when it fails', asy
     assert.deepEqual(r.asked, ['local']);
     assert.equal(r.keys.size, 0);
     assert.equal(got.status, 'not_checked');
-    assert.match(got.why, /^this is student-data work, so only the local model may check it: .*model is down/);
+    assert.match(got.why, /^this is private work, so only the local model may check it: .*model is down/);
   }
   const none = reviewerOf({ local: false });
   const got = await check(none, { student: true });
@@ -180,7 +184,7 @@ test('student data in an ordinary job: the verdicts stay, what the model wrote f
   assert.match(whole.unsupported[0].why, /Pat Example/, 'a student-data job\'s own cards are private, so it keeps the reasons');
 });
 
-test('ports: changed files that count as student data keep the check local, unless the job was cleared as not private', async () => {
+test('ports: explicit local jobs keep the check local; changed file paths alone do not', async () => {
   const seen = [];
   const ports = createPorts({ devices: {}, reviewer: { review: async (o) => { seen.push(o.student); return {}; } } });
   const review = (job, paths) => ports.reviewReport({ job: jobOf(job), report: REPORT, changes: { paths } });
@@ -189,7 +193,7 @@ test('ports: changed files that count as student data keep the check local, unle
   await review({ notPrivate: true }, ['private/grades.csv']);
   await review({ local: true }, ['web/chip.js']);
   await review({ local: true, notPrivate: true }, ['web/chip.js']);
-  assert.deepEqual(seen, [false, true, false, true, true]);
+  assert.deepEqual(seen, [false, false, false, true, true]);
 });
 
 test('the checking run\'s key reaches no tool at all through /mcp/shell', async (t) => {

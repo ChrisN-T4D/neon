@@ -134,7 +134,7 @@ export default function App() {
   }
   function openDoc(p) { setDoc(null); setNotes([]); setRevs([]); setEvents([]); setConflict(false); setPath(p); }
   // ---- Grade workspace: grade data, paper list, overlays on the paper, keyboard ----
-  const loadGrade = useCallback(() => { if (path) { const p = path; api.gradeInfo(p).then((i) => { if (pathRef.current !== p) return; setGradeInfo(i); if (i.student && !pickedWs.current) setWorkspace('grade'); }).catch(() => {}); } }, [path]);
+  const loadGrade = useCallback(() => { if (path) { const p = path; api.gradeInfo(p).then((i) => { if (pathRef.current !== p) return; setGradeInfo(i); if ((i.student || i.grading_area) && !pickedWs.current) setWorkspace('grade'); }).catch(() => {}); } }, [path]);
   const loadPapers = useCallback(() => { if (path) api.gradeFolder(path).then(setPapers).catch(() => setPapers(null)); }, [path]);
   useEffect(() => { pickedWs.current = false; setGradeInfo(null); setPapers(null); loadGrade(); }, [path]);
   useEffect(() => { if (workspace === 'grade') { loadPapers(); const t = setInterval(loadPapers, 6000); return () => clearInterval(t); } }, [workspace, path]);

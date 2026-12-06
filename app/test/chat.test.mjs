@@ -229,7 +229,7 @@ test('auto keeps the active engine even when a new task would choose local', asy
 });
 
 test('auto routes private uploads locally and refuses cloud overrides', async () => {
-  const atts = { resolve: () => [{ id: 'a', name: 'a.png', mime: 'image/png', kind: 'image', size: 1, student: true }], markSent() {} };
+  const atts = { resolve: () => [{ id: 'a', name: 'a.png', mime: 'image/png', kind: 'image', size: 1, student: true }], markSent() {}, hold: (m) => m };
   const info = [{ id: 'claude-code', label: 'Claude', klass: 'cloud', ok: true }, { id: 'codex', label: 'Codex', klass: 'cloud', ok: true }, { id: 'opencode', label: 'Private', klass: 'local', ok: true }];
   const t = await boot({ extra: { defaultRunner: 'auto', attachments: atts, runnerInfo: info } });
   try {

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertPublic, createWeb, isPrivateIp } from '../core/gateway/web.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
+import { createConnectionPerms } from '../core/gateway/connection-perms.mjs';
 import { createNextcloud } from '../core/gateway/nextcloud.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { BUILTIN } from '../core/home/ha-tools.mjs';
@@ -32,18 +33,23 @@ test('fetchPage strips HTML, refuses non-text and re-checks every redirect hop',
   await assert.rejects(() => w.fetchPage('https://example.com/loop'), /too many redirects/);
 });
 
-test('web_search and web_fetch are labelled untrusted; Nextcloud is open except the folders marked student data', async () => {
+test('web_search and web_fetch are labelled untrusted; Nextcloud is open by default and restricted via Settings > Connections', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gwweb-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const web = createWeb({ fetchImpl: async (u) => (String(u).includes('/search?') ? resp(200, {}, JSON.stringify({ results: [{ title: 'T', url: 'https://t.example/', content: 'snippet' }] })) : resp(200, { 'content-type': 'text/plain' }, 'plain page')), resolve: pub });
   const nc = createNextcloud({ make: () => ({ list: async () => [{ name: 'a.txt', dir: false, size: 3, modified: 'now' }], get: async () => ({ bytes: new TextEncoder().encode('hello') }) }) });
-  const gw = createGateway({ devices: { known: () => ['neon'] }, ha: null, upstreams: {}, asks: null, home: '/home/neon', web, nextcloud: nc });
+  const perms = createConnectionPerms({ file: join(dir, 'connections.json') });
+  const gw = createGateway({ devices: { known: () => ['neon'] }, ha: null, upstreams: {}, asks: null, home: '/home/neon', web, nextcloud: nc, perms });
   const cloud = { user: 'claude', class: 'cloud' }, local = { user: 'opencode', class: 'local' };
   const s = await gw.call('web_search', { query: 'x' }, cloud); assert.match(s.text, /Untrusted/); assert.match(s.text, /1\. T\n\s+https:\/\/t\.example\//);
   assert.match((await gw.call('web_fetch', { url: 'https://example.com/p' }, cloud)).text, /Untrusted web text[\s\S]*plain page/);
   await assert.rejects(() => gw.call('web_fetch', { url: 'http://192.168.1.194/' }, cloud), /private or local/);
-  // ordinary Nextcloud folders are open to cloud assistants; the marked student folders are not (they become an override card, nothing is read)
+  // Nextcloud folder privacy walls are removed: all folders are open by default until restricted in Settings > Connections
   assert.match((await gw.call('nc_ls', { path: '/Documents' }, cloud)).text, /a\.txt/); assert.equal((await gw.call('nc_cat', { path: '/Unlucky/ch1.txt' }, cloud)).text, 'hello');
-  const gwA = createGateway({ devices: { known: () => ['neon'] }, ha: null, upstreams: {}, asks: { buildApproval: async (x) => ({ id: 'c1', data: x }), checkPaused: () => null }, home: '/home/neon', nextcloud: nc });
-  for (const p of ['/Private/hw1/a.txt', '/private', '/Private/x.csv', '/Documents/../Private/a.txt']) { const r = await gwA.call('nc_cat', { path: p }, cloud); assert.match(r.text, /student data.*override card/s, p); assert.equal(r.ev.data.args.args.studentOverride, true); }
+  for (const p of ['/Private/hw1/a.txt', '/private', '/Private/x.csv']) { const r = await gw.call('nc_cat', { path: p }, cloud); assert.equal(r.text, 'hello', p); assert.equal(r.ev, undefined, p); }
+  await assert.rejects(() => gw.call('nc_cat', { path: '/Documents/../Private/a.txt' }, cloud), /without dot segments/);
+  gw.setConnections([{ conn: 'nextcloud', type: 'read', who: 'local' }], 'owner');
+  await assert.rejects(() => gw.call('nc_cat', { path: '/Private/hw1/a.txt' }, cloud), /Private mode only/);
   assert.match((await gw.call('nc_ls', { path: '/Documents' }, local)).text, /a\.txt/); assert.equal((await gw.call('nc_cat', { path: '/a.txt' }, local)).text, 'hello');
   await assert.rejects(() => gw.call('nc_cat', { path: '/../etc/passwd' }, local), /without dot segments/);
 });

@@ -32,9 +32,9 @@ export function checkFence(name, args, scope) {
       const real = rel ? `${wt.repo}/${rel}` : wt.repo;
       // The job's permissions card may have allowed this exact path: a source file that is a "secret" only by a word in its name.
       if (isSecretPath(real) && !(scope.lift?.paths.includes(rel) && secretByWordOnly(real))) refuse(`${p} is ${real} in the repo, which is behind the secrets wall${secretByWordOnly(real) ? ' (only because of a word in its name: a job can have it allowed on its permissions card, which needs the plan to name it)' : ''}.`);
-      if (cloud && isStudentPath(real)) refuse(`${p} is ${real} in the repo, which is behind the student-data wall: a cloud model can't read or change it.`);
+      if (cloud && isStudentPath(real)) refuse(`${p} is ${real} in the repo, which matches your private-data list: a cloud model can't read or change it.`);
     }
-    if (name === 'run_command' && cloud && isStudentPath(wt.repo)) refuse(`this job's repo (${wt.repo}) is behind the student-data wall: a cloud model can't run commands in it.`);
+    if (name === 'run_command' && cloud && isStudentPath(wt.repo)) refuse(`this job's repo (${wt.repo}) matches your private-data list: a cloud model can't run commands in it.`);
   }
   const f = scope.fence;
   if (name === 'write_file' || name === 'edit_file' || name === 'delete_file') {

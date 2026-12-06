@@ -151,11 +151,11 @@ test('other models only when asked: a named model alone, /panel to every member,
   assert.ok(BUILD_HINT.test('ok let\'s do it') && !BUILD_HINT.test('what about the cost') && CONSULT_HINT.test('ask ChatGPT') && !CONSULT_HINT.test('ask the dog'));
 });
 
-test('student data: a local thread runs on Strata, cloud models are refused, nothing goes to the vault; /student mid-thread switches it', async (t) => {
+test('private thread: a local thread runs on Strata, cloud models are refused, nothing goes to the vault; /student mid-thread switches it', async (t) => {
   const w = world(t);
   w.setDecision((text) => ({ consult: /Claude/.test(text) ? 'claude' : null }));
   const id = await w.bs.start('grading rubric for Alex\'s paper', 'owner', { local: true });
-  assert.match(w.msgs()[1], /^Brainstorming with Strata \(local only: this touches student data\)/);
+  assert.match(w.msgs()[1], /^Brainstorming with Strata \(local only: this is private\)/);
   await w.idle();
   // the thinker's stand-in is the first local role: OpenCode on Strata, which can still read files
   const local = () => w.runs.every((r) => r.rid === 'opencode' && r.scope.purpose === 'think');
@@ -163,7 +163,7 @@ test('student data: a local thread runs on Strata, cloud models are refused, not
   assert.deepEqual([w.of('run.started')[0].data.role, w.of('run.started')[0].data.class], ['Thinker', 'local']);
   assert.ok(w.events.filter((e) => e.type === 'message').every((e) => e.dataClass === 'student'), 'every message of the thread is marked student data');
   await w.bs.message('/panel thoughts?', 'owner'); await w.idle();
-  assert.match(w.msgs().find((m) => m.startsWith('Asking the panel')), /^Asking the panel: Strata… \(Not Claude Opus 5\.5: this thread touches student data\.\)$/);
+  assert.match(w.msgs().find((m) => m.startsWith('Asking the panel')), /^Asking the panel: Strata… \(Not Claude Opus 5\.5: this thread is private\.\)$/);
   await w.bs.message('what would Claude say?', 'owner'); await w.idle();
   assert.match(w.msgs().at(-1), /didn't send that to Claude Opus 5\.5: only local models see this thread/);
   await w.bs.message('/save', 'owner'); await w.idle();
@@ -175,7 +175,7 @@ test('student data: a local thread runs on Strata, cloud models are refused, not
   await w2.bs.start('a new lesson plan', 'owner'); await w2.idle();
   assert.equal(w2.runs.length, 1);
   await w2.bs.markLocal();
-  assert.equal(w2.msgs().at(-1), 'This brainstorm now stays on local models (student data).');
+  assert.equal(w2.msgs().at(-1), 'This brainstorm now stays on local models (marked private).');
   await w2.bs.message('with the class roster', 'owner', { local: true }); await w2.idle();
   assert.deepEqual(w2.runs.map((r) => r.rid), ['codex', 'opencode'], 'the next turn went to a local engine');
 });

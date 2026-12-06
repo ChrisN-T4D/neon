@@ -205,7 +205,7 @@ export function checkStep(s, { pipeline, local = false, isWalled = () => null, k
   for (const d of s.depends_on ?? []) if (!known.has(d)) err(`${where} depends on ${d}, which isn't an earlier step. List steps in the order they run.`);
   const role = pipeline.routes[s.kind];
   if (!role || !pipeline.roles[role]) err(`${where}: no role does ${s.kind} steps.`);
-  else if (local && !isLocalRole(pipeline, role)) err(`${where}: this job touches student data, so it must stay local, but ${s.kind} steps go to ${pipeline.roles[role].name}, a cloud role.`);
+  else if (local && !isLocalRole(pipeline, role)) err(`${where}: this job is private, so it must stay local, but ${s.kind} steps go to ${pipeline.roles[role].name}, a cloud role.`);
   const files = s.files ?? [];
   for (const f of files) {
     if (!cleanPath(f)) err(`${where}: "${f}" must be a path inside the repo (relative, no "..").`);
@@ -238,7 +238,7 @@ export function checkFinalChecks(list, where = 'A final check') {
 }
 
 // The pipeline's rules for a plan, beyond its schema. `isWalled(path)` returns a reason when a file is behind a wall
-// (secrets; student data unless the job is local-only). `replan` is { stepId, existingIds } when re-planning one step.
+// (secrets; private data unless the job is local-only). `replan` is { stepId, existingIds } when re-planning one step.
 // Returns { errors, steps } where each step has the role Neon assigned and the checks Neon adds.
 export function checkPlan(plan, { pipeline, local = false, isWalled = () => null, replan = null }) {
   const errors = [], err = (t) => errors.push(t), seen = new Set(), ids = new Set(replan ? replan.existingIds : []);

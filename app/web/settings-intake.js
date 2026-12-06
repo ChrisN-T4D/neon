@@ -85,7 +85,7 @@
       const dec = it.decision ? el('p', { class: `ilab-dec${miss ? ' miss' : it.decision.lane && it.decision.lane === it.label ? ' hit' : ''}` },
         it.decision.lane ? `Decider: ${it.decision.lane === 'ask' ? 'not sure' : NAME[it.decision.lane] ?? it.decision.lane}${it.decision.why ? ` — ${it.decision.why}` : ''}` : `Decider gave no usable answer${it.decision.error ? ` (${it.decision.error})` : ''}`) : null;
       // What came just before (the decider sees it too): your previous message and the end of Neon's reply.
-      const c = it.context, ctx = !c ? null : c.hidden ? el('p', { class: 'ilab-ctx sub', text: 'What came before is private or student data, so it isn\'t shown.' })
+      const c = it.context, ctx = !c ? null : c.hidden ? el('p', { class: 'ilab-ctx sub', text: 'What came before is private, so it isn\'t shown.' })
         : el('div', { class: 'ilab-ctx' }, el('div', { class: 'ilab-ctx-h', text: 'Just before' }),
           el('p', { class: 'ilab-ctx-line' }, el('b', { text: 'You: ' }), c.you || '—'), el('p', { class: 'ilab-ctx-line' }, el('b', { text: 'Neon: ' }), c.neon || '(no reply)'));
       return el('li', { class: `ilab-item${it.label ? ' done' : ''}${miss ? ' miss' : ''}`, 'data-id': it.id },
@@ -94,7 +94,7 @@
     function render(keepFocusAt = null) {
       const c = V.counts, labelled = c.chat + c.brainstorm + c.fix + c.job, total = V.items.length;
       if (!total) {
-        root.replaceChildren(el('p', { class: 'sub', text: 'Neon hasn\'t picked any messages yet. It picks about 60 of yours that start something (the first after 10 minutes of quiet, or after /new), spread over your whole chat history: only ones you typed, without files, never student or private ones, never commands. They stay on this machine; only the local model reads them.' }),
+        root.replaceChildren(el('p', { class: 'sub', text: 'Neon hasn\'t picked any messages yet. It picks about 60 of yours that start something (the first after 10 minutes of quiet, or after /new), spread over your whole chat history: only ones you typed, without files, never private ones, never commands. They stay on this machine; only the local model reads them.' }),
           el('button', { type: 'button', class: 'primary', text: 'Pick messages', onclick: () => act(() => send('/pipeline/intake/labels/sample', 'POST', { size: 60 }), 'Picked.') }), status);
         return;
       }

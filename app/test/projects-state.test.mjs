@@ -114,11 +114,11 @@ test('Plans section lists goals with completion counts', async () => {
   assert.ok(!resultNoGoals.includes('Plans:'));
 });
 
-test('Local project ends with local engine note', async () => {
+test('A project marked local ends with the private local engine note', async () => {
   const devices = fakeDevices(GIT_OK);
   const state = createProjectState({ registry, devices, jobs: () => [], goals, now: () => NOW });
   const result = await state('grading');
-  assert.ok(result.endsWith('Student data: this project runs on the private local engine only.'));
+  assert.ok(result.endsWith('Private project: it runs on the private local engine only.'));
 });
 
 test('Goal title longer than 90 characters is cut to 90 with ellipsis', async () => {

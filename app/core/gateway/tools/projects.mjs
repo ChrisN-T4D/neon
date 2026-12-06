@@ -101,14 +101,14 @@ export function register({ projects = null, openProject = null, isSourcePrivate 
     const reason = a?.reason == null ? '' : String(a.reason).trim().slice(0, 200);
     return { id, name, home: homePath, machine, aliases, create_dir: createDir, open, ...(files.length ? { files } : {}), ...(message ? { message } : {}), ...(reason ? { reason } : {}) };
   };
-  // What the card proposes. The model's `local` is only a suggestion: private by default takes a folder-name rule, or material leaving a private conversation.
+  // What the card proposes. The model's `local` is only a suggestion: private by default takes a match on the user's private-data list, or material leaving a private conversation.
   const proposePrivacy = (a, c, caller) => {
     const ruleMatch = isStudentPath(c.home) || (c.files ?? []).some((f) => isStudentPath(`${c.home}/${f.path}`));
     const fromPrivate = (caller?.class === 'local' || !!isSourcePrivate?.(caller)) && !!(c.message || c.files);
     const local = ruleMatch || fromPrivate;
     return { ...c, local, ...(ruleMatch ? { ruleMatch } : {}), ...(fromPrivate ? { fromPrivate } : {}), ...(!local && a?.local === true ? { suggested: true } : {}) };
   };
-  // The card's second button, or null. Never opens grading records; opening private material needs all of it on the card.
+  // The card's second button, or null. Never opens Neon's own data folder; opening private material needs all of it on the card.
   const otherChoice = (a) => {
     if (!a.local) return 'Private model only';
     if (!mayRemember(a.home) || (a.files ?? []).some((f) => !mayRemember(`${a.home}/${f.path}`))) return null;
@@ -124,7 +124,7 @@ export function register({ projects = null, openProject = null, isSourcePrivate 
       id: { type: 'string', description: 'Optional lowercase slug id (auto-generated from name if omitted)' },
       machine: { type: 'string', description: `Machine where the folder lives (default ${HOST_DEVICE})` },
       aliases: { type: 'array', items: { type: 'string' }, description: 'Optional short nicknames for finding the project' },
-      local: { type: 'boolean', description: 'Only a suggestion shown on the card: set true if the project will hold actual student records. Do not set it for coursework, research planning, IRB paperwork or textbooks with no student records in them.' },
+      local: { type: 'boolean', description: 'Only a suggestion shown on the card: set true only if the user said this project is private. Never guess it from the name, the folder or the subject.' },
       files: { type: 'array', items: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] }, description: 'Starting text files written into the project folder on approval (up to 10, 100 KB together; existing files are never overwritten)' },
       create_dir: { type: 'boolean', description: 'If true, create the folder and run git init if it is not already a git repo (only inside the user\'s home directory)' },
       open: { type: 'boolean', description: 'Open the new project tab after creation (default true)' },
@@ -210,13 +210,13 @@ export function register({ projects = null, openProject = null, isSourcePrivate 
     if (a.note != null) changes.note = String(a.note).trim().slice(0, 500);
     if (a.private != null && !!a.private !== !!p.local) {
       changes.local = !!a.private;
-      if (!changes.local && !mayRemember(p.home.path)) bad(`refused: ${p.home.path} holds grading records or Neon's own data. Only the user can open that, in Settings > Gateway rules.`);
+      if (!changes.local && !mayRemember(p.home.path)) bad(`refused: ${p.home.path} holds Neon's own data. Only the user can open that, in Settings > Gateway rules.`);
       if (!changes.local && isStudentPath(p.home.path) && (!rules?.addException || !exceptionLine(p.home.path))) bad(`${p.home.path} matches the private-data rules and is too wide to except from here; the user can do it in Settings > Gateway rules.`);
     }
     if (!Object.keys(changes).length) bad(`nothing to change: ${p.name} already is like that`);
     return { project: p.id, changes };
   };
-  add('project_update', 'Propose changing a registered project (name, aliases, status, note, or whether it is private model only) on an approval card. Use private: false when the user says a project holds no student data.',
+  add('project_update', 'Propose changing a registered project (name, aliases, status, note, or whether it is private model only) on an approval card. Use private: false when the user wants cloud assistants to work in it.',
     { project: { type: 'string', description: 'Project id, name or alias' }, name: { type: 'string' }, aliases: { type: 'array', items: { type: 'string' } }, status: { type: 'string', description: 'active, dormant or archive' }, note: { type: 'string' },
       private: { type: 'boolean', description: 'false: cloud assistants may work in it. true: private local model only.' }, reason: { type: 'string', description: 'Short reason shown on the card' } }, ['project'],
     async (a, caller) => {

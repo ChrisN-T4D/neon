@@ -52,8 +52,6 @@
   const mic = el('button', { class: 'btn neon-mic', type: 'button', title: 'Talk to Neon', 'aria-label': 'Talk to Neon', text: '🎙' });
   const status = el('div', { class: 'neon-status', role: 'status' });
   const note = (t, bad = false) => { status.textContent = t; status.classList.toggle('bad', bad); }; // the one line under the log: hints and errors
-  // A question the shell asks before it sends (core/chat/student-ask.mjs): the line under the log, with the two answers as buttons.
-  const askLine = (t, answers) => { note(t); for (const [label, run] of answers) status.append(' ', el('button', { class: 'btn', type: 'button', text: label, onclick: () => { note(''); run(); } })); };
   const attach = el('button', { class: 'btn neon-attach', type: 'button', title: 'Attach images or files (you can also drop or paste them)', 'aria-label': 'Attach an image or file', text: '📎' });
   const picker = el('input', { type: 'file', multiple: '', hidden: '', tabindex: '-1', 'aria-hidden': 'true', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.tex,.bib,.py,.js,.sql' });
   const chips = el('div', { class: 'neon-chips', hidden: '', 'aria-label': 'Attached files' });
@@ -198,7 +196,7 @@
   const klassOf = (id) => st.runners.find((r) => r.id === id)?.klass ?? 'cloud';
   const hint = () => {
     const r = st.runners.find((x) => x.id === st.runner);
-    if (r?.klass !== 'local' && pending.some((p) => p.state === 'ready' && p.student)) return note('When you send, Neon asks whether these files hold student data.');
+    if (r?.klass !== 'local' && pending.some((p) => p.state === 'ready' && p.student)) return note('A file here is marked private, so only the private model can see it. Press its label to change that.');
     note(r?.klass === 'local' ? 'Private mode runs on your own GPU: the first reply can take up to a minute.' : '');
   };
   // The header chip: which role, engine and model answered ("coder · OpenCode · local/deep"), coloured private or cloud. `d` is the run.started
@@ -212,7 +210,7 @@
     runner.title = `Answered by ${labelOf(id)}${d.role ? `, as the ${d.role} role` : ''}, model: ${model}. ${k === 'local' ? 'Private: runs on your own GPU.' : 'Cloud.'}`;
     runner.className = `chip ${k === 'local' ? 'ok' : 'warn'}`; runner.hidden = false;
   };
-  // One assistant. The picker is about the one thing that matters: cloud (fast) or private (local, may touch student data). Specific engines are an advanced detail.
+  // One assistant. The picker is about the one thing that matters: cloud (fast) or private (local, for student data and anything else cloud engines should not see). Specific engines are an advanced detail.
   function fillPicker(state) {
     st.runners = state.runners ?? [];
     const usable = (r) => r && r.ok !== false;
@@ -224,7 +222,7 @@
     // Neon routes each turn; Private and explicit choices retain engine IDs.
     const opt = (r, text, title, value = r.id) => { const o = el('option', { value, text, title: r.ok === false ? `Not available: ${r.reason}` : title }); if (r.ok === false) o.disabled = true; return o; };
     const alias = (r) => (r === priv ? ' Same engine as "Neon · Private".' : '');
-    pick.replaceChildren(...[el('option', { value: 'auto', text: 'Neon', title: 'Chooses an engine using the task, plan usage and local queue. Possibly-student files stay private.' }), priv && opt(priv, 'Neon · Private', 'Runs on your own GPU, slower to start. The only mode that may touch student data.'),
+    pick.replaceChildren(...[el('option', { value: 'auto', text: 'Neon', title: 'Chooses an engine using the task, plan usage and local queue.' }), priv && opt(priv, 'Neon · Private', 'Runs on your own GPU, slower to start. Use it for student data or anything else cloud engines should not see.'),
       adv.length ? el('optgroup', { label: 'Engine' }, ...adv.map((r) => opt(r, labelOf(r.id), `${r.note ?? ''}${alias(r)}`.trim(), `engine:${r.id}`))) : null].filter(Boolean));
     pick.value = st.explicit ? `engine:${st.runner}` : st.runner;
     if (pick.selectedIndex < 0 || pick.value === '') { st.explicit = false; pick.value = st.runner; }
@@ -331,7 +329,7 @@
         break;
       }
       case 'session.segment':
-        if (d.action === 'student') add(el('p', { class: 'sub', text: d.student ? 'This segment is marked student data: only the private model answers it, and cloud assistants never see it. /student off to undo.' : 'Student-data mark removed from this segment.' }));
+        if (d.action === 'student') add(el('p', { class: 'sub', text: d.student ? 'This segment is marked private: only the private model answers it, and cloud assistants never see it. /student off to undo.' : 'Private mark removed from this segment.' }));
         if (d.action === 'start' && (d.previous || d.gapSeconds)) {
           const det = el('details', { class: 'neon-seg' }, el('summary', { text: `New session${d.gapSeconds ? ` · last spoke ${human(d.gapSeconds)}` : ''}` }), d.brief ? el('p', { text: d.brief.text }) : null,
             d.brief?.openQuestions?.length ? el('p', { class: 'sub', text: `Open: ${d.brief.openQuestions.join(' · ')}` }) : null);
@@ -463,15 +461,15 @@
   }
 
   // ---- attachments: the paperclip, drag and drop onto the panel, and paste (a screenshot from the clipboard). Each file uploads at once, so a refused
-  // one (wrong type, too big) says so right on its chip. A document nobody has answered for is held back: sending it asks first (student-ask.mjs).
+  // one (wrong type, too big) says so right on its chip. Any engine may see a file unless the user presses its label to keep it private.
   const MAX_FILES = 6, kb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
   const drop = (p) => { if (p.url) URL.revokeObjectURL(p.url); if (p.id && p.state === 'ready' && !p.sent) api(`/chat/attachment/${p.id}`, { method: 'DELETE' }).catch(() => {}); };
   function chip(p) {
     const rm = el('button', { class: 'neon-chip-x', type: 'button', 'aria-label': `Remove ${p.name}`, title: 'Remove', text: '×', onclick: () => { drop(p); pending.splice(pending.indexOf(p), 1); renderChips(); ta.focus(); } });
-    const mark = p.state === 'ready' ? el('button', { class: `neon-chip-p${p.student ? '' : ' open'}`, type: 'button', 'aria-pressed': String(!p.student), text: !p.student ? 'Not student data' : p.decided ? 'Private only' : 'Asks on send',
-      title: p.student ? 'May be student data, so only Neon · Private can see it. Press if this file is safe to share with the cloud engines.' : 'Marked as not student data: any engine may see it. Press to make it private again.',
+    const mark = p.state === 'ready' ? el('button', { class: `neon-chip-p${p.student ? '' : ' open'}`, type: 'button', 'aria-pressed': String(!p.student), text: p.student ? 'Private only' : 'Any engine',
+      title: p.student ? 'Only the private model can see this file. Press to let any engine see it.' : 'Any engine can see this file. Press to keep it to the private model.',
       onclick: async (ev) => { const b = ev.currentTarget, want = !p.student; b.disabled = true;
-        try { const r = await api(`/chat/attachment/${p.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ student: want }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `failed (${r.status})`); p.student = want; p.decided = true; renderChips(); }
+        try { const r = await api(`/chat/attachment/${p.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ student: want }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `failed (${r.status})`); p.student = want; renderChips(); }
         catch (err) { b.disabled = false; note(`Could not change "${p.name}": ${err.message}`, true); } } }) : null;
     return el('span', { class: `neon-chip ${p.state}`, title: p.name },
       p.url ? el('img', { class: 'neon-chip-t', src: p.url, alt: '' }) : el('span', { class: 'neon-chip-t ico', 'aria-hidden': 'true', text: p.kind === 'pdf' ? '📕' : '📄' }),
@@ -484,7 +482,7 @@
       const r = await api(`/chat/upload?name=${encodeURIComponent(p.name)}${query().replace('?', '&')}`, { method: 'POST', headers: { 'content-type': p.file.type || 'application/octet-stream' }, body: p.file });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `upload failed (${r.status})`);
-      Object.assign(p, { id: j.id, kind: j.kind, size: j.size, student: j.student !== false, state: 'ready', file: null });
+      Object.assign(p, { id: j.id, kind: j.kind, size: j.size, student: j.student === true, state: 'ready', file: null });
     } catch (err) { Object.assign(p, { state: 'failed', error: err.message || 'upload failed' }); note(`Could not attach "${p.name}": ${p.error}`, true); }
     renderChips();
   }
@@ -493,7 +491,7 @@
     for (const f of files) {
       if (pending.length >= MAX_FILES) { note(`At most ${MAX_FILES} files per message.`, true); break; }
       const name = f.name || (f.type.startsWith('image/') ? 'pasted-image.png' : 'file');
-      const p = { name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.docx$/i.test(name) ? 'docx' : 'text', file: f, student: !f.type.startsWith('image/'), state: 'uploading' };
+      const p = { name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.docx$/i.test(name) ? 'docx' : 'text', file: f, student: false, state: 'uploading' };
       if (p.kind === 'image') p.url = URL.createObjectURL(f);
       pending.push(p); upload(p);
     }
@@ -509,9 +507,8 @@
   panel.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; panel.classList.remove('drop'); } });
   panel.addEventListener('drop', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth = 0; panel.classList.remove('drop'); addFiles(e.dataTransfer.files); });
 
-  let studentAnswer = null; // set by the question's buttons, used by the one send that follows
   form.addEventListener('submit', async (e) => {
-    e.preventDefault(); const text = ta.value.trim(); const answer = studentAnswer; studentAnswer = null;
+    e.preventDefault(); const text = ta.value.trim();
     // Make sure the conversation on screen matches the open document, then send to THAT conversation only: a document session carries the document, the main chat never does.
     updateDocumentScope(); const v = cur, doc = v.path ? window.neonActiveDocument?.() ?? null : null;
     if (v.path && doc?.path !== v.path) return note('Open the document again, then send.', true);
@@ -522,15 +519,8 @@
     await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
     const isAuth = /^\/authorize(\s|$)/i.test(text); // the admin code line: the shell handles it and never forwards it; it is cleared from the box whatever the answer
     try {
-      const local = st.runners.find((x) => x.klass === 'local')?.id; // "keep it private" goes to the private model when a cloud engine is picked
-      const runner = answer === 'yes' && local && st.runner !== 'auto' ? local : st.runner;
-      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), canAsk: true, ...(answer ? { studentAnswer: answer } : {}), ...(answer === 'yes' && runner === 'auto' && local ? { runner: local } : {}), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
+      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok && j.needsAnswer && cur === v) {
-        const again = (a) => () => { studentAnswer = a; form.requestSubmit(); };
-        askLine(j.error, [['No student data, send', again('no')], ['Yes, keep it private', again('yes')]]);
-        return;
-      }
       if (isAuth) { if (cur === v) { ta.value = ''; hint(); } else v.draft = ''; note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
       if (r.ok) { if (cur === v) { ta.value = ''; for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
     } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; ta.focus(); }

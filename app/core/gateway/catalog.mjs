@@ -13,7 +13,7 @@ export const kindOf = (t) => {
 };
 const first = (s, n) => String(s ?? '').split('\n')[0].trim().slice(0, n);
 
-export function createCatalog({ prefix, label, tools, askNote, call, approve, log, redact, trunc, bad, localOnly = false }) {
+export function createCatalog({ prefix, label, tools, askNote, call, approve, log, redact, trunc, bad }) {
   const index = new Map(tools.map((t) => [t.name, { name: t.name, description: t.description ?? '', inputSchema: t.inputSchema ?? { type: 'object', properties: {} }, kind: kindOf(t) }]));
   const visible = [...index.values()].filter((t) => t.kind !== 'blocked');
   const callName = `${prefix}_call`;
@@ -48,14 +48,16 @@ export function createCatalog({ prefix, label, tools, askNote, call, approve, lo
   ];
   return {
     defs, callName, size: index.size,
+    // 'read', 'ask' or 'blocked' (Settings > Connections decides read and change permissions per tool from this)
+    kind: (name) => index.get(name)?.kind,
     // the card's words
     say(a) { const t = index.get(a?.tool); return [`${label}: ${a?.tool}(${trunc(JSON.stringify(a?.args ?? {}), 300)})`, ...(t ? [first(t.description, 160)] : []), askNote]; },
     // after the user approved: validated again, so an approval never reaches a deleting tool or a name that is not offered
-    async runApproved(a, caller) {
-      if (localOnly && caller.class !== 'local') bad(`${label} is available in Private mode only.`);
+    // opts.auto: no card was shown ("don't ask" in Settings > Connections), so the result is as long as a direct call's
+    async runApproved(a, caller, opts = {}) {
       const t = lookup(a?.tool), args = needObj(a?.args);
       const text = await call(t.name, args, callName); log(caller, callName, 'approved', trunc(`${t.name} ${JSON.stringify(args)}`, 160), 'ok');
-      return `Done.\n${redact(text).slice(0, 4000)}`;
+      return `Done.\n${redact(text).slice(0, opts.auto ? 60000 : 4000)}`;
     },
   };
 }

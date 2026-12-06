@@ -32,7 +32,7 @@ export async function sessionsRoutes({ tokens, ajv, validate, cache, store, subs
         if (!validate(ev)) return json(res, 400, { error: 'invalid event', detail: ajv.errorsText(validate.errors) });
         if (who.kind === 'agent' && (ev.actor.kind !== 'agent' || ev.actor.class !== who.class)) return json(res, 403, { error: 'actor does not match token' });
         if (who.kind === 'ui' && ev.actor.kind !== 'user') return json(res, 403, { error: 'ui tokens post user events only' });
-        if (!canSee(who)(ev)) return json(res, 403, { error: 'cloud agents may not handle student data' });
+        if (!canSee(who)(ev)) return json(res, 403, { error: 'cloud agents may not handle private data' });
         const stored = store.append(session, ev); fan(session, stored);
         return json(res, 201, { seq: stored.seq });
       }

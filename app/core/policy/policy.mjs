@@ -7,28 +7,21 @@ import { DEFAULT_COMPILED, DEFAULTS } from './wall-lists.mjs';
 // walls to setExtraRules() whenever his saved file changes. With no saved file the active walls are exactly the built-in ones. This module only CHECKS a path
 // or a string against whichever set is active.
 //
-// Student data: a path is student data when a real data root is a WHOLE path segment (Grading/, students/, student/files, a folder named like "student work",
-// submissions/, Nextcloud/) or the grader tools' own trees. The bare word "student" inside a file or app name is NOT enough (one web app had ~19 source files
-// with "student" in the name; matching them pinned ordinary coding chats to the private local model and walled the cloud assistants out of code that holds no student data).
+// Private data: nothing is guessed from folder or file names. A path is private ("student" in the internal names) only when a rule line says so: the one
+// built-in line is Neon's own data folder (every conversation, private ones too); every other line is one the owner added in Settings > Gateway rules.
 // Secrets: the last built-in secret folders are each engine's gateway token and the paired nodes' tokens (shell/data/codex-home, opencode-home, nodes.json).
-// Two things are exceptions the user asked for: `studentExempt` switches off the student-data GUESS for a path, and `secretExempt` lifts the secret wall for a path
+// Two things are exceptions the user asked for: `studentExempt` switches a private-data rule off for a path, and `secretExempt` lifts the secret wall for a path
 // (it wins over every secret rule that matches; the policy, the sandbox hide list and the Claude Code gate all honor it).
 let ACTIVE = DEFAULT_COMPILED;
 export const setExtraRules = (c) => { ACTIVE = c ?? DEFAULT_COMPILED; };
 export const getExtraRules = () => ACTIVE;
 export const setWalls = setExtraRules, getWalls = getExtraRules; // the clearer names; the older ones stay because callers and tests use them
-export const STUDENT = DEFAULT_COMPILED.student; // the built-in student patterns (the Claude Code gate starts from these)
+export const STUDENT = []; // path-based privacy rules are removed; privacy is opt-in via Private mode, local projects, private uploads, and Settings > Connections
 // A path as the rules see it: forward slashes, and a leading ~ spelled out (a command argument arrives as `~/x`, a rule is written for `/home/neon/x`).
 const slashed = (p) => { const s = String(p).replace(/\\/g, '/'); return ACTIVE.home && (s === '~' || s.startsWith('~/')) ? `${ACTIVE.home}${s.slice(1)}` : s; };
 
 export const normalize = (p) => posix.normalize(String(p));
-// A chat upload (shell/data/uploads/<session>/<id>.<ext>) that the user marked student:false in its sidecar <id>.json is ordinary data (their logo, a screenshot), not student data.
-const UPLOAD = /^(\/.*\/\.local\/share\/neon\/uploads\/[A-Za-z0-9_-]+\/[0-9a-f]{24})\.(?!json$)[A-Za-z0-9]{1,8}$/;
-const clearedUpload = (p) => {
-  const n = posix.normalize(String(p)); const m = UPLOAD.exec(n); if (!m || n.includes('..')) return false;
-  try { return JSON.parse(readFileSync(`${m[1]}.json`, 'utf8')).student === false; } catch { return false; }
-};
-export const isStudentPath = (p) => { if (clearedUpload(p)) return false; const s = slashed(p); return !ACTIVE.studentExempt.some((re) => re.test(s)) && ACTIVE.student.some((re) => re.test(s)); };
+export const isStudentPath = () => false;
 
 // ---- Timed admin elevation (gateway/elevation.mjs). The user can lift some walls for a few minutes; `ELEV(scope)` says whether a grant is running. With no grant (the
 // normal state, and what the tests start from) every function below behaves exactly as before. What a grant lifts:
@@ -82,18 +75,14 @@ export const secretByWordOnly = (p) => {
 // and project files that run commands.
 export const needsCardToWrite = (p) => { if (ELEV('code')) return false; const n = slashed(p); return ACTIVE.writeCard.some((re) => re.test(n)) || ACTIVE.writeCardNames.some((re) => re.test(posix.basename(n))); };
 // The same test for a loose string (a command argument that might be a path or a container name)
-export const looksStudent = (s) => isStudentPath(s);
-// A web address that points at grades or marked work (any part of it, query included).
-const GRADING_URL = /(^|[\/\\?&=#:,. ])(grading|grader[-a-z]*|batch-grader[^\/?&=#]*|student datasets|submissions?|gradebooks?|assistant-workbench)(?=$|[\/\\?&=#:,. ])/i;
-export const isGradingUrl = (s) => { let t = String(s).replace(/\+/g, ' '); try { t = decodeURIComponent(t); } catch { /* matched as written */ } return GRADING_URL.test(t); };
-// The user's own file services (their Nextcloud, from the config) are private as a WHOLE: grading folders sit beside everything else there, and a web
-// address does not say which it shows. Set once at start. A site named without a port covers every port.
+export const looksStudent = () => false;
+// Sites that are private as a WHOLE: the user's own file service (their Nextcloud) when they set that connection to the private model only (Settings >
+// Connections). A web address does not say which folder it shows. A site named without a port covers every port.
 let OWN_SITES = new Set();
 export const setPrivateSites = (hosts) => { OWN_SITES = new Set((hosts ?? []).map((h) => String(h).toLowerCase())); };
 export const isPrivateSite = (url) => {
   let u; try { u = new URL(String(url)); } catch { return false; }
   const name = u.hostname.replace(/\.+$/, '');
-  if (ACTIVE.studentUrlExempt?.has(u.host.toLowerCase())) return false;
   return OWN_SITES.has(name) || (!!u.port && OWN_SITES.has(`${name}:${u.port}`));
 };
 // A command-line word that points at one of those sites. `bare` = the program is a web client, which takes an address without "http://" too.
@@ -102,28 +91,22 @@ export const namesPrivateSite = (word, bare = false) => {
   if (bare && !s.startsWith('-') && !s.includes('://')) urls.push(`http://${s}`);
   return urls.some(isPrivateSite);
 };
-// A web address that is (or sits on) a student-data service: only the private (local) model may open or act on it, unless the user said otherwise:
-// a site listed under "Websites that are not private data" (never for a grading address on it).
-export const looksStudentUrl = (s) => {
-  const str = String(s); let host = null; try { host = new URL(str).host.toLowerCase(); } catch { /* not a whole address */ }
-  if (host && ACTIVE.studentUrlExempt?.has(host) && !isGradingUrl(str)) return false;
-  return isPrivateSite(str) || looksStudent(str) || !!ACTIVE.studentUrlText?.test(str);
-};
-// A docker argument that names a student-data container.
-export const looksStudentContainer = (a) => !!ACTIVE.studentContainers?.test(String(a));
+// Only sites locked via Settings > Connections (setPrivateSites); path/word URL privacy rules are removed.
+export const looksStudentUrl = (s) => isPrivateSite(String(s));
+export const looksStudentContainer = () => false;
 export const looksSecret = (s) => { const str = String(s); if (ACTIVE.secretExempt.length && ACTIVE.secretExempt.some((re) => re.test(normalize(slashed(str))))) return false; if (isSecretPath(str)) return true; /* a `secrets` grant also lifts the argument-text rules, except text that names the floor */ return ACTIVE.secretArgText.some((re) => re.test(str)) && !(ELEV('secrets') && !inFloor(normalize(slashed(str))) && !/\.ssh\b|\.gnupg\b|\bid_(ed25519|rsa)\b/.test(str)); };
 
-// Hide these (tmpfs / empty file) from sandboxed commands on neon. The student list is hidden from cloud callers only. A folder the user exempted (or all of it) is no longer hidden.
-export function hideList({ home, klass }) {
+// Hide only folders the user explicitly listed in sandboxHideSecret (or literal secretPaths under home). A folder exempted is unhidden.
+export function hideList({ home }) {
   const exempt = (p) => ACTIVE.secretExempt.some((re) => re.test(p) || re.test(`${p}/x`));
   let secret = [...new Set(ACTIVE.hideSecret)].map((x) => `${home}/${x}`).filter((p) => !exempt(p));
-  if (ELEV('code')) { // an admin grant: ~/.claude opens for `code`, everything but the floor opens for `secrets`; the sign-in files inside the opened folders are hidden by name
-    const lift = ELEV('secrets');
+  if (ELEV('code') && secret.length) { // an admin grant: ~/.claude opens for `code`, everything but the floor opens for `secrets`; sign-in files inside opened folders stay hidden if their parent was hidden
+    const lift = ELEV('secrets'), had = new Set(secret);
+    const parentWasHidden = (rel) => had.has(`${home}/${rel}`) || [...had].some((h) => `${home}/${rel}`.startsWith(`${h}/`));
     secret = secret.filter((p) => inFloor(p) || inFloor(`${p}/x`) || !(lift || p === `${home}/.claude`));
-    secret = [...new Set([...secret, ...FLOOR_FILES.map((x) => `${home}/${x}`)])];
+    secret = [...new Set([...secret, ...FLOOR_FILES.filter(parentWasHidden).map((x) => `${home}/${x}`)])];
   }
-  const student = [...new Set(ACTIVE.hideStudent)].map((x) => `${home}/${x}`);
-  return klass === 'local' ? secret : [...secret, ...student];
+  return secret;
 }
 
 // What an engine is told when it calls ANY tool while a card (approval or question) is waiting for the user. One wording for every engine;
@@ -159,10 +142,20 @@ export function explainPath(p) {
   const tag = (key) => { const b = BUILT(key); return (re) => `${b.has(String(re.label).toLowerCase()) ? 'built-in' : 'your rule'} "${re.label}"`; };
   const secretRules = [...ACTIVE.secret.filter((re) => re.test(n)).map(tag('secretPaths')), ...ACTIVE.secretNames.filter((re) => re.test(base)).map(tag('secretFileNames'))];
   const secretEx = ACTIVE.secretExempt.find((re) => re.test(n));
-  const stuRules = ACTIVE.student.filter((re) => re.test(sl)).map(tag('studentPaths'));
-  const stuExRe = ACTIVE.studentExempt.find((re) => re.test(sl)), stuEx = clearedUpload(p) ? 'a chat upload you marked "not student data"' : stuExRe ? tag('studentExceptions')(stuExRe) : null;
   const writeRules = [...ACTIVE.writeCard.filter((re) => re.test(sl)).map(tag('writeCardPaths')), ...ACTIVE.writeCardNames.filter((re) => re.test(posix.basename(sl))).map(tag('writeCardFileNames'))];
   const lifted = secretRules.length > 0 && !secretEx && elevationLifts(n, base, ACTIVE.secret.some((re) => re.test(n)));
   return { path: n, secret: { blocked: secretRules.length > 0 && !secretEx && !lifted, rules: secretRules, exemptedBy: secretEx ? tag('secretExceptions')(secretEx) : lifted ? 'the admin elevation that is running now' : null },
-    student: { blocked: stuRules.length > 0 && !stuEx, rules: stuRules, exemptedBy: stuEx }, writeCard: { needsCard: writeRules.length > 0 && !ELEV('code'), rules: writeRules } };
+    student: { blocked: false, rules: [], exemptedBy: null }, writeCard: { needsCard: writeRules.length > 0 && !ELEV('code'), rules: writeRules } };
+}
+// Exact secret rule label(s) that matched a path or command argument, so refusals can say which pattern triggered them instead of only "Rule: secret".
+export function explainSecretHit(s, by = null) {
+  const str = String(s ?? '');
+  if (by === 'text') {
+    const b = BUILT('secretArgText');
+    return ACTIVE.secretArgText.filter((re) => re.test(str)).map((re) => `${b.has(String(re.label).toLowerCase()) ? 'built-in' : 'your rule'} "${re.label}"`);
+  }
+  const rules = explainPath(str).secret.rules;
+  if (rules.length) return rules;
+  const b = BUILT('secretArgText');
+  return ACTIVE.secretArgText.filter((re) => re.test(str)).map((re) => `${b.has(String(re.label).toLowerCase()) ? 'built-in' : 'your rule'} "${re.label}"`);
 }

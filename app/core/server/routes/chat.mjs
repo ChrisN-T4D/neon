@@ -4,7 +4,6 @@ import { parseAuthorize } from '../../policy/admin-code.mjs';
 import { join } from 'node:path';
 import { NEXT } from './next.mjs';
 import { overrideSaid } from '../../policy/overrides.mjs';
-import { studentQuestion } from '../../chat/student-ask.mjs';
 import { jobsNote } from '../../pipeline/jobs-tool.mjs';
 
 export async function chatRoutes({ chat, chatPick, asks, attachments, elevation, adminCode, cache, send, settleAnswer, chatMgr, managerFor, registerDecision, json, body, grantFor, pipelineChat, pipeline, brainstorm, intakeRouter }, { req, res, url, parts, who }) {
@@ -36,7 +35,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
         // The composer's / list: Neon's own commands, and the ones each engine CLI reported it accepts headless (names only; chat/commands.mjs).
         if (parts[1] === 'commands' && req.method === 'GET') return json(res, 200, chatMgr.listCommands?.() ?? { neon: [], engines: {} });
         if (parts[1] === 'send' && req.method === 'POST') {
-          const { text, runner, attachments: attIds, clientContext, document, project, canAsk, studentAnswer } = await body(req);
+          const { text, runner, attachments: attIds, clientContext, document, project } = await body(req);
           const inProject = project != null && project !== '';
           if (inProject && document != null) return json(res, 400, { error: 'A message goes to a document chat or a project conversation, not both.' });
           // `/authorize ...` is the user giving the admin code. It is handled HERE and goes no further: never to an engine, a transcript, the archive or a log. A Writing document
@@ -52,7 +51,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
               return json(res, 200, { ok: true, handled: 'authorize', text: `Authorized. Admin elevation is ON for ${Math.max(1, Math.round(st.remainingMs / 60000))} minutes (${st.scopes.join(' + ')}).`, elevation: st });
             } catch (e) { return json(res, e.status ?? 400, { error: String(e.message || e).slice(0, 300), handled: 'authorize' }); }
           }
-          // The user TYPING "override" (and nothing else) settles a private-data block in this conversation without hunting for a button: it answers the
+          // The user TYPING "override" (and nothing else) settles a private block in this conversation without hunting for a button: it answers the
           // waiting override card, or else takes this segment's private mark off. Only the signed-in user reaches this route; no engine's words do.
           const over = document == null && !attIds?.length ? overrideSaid(text) : null;
           if (over) {
@@ -68,12 +67,12 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
               const jobCard = pipelineChat?.privateCard?.(mgr.session);
               if (jobCard) {
                 await pipelineChat.override(jobCard, over.always, who.user);
-                return json(res, 202, { ok: true, handled: 'override', text: over.always ? 'Override: not student data, and remembered for that repo.' : 'Override: not student data for this job.' });
+                return json(res, 202, { ok: true, handled: 'override', text: over.always ? 'Override: not private, and remembered for that repo.' : 'Override: not private for this job.' });
               }
               if (mgr.seg?.student) {
                 if (mgr.project?.local) return json(res, 409, { error: `${mgr.project.name} is set to private model only. Turn that off with the switch in its Work pane.`, code: 'student-data' });
                 await mgr.studentSegment(false);
-                return json(res, 202, { ok: true, handled: 'override', text: 'Override: this conversation is no longer marked as student data. Send your message again.' });
+                return json(res, 202, { ok: true, handled: 'override', text: 'Override: this conversation is no longer marked private. Send your message again.' });
               }
             } catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
@@ -102,7 +101,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
             catch (e) { return json(res, e.status ?? 500, { error: String(e.message || e).slice(0, 300) }); }
           }
           // `/brainstorm <topic>` opens a brainstorm thread (core/pipeline/brainstorm.mjs); while one is open, main-chat messages go to its thinker.
-          // A message sent while the chat is on a private or local engine marks the thread as touching student data: local models only from then on.
+          // A message sent while the chat is on a private or local engine marks the thread private: local models only from then on.
           if (document == null && !inProject && brainstorm) {
             const said = String(text ?? '').trim(), bs = /^\/brainstorm\b\s*([\s\S]*)$/i.exec(said);
             const local = /direct-local|opencode|private/i.test(String(runner ?? '')) || !!managerFor(who, null)?.isStudent;
@@ -125,15 +124,8 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
             // gets a short private line about them, so the engine knows a job exists and can look at it (pipeline_jobs) when asked.
             let pipeNote = null; if (document == null && !inProject && pipeline?.control) { try { pipeNote = jobsNote(pipeline.control); } catch {} }
             const note = [pipeNote, intakeNote].filter(Boolean).join('\n') || null;
-            // Ask instead of lock (chat/student-ask.mjs): the screen shows two buttons and sends the message again with the answer.
             const ids = Array.isArray(attIds) ? attIds : [];
-            if (studentAnswer === 'no' || studentAnswer === 'yes') { for (const id of ids) if (attachments?.get(id)?.student !== false) attachments.mark(id, { student: studentAnswer === 'yes' }); }
-            else if (canAsk && document == null) {
-              const klass = (mgr.runnerInfo ?? []).find((r) => r.id === runner)?.klass ?? null;
-              const q = studentQuestion({ text: String(msg ?? ''), runner, klass, files: ids.map((id) => attachments?.get(id)), marked: !!mgr.isStudent });
-              if (q) return json(res, 409, { error: q.question, needsAnswer: q.why, ...(q.files ? { files: q.files } : {}) });
-            }
-            const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), ...(note ? { note } : {}), ...(studentAnswer === 'no' ? { notStudent: true } : {}), attachments: ids });
+            const sent = await mgr.send(msg, { user: who.user, runner, clientContext, ...(document != null ? { document } : {}), ...(note ? { note } : {}), attachments: ids });
             // The intake decider (core/pipeline/intake-router.mjs) reads a main-chat message after it was sent. Shadow: it only logs its answer (and skips
             // a message going to a local model, so it never competes with that chat for the local model's one slot). Live: it may stop the reply and start a lane.
             if (plain) {
@@ -145,7 +137,7 @@ export async function chatRoutes({ chat, chatPick, asks, attachments, elevation,
           } catch (e) { return json(res, e.status ?? 500, { error: e.message, ...(e.code ? { code: e.code } : {}) }); }
         }
         // Attachments: same sign-in as /chat/send. POST /chat/upload?name=x with the raw file as the body; the file is kept under shell/data/uploads
-        // and treated as possibly-student data until marked otherwise. GET shows it back (thumbnails), POST /chat/attachment/<id> {student:false} marks it.
+        // and open to any engine unless the user keeps it private. GET shows it back (thumbnails), POST /chat/attachment/<id> {student:true|false} marks it.
         if (parts[1] === 'upload' && req.method === 'POST') {
           if (!attachments) return json(res, 404, { error: 'attachments not configured' });
           const cap = Math.max(attachmentLimits.image, attachmentLimits.pdf, attachmentLimits.text) + 1024, tooBig = { error: `That file is too large: the most Neon takes is ${Math.round(cap / 1048576)} MB (5 MB for an image).` };

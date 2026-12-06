@@ -44,7 +44,7 @@ async function boot(extraInfo = []) {
   return { dir, log, call, upload, tail, base, attachments, settle: () => new Promise((r) => setTimeout(r, 60)), close: () => { srv.closeAllConnections(); srv.close(); } };
 }
 
-test('upload needs the signed-in person, sniffs the real type, and keeps the file under the data dir as possibly-student', async () => {
+test('upload needs the signed-in person, sniffs the real type, and keeps the file under the data dir, not private unless the user marks it', async () => {
   const t = await boot();
   assert.equal((await t.upload(null, 'a.png', PNG)).status, 401);
   assert.equal((await t.upload('cl-1', 'a.png', PNG)).status, 403, 'an agent token is not the person');
@@ -72,7 +72,7 @@ test('unsupported, empty and oversize uploads are refused with a message that sa
   t.close();
 });
 
-test('a cloud engine is refused a file that may be student data; marking it "not student" lets it through and the event shows the thumbnail data', async () => {
+test('a cloud engine is refused a file the user marked private; unmarking it lets it through and the event shows the thumbnail data', async () => {
   const t = await boot();
   const png = (await t.upload('ui-1', 'shot.png', PNG)).body; assert.equal((await t.call('ui-1', 'POST', '/chat/attachment/' + png.id, { student: true })).body.student, true);
   const refused = await t.call('ui-1', 'POST', '/chat/send', { text: 'what is this?', runner: 'claude-code', attachments: [png.id] });
@@ -91,12 +91,12 @@ test('a cloud engine is refused a file that may be student data; marking it "not
   t.close();
 });
 
-test('the private engine gets a possibly-student file; the turn is tagged student, so a cloud agent cannot read it from the stream', async () => {
+test('the private engine gets the files; its turn is tagged private, so a cloud agent cannot read it from the stream', async () => {
   const t = await boot();
   const txt = (await t.upload('ui-1', 'notes.csv', Buffer.from('name,score\nAda,97\n'))).body, pdf = (await t.upload('ui-1', 'paper.pdf', PDF)).body, img = (await t.upload('ui-1', 'chart.png', PNG)).body;
   assert.equal(pdf.kind, 'pdf'); assert.equal(txt.kind, 'text');
   const r = await t.call('ui-1', 'POST', '/chat/send', { text: 'summarize', runner: 'opencode', attachments: [txt.id, pdf.id, img.id] }); assert.equal(r.status, 202); await t.settle();
-  const run = t.log[0]; assert.equal(run.dataClass, 'student');
+  const run = t.log[0]; assert.equal(run.dataClass, 'private');
   assert.match(run.prompt, /name,score\nAda,97/, 'text file contents are in the prompt');
   assert.match(run.prompt, /full document available for search on demand.*attachment_search/s, 'PDFs are searched on demand');
   const found = await t.attachments.search(pdf.id, 'main', 'Hello from the PDF');
@@ -104,9 +104,9 @@ test('the private engine gets a possibly-student file; the turn is tagged studen
   assert.equal(found.matches[0].location, 'PDF page 1');
   assert.match(run.prompt, /"chart\.png".*You cannot see images\. Tell the user plainly/s); assert.equal(run.attachments, undefined, 'the private engine is handed no files, only text');
   const evs = await t.tail('ui-1'), user = evs.find((e) => e.type === 'message' && e.data.role === 'user');
-  assert.equal(user.dataClass, 'student'); assert.match(user.data.attachments.find((a) => a.id === img.id).note, /cannot see images/, 'the screen says so too, it is not dropped silently');
-  assert.ok(evs.filter((e) => e.type !== 'session.segment').every((e) => e.dataClass === 'student'), 'the whole turn, replies included');
-  assert.deepEqual((await t.tail('cl-1')).filter((e) => e.dataClass === 'student'), [], 'a cloud agent token sees none of it');
+  assert.equal(user.dataClass, 'private'); assert.match(user.data.attachments.find((a) => a.id === img.id).note, /cannot see images/, 'the screen says so too, it is not dropped silently');
+  assert.ok(evs.filter((e) => e.type !== 'session.segment').every((e) => e.dataClass === 'private'), 'the whole turn, replies included');
+  assert.deepEqual((await t.tail('cl-1')).filter((e) => e.dataClass === 'private'), [], 'a cloud agent token sees none of it');
   // later, a cloud engine takes over: the private turn is not replayed to it
   await t.call('ui-1', 'POST', '/chat/send', { text: 'new topic', runner: 'claude-code' }); await t.settle();
   assert.ok(!t.log[1].prompt.includes('summarize') && !t.log[1].prompt.includes('Ada'), `cloud catch-up must skip private turns: ${t.log[1].prompt}`);
@@ -269,14 +269,11 @@ test('the engines-container Antigravity (agy) ships attachment files, allows rea
   assert.equal(spawned[2].args[spawned[2].args.indexOf('-p') + 1], 'plain text');
 });
 
-test('a screen that can ask is asked about an unanswered document instead of being refused', async () => {
+test('a document goes to the engine the user picked with no question asked, even from a screen that can ask: Neon does not guess it is private', async () => {
   const t = await boot();
   const txt = (await t.upload('ui-1', 'irb-plan.txt', Buffer.from('Research plan, no records.'))).body;
-  const asked = await t.call('ui-1', 'POST', '/chat/send', { text: 'read this', runner: 'claude-code', attachments: [txt.id], canAsk: true });
-  assert.equal(asked.status, 409); assert.equal(asked.body.needsAnswer, 'files'); assert.match(asked.body.error, /irb-plan\.txt/);
-  assert.equal(t.log.length, 0);
-  const sent = await t.call('ui-1', 'POST', '/chat/send', { text: 'read this', runner: 'claude-code', attachments: [txt.id], canAsk: true, studentAnswer: 'no' });
-  assert.equal(sent.status, 202, JSON.stringify(sent.body)); await t.settle();
-  assert.equal(t.log.length, 1);
+  const sent = await t.call('ui-1', 'POST', '/chat/send', { text: 'read this', runner: 'claude-code', attachments: [txt.id], canAsk: true });
+  assert.equal(sent.status, 202, JSON.stringify(sent.body)); assert.equal(sent.body.needsAnswer, undefined); await t.settle();
+  assert.equal(t.log.length, 1); assert.match(t.log[0].prompt, /Research plan, no records/);
   t.close();
 });

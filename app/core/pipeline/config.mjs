@@ -3,7 +3,7 @@
 // so the page can't save anything the runner would refuse. Plan: docs/NEON-PIPELINE-PLAN.md.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
-// Engines Neon can run. "local" ones run on this machine and may see student data; a "text" engine returns text (Neon
+// Engines Neon can run. "local" ones run on this machine and may see private data; a "text" engine returns text (Neon
 // applies its patch), an "agent" engine works with fenced tools.
 export const ENGINES = Object.freeze({
   local: { label: 'Local model (direct)', cls: 'local', kind: 'text' },
@@ -76,9 +76,9 @@ export function validatePipeline(cfg, { down = {} } = {}) {
     if (!rid || !R[rid]) add('error', 'routes', `No role does “${KIND_LABELS[k]}” steps.`);
     else if (!R[rid].worker) add('error', 'routes', `“${KIND_LABELS[k]}” steps go to ${R[rid].name}, which isn't a worker role.`);
   }
-  if (ENGINES[R.decider.engine].cls !== 'local') add('error', 'decider', 'The decider reads every message, including ones with student data, so it has to run on a local model.');
-  if (ENGINES[R.front.engine].cls !== 'local') add('warn', 'front', 'With a cloud front, everyday chat leaves this machine. Messages with student data still go to a local role.');
-  if (ENGINES[R.orchestrator.engine].cls === 'local') add('warn', 'orchestrator', 'A local orchestrator writes weaker plans. Jobs that touch student data already switch to one on their own.');
+  if (ENGINES[R.decider.engine].cls !== 'local') add('error', 'decider', 'The decider reads every message, including private ones, so it has to run on a local model.');
+  if (ENGINES[R.front.engine].cls !== 'local') add('warn', 'front', 'With a cloud front, everyday chat leaves this machine. Private messages still go to a local role.');
+  if (ENGINES[R.orchestrator.engine].cls === 'local') add('warn', 'orchestrator', 'A local orchestrator writes weaker plans. Private jobs already switch to one on their own.');
   if (ENGINES[R.reviewer.engine].cls === 'local') add('warn', 'reviewer', 'A local reviewer is weaker than most of the work it would check.');
   if (ENGINES[R.fixer.engine].kind === 'text') add('warn', 'fixer', 'The fixer has to search the repo and size the change before it edits, which a text worker can’t do. Use OpenCode (Strata) or another agent engine.');
   const loops = new Set();

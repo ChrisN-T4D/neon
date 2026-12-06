@@ -12,6 +12,8 @@ import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { buildChatRunners } from '../core/engines/runners.mjs';
+import { setExtraRules } from '../core/policy/policy.mjs';
+import { applySecretMarks } from './user-marks.mjs';
 
 const bash = (cmd, cwd) => { const r = spawnSync('bash', ['-c', cmd], { encoding: 'utf8', cwd }); if (r.status !== 0) throw new Error(`${cmd}: ${r.stderr}`); return r.stdout; };
 function localDevices(home) {
@@ -74,8 +76,10 @@ test('apply, diff, commit: only the step\'s files are written and committed; lef
   assert.match(readFileSync(`${w.root}/src/add.js`, 'utf8'), /a \+ b \+ 0/);
 });
 
-test('checks run in the worktree and report the exit; a command that reaches for a secret is refused before it runs', async (t) => {
+test('checks run in the worktree and report the exit; a command that reaches for an opt-in secret is refused before it runs', async (t) => {
   const { home, repo: r } = repo(t), devices = localDevices(home), ports = createPorts({ devices });
+  applySecretMarks({ home });
+  t.after(() => setExtraRules(null));
   const w = await ports.worktree.create(job({ repo: r })), j = job({ repo: r, worktree: w });
   const { results } = await ports.checks({ job: j, checks: [{ type: 'command', run: 'node --test test/add.test.js' }, { type: 'command', run: 'node --test test/greet.test.js' }, { type: 'command', run: `cat ${home}/.ssh/id_ed25519` }] });
   assert.deepEqual(results.map((x) => x.exit), [0, 1, 126]);

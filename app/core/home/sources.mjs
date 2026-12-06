@@ -1,8 +1,6 @@
 import { OWNER_ID, TZ } from '../config/index.mjs';
 import { basename, dirname } from 'node:path';
 
-const STUDENT = /(^|\/)(grading|student[^/]*)\//i;
-export const isStudentPath = (p) => STUDENT.test(p ?? '');
 // A document can be stored as a folder named after its own file (Nextcloud copy quirk); never treat a file-like name as a folder label.
 const FILEISH = /\.(docx?|pdf|txt|md|odt|rtf|html?)$/i;
 export const folderOf = (path, isFolder = false) => { let f = isFolder ? path : dirname(path); while (FILEISH.test(basename(f)) && dirname(f) !== f) f = dirname(f); return f; };

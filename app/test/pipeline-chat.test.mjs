@@ -190,7 +190,7 @@ test('the chat says when a job goes local because of student data; a card after 
   const job = { id: 'job-g2', lane: 'job', local: true, request: { text: 'x' } };
   w.chat.progress(job, { type: 'went-local', repo: '/home/owner/batch-grader' });
   const m = w.of('message').at(-1);
-  assert.match(m.data.text, /^Job g2 works in \/home\/owner\/batch-grader, which is behind the student-data wall, so it now runs on local models only/);
+  assert.match(m.data.text, /^Job g2 works in \/home\/owner\/batch-grader, which matches your private-data list, so it now runs on local models only/);
   assert.equal(m.dataClass, 'student', 'a local job\'s lines stay out of cloud engines\' catch-up');
   w.chat.card({ id: 'pcard-r2', job: { ...job, local: false }, kind: 'blocked', data: { reason: 'The re-plan of step s1 failed', repeat: 1, after: 'retry', lane: 'job' }, choices: ['replan', 'cancel'] });
   const c = w.of('ask.question').at(-1).data;

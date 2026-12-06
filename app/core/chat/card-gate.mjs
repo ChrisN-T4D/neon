@@ -4,7 +4,7 @@
 // local model by legacy default; saved local coder role assignments are now honored (2026-11-17).
 //
 // Order of the rules (first that applies wins; every decision is recorded as "role → engine/model (reason)" as a card event):
-//   0. student data (the card says so, or `student`)          -> the private local model only, and only as an EXPLICIT private run (`private: true` on the start call, or
+//   0. marked private (/student in the card text, or `student`) -> the private local model only, and only as an EXPLICIT private run (`private: true` on the start call, or
 //      `agent: opencode`): without it the card is refused and nothing starts. A cloud pick on such a card is refused with a message either way.
 //   1. an explicit agent on the start call (`agent`)          -> that agent
 //   2. a "cloud" flag (start call `cloud: true`, or /cloud, [cloud], #cloud, "use claude|codex" in the card text) -> a cloud agent
@@ -15,7 +15,7 @@
 // the caller: the card is NOT started and NOT sent to another engine, least of all a cloud one.
 // Board AgentManager independently resolves the same policy and applies its model immediately before launching; the MCP updates only the agent.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { cloudFlag, looksStudent } from './jobs.mjs';
+import { cloudFlag, studentFlag } from './jobs.mjs';
 import { readBoardRoles } from '../engines/board-role-policy.mjs';
 import { ENGINE_LABEL, LOCAL_AGENT, LOCAL_MODEL, defaultConfig, effectiveModel, engineClass, engineStatus, resolveRole, routeLine } from '../engines/engine-roles.mjs';
 
@@ -46,12 +46,12 @@ export function decideCard({ card, project = {}, agent = null, cloud = false, st
   const wantsCloud = cloud === true || cloudFlag(text);
   const picked = agent ?? (wantsCloud ? cloudAgent() : own && project?.defaultAgent && own !== project.defaultAgent ? own : null); // what an explicit choice would run
 
-  if (student === true || looksStudent(text)) {
-    if (picked && picked !== LOCAL_AGENT) return refuse('student', 'privacy', `student data cannot run on ${picked}`, `refused: this card is student-data work, which stays on the private local model, so it cannot run on ${picked} (${ENGINE_LABEL[picked]} is cloud). Nothing was started. Remove the cloud choice to run it on the local model; if the card is not about student data, take the student wording out of its title and description.`);
-    // The local model owns no cards, so student-data work only runs there when asked for as a private run (or by naming the local model outright). Never the cloud.
-    if (picked) return out(LOCAL_AGENT, 'override', 'explicit-agent', 'explicit pick', LOCAL_MODEL, 'explicit pick: local model (student data)');
-    if (privateRun === true) return out(LOCAL_AGENT, 'student', 'private-run', 'private run', LOCAL_MODEL, 'student data: explicit private run on the local model, the one kind of card it runs; the role table cannot move it');
-    return refuse('student-needs-private-run', 'privacy', 'student data needs an explicit private run', 'refused: this card is student-data work. That stays on the private local model and never goes to a cloud engine, but the local model owns no cards, so it only runs there as an explicit private run. Nothing was started and no cloud engine was used. Start it again with private: true (a private run on the local model) if the user asked for that; if the card is not about student data, take the student wording out of its title and description.');
+  if (student === true || studentFlag(text)) {
+    if (picked && picked !== LOCAL_AGENT) return refuse('student', 'privacy', `private work cannot run on ${picked}`, `refused: this card is marked private, which stays on the private local model, so it cannot run on ${picked} (${ENGINE_LABEL[picked]} is cloud). Nothing was started. Remove the cloud choice to run it on the local model, or take the private mark (/student) off the card.`);
+    // The local model owns no cards, so private work only runs there when asked for as a private run (or by naming the local model outright). Never the cloud.
+    if (picked) return out(LOCAL_AGENT, 'override', 'explicit-agent', 'explicit pick', LOCAL_MODEL, 'explicit pick: local model (private card)');
+    if (privateRun === true) return out(LOCAL_AGENT, 'student', 'private-run', 'private run', LOCAL_MODEL, 'marked private: explicit private run on the local model, the one kind of card it runs; the role table cannot move it');
+    return refuse('student-needs-private-run', 'privacy', 'a private card needs an explicit private run', 'refused: this card is marked private. That stays on the private local model and never goes to a cloud engine, but the local model owns no cards, so it only runs there as an explicit private run. Nothing was started and no cloud engine was used. Start it again with private: true (a private run on the local model) if the user asked for that, or take the private mark (/student) off the card.');
   }
   // The user, 2026-11-20: "27b can own a card but not from the role, only if I explicitly pick it." An explicit pick (on the call, on the card, or the cloud
   // flag) always wins; roles decide only when nobody picked, and a role never puts a card on the local model (engine-roles.mjs resolveRole).
@@ -120,7 +120,7 @@ export function createCardGate({ board, probeBroker, log, audit = () => {}, role
       const st = engineStatus(d.runner, d.model, { engines: engines() });
       if (!st.available) return stop(`refused: ${d.message}. ${ENGINE_LABEL[d.runner]} is not available (${st.reason}), so the card was not started and no other engine was used. Fix that, pick another engine for the card, or change the ${d.role} role in Settings.`);
       if (d.klass === 'local' && (brokerDownBySlots() || !(await probeBroker().catch(() => false)))) {
-        return stop(`refused: the local model broker is unreachable, so this card (${d.role}: ${d.reason}) was not started and was not sent to a cloud agent. Start it again when the local model is back, or change its assigned role in Settings if this is not student-data work.`);
+        return stop(`refused: the local model broker is unreachable, so this card (${d.role}: ${d.reason}) was not started and was not sent to a cloud agent. Start it again when the local model is back, or, if the card is not private, change its assigned role in Settings.`);
       }
       if (card.agentType !== d.runner || (card.model ?? '') !== d.model) {
         try { await board('board_update_card', { card: card.id, agentType: d.runner, model: d.model || null }); }

@@ -47,7 +47,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
         }
         if (rq.method === 'tools/list') return rpc({ tools: [HISTORY_TOOL, who.projectSession ? PROJECT_OPEN_TOOL : OPEN_TOOL, DIAGRAM_TOOL, ...(asks ? [ASK_TOOL] : []), ...(pipelineChat && !who.docSession ? [HANDOFF_TOOL, JOBS_TOOL] : []), ...(attachments && who.class === 'local' ? [ATTACHMENT_SEARCH_TOOL] : []), ...(gateway ? gateway.list() : [])] });
         // Where this engine's tool output goes: the session its token belongs to (main, one document session, or one project's own conversation).
-        // Document events are always private; a project's are private only when it holds student data (server.mjs forSession).
+        // Document events are always private; a project's are private only when the user marked it private (server.mjs forSession).
         const toolSession = who.docSession ?? who.projectSession ?? 'main', toSession = (ev) => forSession(toolSession, ev);
         const publishTool = (ev) => publish(toolSession, toSession(ev));
         if (rq.method === 'tools/call' && asks) { // a card is waiting for the user: this engine may not do anything else, whatever the tool (also catches the rest of a parallel batch)
@@ -70,7 +70,7 @@ export async function mcpRoutes({ chat, chatMgr, asks, gateway, nodes, here, sto
           return out('Shown to the user as a card. Only their tap on Start begins it (or they pick Not now). Tell them in one short line, and don\'t start the work yourself.', false);
         }
         // pipeline_jobs (core/pipeline/jobs-tool.mjs): see the pipeline's jobs, re-plan a stuck one, restart one that ended unfinished. A new
-        // plan always waits on its card for the user's tap. A student-data job is steered by a local engine only.
+        // plan always waits on its card for the user's tap. A private job is steered by a local engine only.
         if (rq.method === 'tools/call' && rq.params?.name === 'pipeline_jobs') {
           const out = (t, isError) => rpc({ content: [{ type: 'text', text: String(t).slice(0, 20000) }], isError });
           if (!pipeline?.control) return out('The build pipeline is not running on this Neon.', true);

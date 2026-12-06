@@ -3,7 +3,7 @@
 // Order of the rules (first that applies wins):
 //   1. The user picked an engine                      -> that engine (manual override always wins)
 //   2. a run is already in progress                -> that engine (a run cannot change engines; the manager would refuse)
-//   3. student data (files held as possibly-student, or the text says so) -> the local model, whatever the role table says; a visible refusal if it is unavailable
+//   3. marked private by the user (a private file, segment or project, or /student in the text) -> the local model, whatever the role table says; a visible refusal if it is unavailable
 //   4. the work matches a role (its jobs list)     -> that role's engine and model. If that engine is unavailable the answer is a visible refusal,
 //      never a quiet switch to another engine. Two exceptions fall through to rule 5 and say why: a cloud engine that is out of quota (a window at
 //      FULL, or a limit error still running) and a busy local queue. A role on the
@@ -53,7 +53,7 @@ const name = (id) => ({ [CLAUDE]: 'Claude', [CODEX]: 'Codex', [AGY]: 'Antigravit
 // Returns { runner, role, model, reason, auto, kind?, notice? } or { error, refused?, auto }.
 export function route(input, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
-  const { text = '', want = null, current = null, last = null, heldStudent = false, cleared = false, available = {}, usage = {}, queue = null, brokerUp = null, roles = null, reasons = {}, privateRunner = LOCAL, cooldowns = {}, now = null, when } = input; // brokerUp: false = the local model broker did not answer at the last check; null = unknown (not a refusal)
+  const { text = '', want = null, current = null, last = null, heldStudent = false, available = {}, usage = {}, queue = null, brokerUp = null, roles = null, reasons = {}, privateRunner = LOCAL, cooldowns = {}, now = null, when } = input; // brokerUp: false = the local model broker did not answer at the last check; null = unknown (not a refusal)
   const cfg = roles ?? defaultConfig();
   const ok = (id) => available[id] !== false;
   const said = (role, runner, model, why) => routeLine({ role, engine: ENGINE_OF[runner] ?? runner, model, reason: why });
@@ -62,10 +62,10 @@ export function route(input, opts = {}) {
   if (want && want !== 'auto') return { runner: want, role: 'explicit pick', model: '', reason: said('explicit pick', want, '', `you picked ${name(want)}`), auto: false };
   if (current) return pick(current, 'current run', '', `${name(current)} is still answering`);
 
-  const rr = resolveRole({ surface: 'chat', text, config: cfg, student: heldStudent, cleared });
+  const rr = resolveRole({ surface: 'chat', text, config: cfg, student: heldStudent });
   const localDown = ok(privateRunner) && brokerUp !== false ? null : ok(privateRunner) ? 'unreachable (the job broker is not answering)' : `not available${reasons[privateRunner] ? ` (${reasons[privateRunner]})` : ''}`;
   if (rr.source === 'student') {
-    if (localDown) return { error: `${heldStudent ? 'possibly-student files need' : 'student-data work needs'} the private engine, which is ${localDown}. Nothing was started, and no cloud engine was used.`, auto: true, refused: true, kind: 'student' };
+    if (localDown) return { error: `${heldStudent ? 'private files or a private conversation need' : 'work you marked private needs'} the private engine, which is ${localDown}. Nothing was started, and no cloud engine was used.`, auto: true, refused: true, kind: 'student' };
     return pick(privateRunner, rr.role, LOCAL_MODEL, rr.reason, { kind: 'student', klass: 'local' });
   }
 

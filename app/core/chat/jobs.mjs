@@ -26,14 +26,9 @@ export function hardWhy(text) {
   return String(text ?? '').length > DEFAULT_MAX_GRUNT_CHARS ? 'long brief' : 'not recognisably grunt';
 }
 
-// Work that touches student data. The role table can never move this off the private (local) model. It is a text heuristic: it errs toward
-// "private", which costs nothing but a slower reply. The strong signals are explicit: FERPA, a gradebook, "student data/work/names/submissions/...",
-// or the user's own [student] / #student / /student flag. Files marked possibly-student in the chat and private documents are handled by the chat manager.
-// Live chat only: the user is present and can flag a segment (/student), so ordinary words like "student data" in what they type do NOT reroute or tag the turn (talking ABOUT the guard tripped it).
-// Only an explicit marker, FERPA or a gradebook does. Cards keep the wider looksStudent: nobody is there to say what a card is about.
-export const studentMarker = (text) => /\bferpa\b|\bgradebooks?\b|(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? ''));
-export const studentFlag = (text) => /(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? '')); // the user's own mark, as opposed to a word we guess from
-export const looksStudent = (text) => /\bferpa\b|\bgradebooks?\b|\bstudent[- ](data|work|names?|submissions?|records?|papers?|essays?|grades?|files?|info\w*)\b|(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? ''));
+// The user's own mark that a piece of work is private: /student, #student or [student]. Nothing is guessed from other words: talking about
+// students, FERPA or a gradebook routes like any other text. (Switching a chat to Private mode and marking a project private are handled by the chat manager.)
+export const studentFlag = (text) => /(^|\s)(\[student\]|#student|\/student)(\s|$)/i.test(String(text ?? ''));
 
 // ---- kinds of work (the vocabulary a role's `jobs` list is matched against) ----
 // A job in a role's list matches when it names a kind found here (same words, any case), or when the task text simply contains the job's own

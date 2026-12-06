@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createElevation, validateGrant, MAX_MINUTES, SCOPES } from '../core/policy/elevation.mjs';
 import { setElevationCheck, isSecretPath, isStudentPath, looksSecret, needsCardToWrite, hideList, explainPath, isCredentialRegistry, redact } from '../core/policy/policy.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
@@ -12,7 +13,8 @@ import { Asks, createExecutor } from '../core/chat/asks.mjs';
 // Timed admin elevation: the store, what a grant lifts (and the floor it never lifts), the gateway's card flow, and the HTTP routes. Synthetic paths and temp folders.
 const tmp = (p = 'elev-') => mkdtempSync(join(tmpdir(), p));
 const H = '/home/neon';
-afterEach(() => setElevationCheck(null));
+secretMarksForFile({ home: H });
+afterEach(() => { setElevationCheck(null); });
 const clock = (start = Date.UTC(2026, 10, 16, 15, 0, 0)) => { let t = start; const fn = () => t; fn.add = (ms) => { t += ms; }; return fn; };
 const min = (n) => n * 60000;
 function fixture(opts = {}) { const now = clock(), audit = [], file = join(tmp(), 'elevation.json'); const e = createElevation({ file, audit: (x) => audit.push(x), now, ...opts }); setElevationCheck((s) => e.active(s)); return { e, now, audit, file }; }
@@ -28,9 +30,9 @@ const P = {
 const blocked = (...ps) => ps.filter((p) => isSecretPath(p));
 const FLOOR = [P.shellCfg, P.elevFile, P.wbCfg, P.ssh, P.claudeCred, P.claudeJson, P.codexAuth, P.opencodeAuth, P.nodes, P.codexHome, P.vault, P.labSecrets];
 
-test('with no grant every wall is exactly what it was: each test path below is a secret, and writes to the repo need a card', () => {
+test('with no grant every opt-in secret wall holds: each test path below is a secret, writes to the repo need a card, and path-based privacy walls are gone', () => {
   for (const p of [P.tool, P.tokenSrc, P.credTest, P.env, P.claudeSettings, P.aws, P.ghHosts, P.tokenJson, ...FLOOR]) assert.equal(isSecretPath(p), true, p);
-  assert.equal(needsCardToWrite(`${H}/workspace/proj/package.json`), true); assert.equal(isStudentPath(P.student), true);
+  assert.equal(needsCardToWrite(`${H}/workspace/proj/package.json`), true); assert.equal(isStudentPath(P.student), false, 'path-based privacy rules are removed');
   assert.equal(hideList({ home: H, klass: 'cloud' }).includes(`${H}/.claude`), true);
 });
 
@@ -74,11 +76,11 @@ test('the grant survives a restart until its end time; an expired, malformed or 
   const none = createElevation({ now: f.now }); none.grant({ scopes: ['code'] }); assert.equal(none.active('code'), true, 'with no file it still works in memory');
 });
 
-test('code grant: secret-NAMED source files open, ~/.claude/projects opens, the repo can be written; real secrets, other ~/.claude files, the floor and student data stay closed', () => {
+test('code grant: secret-NAMED source files open, ~/.claude/projects opens, the repo can be written; real secrets, other ~/.claude files and the floor stay closed', () => {
   const f = fixture(); f.e.grant({ scopes: ['code'], minutes: 30 });
   for (const p of [P.tool, P.tokenSrc, P.credTest]) assert.equal(isSecretPath(p), false, `open: ${p}`);
   assert.deepEqual(blocked(P.env, P.envJs, P.claudeSettings, P.aws, P.ghHosts, P.tokenJson, ...FLOOR), [P.env, P.envJs, P.claudeSettings, P.aws, P.ghHosts, P.tokenJson, ...FLOOR], 'everything else is still a secret');
-  assert.equal(needsCardToWrite(`${H}/workspace/proj/package.json`), false); assert.equal(isStudentPath(P.student), true, 'student data is a different wall');
+  assert.equal(needsCardToWrite(`${H}/workspace/proj/package.json`), false); assert.equal(isStudentPath(P.student), false, 'no path-based privacy wall');
   assert.equal(looksSecret(P.tokenSrc), false); assert.equal(looksSecret(P.env), true);
   f.now.add(min(30)); assert.deepEqual(blocked(P.tool, P.tokenSrc, P.credTest), [P.tool, P.tokenSrc, P.credTest], 'walls are back at the end time'); assert.equal(needsCardToWrite(`${H}/workspace/proj/package.json`), true);
 });
@@ -86,7 +88,7 @@ test('code grant: secret-NAMED source files open, ~/.claude/projects opens, the 
 test('secrets grant: every secret file opens except the floor, which holds for every path in it (including the grant file and the shell\'s tokens)', () => {
   const f = fixture(); f.e.grant({ scopes: ['secrets'], minutes: 30 });
   for (const p of [P.tool, P.tokenSrc, P.env, P.envJs, P.claudeSettings, P.aws, P.ghHosts, P.tokenJson]) assert.equal(isSecretPath(p), false, `open: ${p}`);
-  assert.deepEqual(blocked(...FLOOR), FLOOR, 'the floor is never lifted'); assert.equal(isStudentPath(P.student), true);
+  assert.deepEqual(blocked(...FLOOR), FLOOR, 'the floor is never lifted'); assert.equal(isStudentPath(P.student), false);
   assert.equal(looksSecret(P.env), false, 'the .env argument rule is lifted too'); assert.equal(looksSecret('~/.ssh/id_ed25519'), true); assert.equal(looksSecret('cat $HOME/.ssh/id_rsa'), true, 'text that names a key stays refused');
   for (const p of FLOOR) assert.equal(looksSecret(p), true, `floor as an argument: ${p}`);
 });
@@ -114,7 +116,7 @@ test('the sandbox hide list follows the grant: code opens ~/.claude, secrets ope
   f.e.grant({ scopes: ['secrets'], minutes: 15 }); h = hid();
   assert.ok(!h.includes(`${H}/.config/gh`) && !h.includes(`${H}/.netrc`) && !h.includes(`${H}/.codex`));
   for (const keep of [`${H}/.ssh`, `${H}/.gnupg`, `${H}/.config/neon`, `${H}/.claude.json`, `${H}/.claude/.credentials.json`, `${H}/.codex/auth.json`, `${H}/.local/share/opencode/auth.json`, `${H}/.local/share/neon/document-runners`, `${H}/.local/share/neon/codex-home`]) assert.ok(h.includes(keep), `still hidden: ${keep}`);
-  assert.ok(h.includes(`${H}/workspace/private`), 'student folders are hidden from cloud callers as before'); assert.ok(!hideList({ home: H, klass: 'local' }).includes(`${H}/workspace/private`));
+  assert.ok(!h.includes(`${H}/workspace/private`), 'no path-based privacy hiding');
   f.e.revoke({}); assert.deepEqual(hid(), base, 'ending the grant restores the list exactly');
 });
 
@@ -165,7 +167,7 @@ test('an assistant can see and ask for elevation but there is no tool that grant
   const g = w.audit.find((a) => a.tool === 'elevation' && a.op === 'grant'); assert.deepEqual([g.actor, g.via, g.scopes, g.minutes], ['owner', 'approval card', ['code'], 15]);
 });
 
-test('while a grant runs: a read of a tool result and a write to the repo go straight through (and the audit marks them); the floor and student data still refuse; ending it puts the walls back', async () => {
+test('while a grant runs: a read of a tool result and a write to the repo go straight through (and the audit marks them); the floor still refuses; ending it puts the walls back', async () => {
   const w = world(); const toolPath = P.tool, code = `${H}/workspace/proj/package.json`;
   await assert.rejects(() => w.gw.call('read_file', { device: 'remote1', path: toolPath }, cloud), /holds secrets/, 'before: refused');
   const before = await w.gw.call('write_file', { device: 'remote1', path: code, content: 'abc' }, cloud); assert.ok(before.ev, 'before: a card'); assert.equal(w.calls.write.length, 0); w.asks.release('claude-code');
@@ -228,7 +230,7 @@ test('the page: elevation.js is served to the signed-in person and the index loa
 
 test('the shell wires it: serve.mjs builds the store in the config folder (never under data/), hands the policy its check, and passes it to the gateway and the server', () => {
   const src = readFileSync(new URL('../bin/serve.mjs', import.meta.url), 'utf8');
-  assert.match(src, /createElevation\(\{ file: `\$\{CFG\}\/elevation\.json`/); assert.match(src, /setElevationCheck\(\(scope\) => elevation\.active\(scope\)\)/); assert.match(src, /nextcloud, browser, elevation, adminCode(, [\w, ]+)?(, slots: \(\) => slots\.list\(\))? \}\)/); assert.match(src, /createSessionServer\(\{[^\n]*elevation, adminCode,\s*gatewayRules/);
+  assert.match(src, /createElevation\(\{ file: `\$\{CFG\}\/elevation\.json`/); assert.match(src, /setElevationCheck\(\(scope\) => elevation\.active\(scope\)\)/); assert.match(src, /nextcloud, browser, elevation, adminCode(, [\w, ]+)?(, slots: \(\) => slots\.list\(\))?(, perms: connectionPerms)? \}\)/); assert.match(src, /createSessionServer\(\{[^\n]*elevation, adminCode,\s*gatewayRules/);
 });
 
 // 2026-11-17: a Codex chat told the user "the workspace is read-only" and never raised the card, because the soul said nothing about elevation. The built-in soul must keep

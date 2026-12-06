@@ -11,6 +11,7 @@ import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
 import { setExtraRules, isStudentPath } from '../core/policy/policy.mjs';
+import { applySecretMarks } from './user-marks.mjs';
 
 const TEACH = { id: 'teaching', name: 'Teaching', aliases: ['courses'], home: { device: 'host', path: '/home/owner/teaching' } };
 const MM = { id: 'methods-market', name: 'Methods Market', aliases: ['mm', 'statassignments'], home: { device: 'host', path: '/home/owner/statassignments' } };
@@ -179,11 +180,11 @@ test('student-data privacy wall: a local/student conversation cannot carry a han
   const s = await boot(t);
   const blockedCloud = await s.call('grade', 'open_workspace', { workspace: 'project', project: 'methods-market', message: 'Student Alice scored 82.' });
   assert.equal(blockedCloud.isError, true);
-  assert.match(blockedCloud.content[0].text, /student or private data/i);
+  assert.match(blockedCloud.content[0].text, /conversation is private/i);
 
   const blockedMain = await s.call('grade', 'open_workspace', { workspace: 'chat', message: 'Student Alice scored 82.' });
   assert.equal(blockedMain.isError, true);
-  assert.match(blockedMain.content[0].text, /student or private data/i);
+  assert.match(blockedMain.content[0].text, /conversation is private/i);
 
   const blockedMainLocal = await s.call('mainLocal', 'open_workspace', { workspace: 'project', project: 'methods-market', message: 'Private note' });
   assert.equal(blockedMainLocal.isError, true);
@@ -251,8 +252,9 @@ test('project_create proposes an approval card, creates the project (and folder)
   assert.equal(opens[0].data.draft, 'Set up the Fall 2027 lab repo and syllabus.');
 });
 
-test('project_create enforces walls: secret paths, student-data paths without local, home clashes, doc chat, and private->cloud draft leak', async (t) => {
+test('project_create enforces walls: opt-in secret paths, home clashes, doc chat, and private->cloud draft leak', async (t) => {
   const s = await boot(t);
+  applySecretMarks({ home: '/home/owner' });
   const secret = await s.call('teach', 'project_create', { name: 'SSH', home: '/home/owner/.ssh' });
   assert.equal(secret.isError, true); assert.match(secret.content[0].text, /secrets wall/);
 
@@ -299,18 +301,24 @@ test('the second button flips it: private on request', async (t) => {
   assert.equal(s.projects.get('notes').local, true);
 });
 
-test('a folder the name rules call private starts private; "cloud allowed" remembers it; grading records get no such button', async (t) => {
+test('paths alone never force a project private (studentPaths is removed; privacy is opt-in on the card)', async (t) => {
   const s = await boot(t);
+  assert.throws(() => s.rules.save({ delta: { studentPaths: { add: ['~/students'], remove: [] } } }), /Unknown list "studentPaths"/);
+  assert.equal(isStudentPath('/home/owner/students/method-course/a.md'), false);
   await s.call('main', 'project_create', { name: 'Method', home: '~/students/method-course' });
   const card = await cardIn(s, 'main');
-  assert.deepEqual(card.data.options, ['Approve', 'Not private: cloud allowed', 'Deny']);
-  const done = await s.answer(card.data.askId, 'Alt');
+  assert.deepEqual(card.data.options, ['Approve', 'Private model only', 'Deny']);
+  assert.ok(card.data.details.some((d) => /Open to every assistant/.test(d)));
+  const done = await s.answer(card.data.askId, 'Approve');
   assert.equal(done.body.outcome, 'done', JSON.stringify(done.body));
   assert.equal(s.projects.get('method').local, false);
-  assert.equal(isStudentPath('/home/owner/students/method-course/a.md'), false);
-  assert.equal(isStudentPath('/home/owner/students/other/a.md'), true);
   await s.call('teach', 'project_create', { name: 'Marks', home: '~/marks/grading' });
-  assert.deepEqual((await cardIn(s, 'proj-teaching')).data.options, ['Approve', 'Deny']);
+  const unlisted = await cardIn(s, 'proj-teaching');
+  assert.deepEqual(unlisted.data.options, ['Approve', 'Private model only', 'Deny'], 'nothing is guessed from a folder name: it opens to every assistant unless the user picks private');
+  assert.ok(unlisted.data.details.some((d) => /Open to every assistant/.test(d)));
+  const priv = await s.answer(unlisted.data.askId, 'Alt');
+  assert.equal(priv.body.outcome, 'done', JSON.stringify(priv.body));
+  assert.equal(s.projects.get('marks').local, true);
 });
 
 test('handoff out of a private conversation: opening it to cloud assistants carries the text the user read', async (t) => {
@@ -326,7 +334,8 @@ test('handoff out of a private conversation: opening it to cloud assistants carr
 test('project_update switches private off on a card, and project_remove only unlists', async (t) => {
   const s = await boot(t);
   const grading = await s.call('main', 'project_update', { project: 'grading', private: false });
-  assert.equal(grading.isError, true); assert.match(grading.content[0].text, /grading records/);
+  assert.equal(grading.isError, false, 'a project the user kept private can be opened up: it is their call, on a card'); await s.answer((await cardIn(s, 'main')).data.askId, 'Deny');
+  assert.equal(s.projects.get('grading').local, true, 'denying leaves it private');
   await s.call('main', 'project_create', { name: 'Notes', home: '~/notes-y' });
   await s.answer((await cardIn(s, 'main')).data.askId, 'Alt');
   const r = await s.call('main', 'project_update', { project: 'notes', private: false, name: 'IRB Notes' });

@@ -1,6 +1,6 @@
 // The brainstorm lane in the main chat (docs/NEON-PIPELINE-PLAN.md, "Lanes: brainstorm"). `/brainstorm <topic>` starts a
-// thread; from then on every main-chat message goes to the thinker (Codex by default; Strata once the thread touches student
-// data) on a read-only key, until the thread ends (/chat) or becomes a build. What happens is decided in code, not by the model:
+// thread; from then on every main-chat message goes to the thinker (Codex by default; Strata once the thread is
+// private) on a read-only key, until the thread ends (/chat) or becomes a build. What happens is decided in code, not by the model:
 //   - "build it", "let's do it" (or /build): the thinker writes the brief (submit_brief) and Neon shows the Build card.
 //     Nothing is built without the tap. A phrase only counts when the decider (Strata) agrees it means "build it now".
 //   - "ask Claude", "what does Gemini think": that one question goes to that model alone, on its own read-only key.
@@ -112,7 +112,7 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
   // One thinker turn. brief: the user wants to build, so the thinker hands in the brief (submit_brief) instead of chatting.
   // The prompt is built from the turns before this one; then the user's words are kept.
   async function think(id, said, { brief = false, show = true, ask = null } = {}) {
-    const t = control.thinkTurn(id), job = control.get(id), role = 'Thinker'; // whichever role stands in (a local one for student data), it's the thinker here
+    const t = control.thinkTurn(id), job = control.get(id), role = 'Thinker'; // whichever role stands in (a local one for a private thread), it's the thinker here
     const base = prompt(id, ask ?? `[The user now says]\n${said}`), text = brief ? `${base}\n\n[Neon]\n${BRIEF_ASK}` : base;
     if (said && !ask) add(id, 'You', said);
     let r;
@@ -142,7 +142,7 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
   };
   async function consult(id, engine, question) {
     const job = control.get(id), model = memberModel(job, engine), label = modelLabel(engine, model);
-    if (job.local && ENGINES[engine]?.cls !== 'local') return say(job, `This brainstorm touches student data, so I didn't send that to ${label}: only local models see this thread.`);
+    if (job.local && ENGINES[engine]?.cls !== 'local') return say(job, `This brainstorm is private, so I didn't send that to ${label}: only local models see this thread.`);
     const text = prompt(id, `[The user asks]\n${question}`); add(id, 'You', question);
     say(job, `Asking ${label}, as you asked…`);
     postAnswer(job, label, 'you asked', await askMember(job, engine, model, text, PANEL_SYSTEM).catch((e) => ({ text: '', error: e.message })));
@@ -154,7 +154,7 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
     if (!q) return say(job, 'Ask the panel what? Send /panel <question>.');
     const go = members.map((m) => { const i = m.indexOf(':'); return { engine: m.slice(0, i), model: m.slice(i + 1) }; });
     const skipped = go.filter((m) => job.local && ENGINES[m.engine]?.cls !== 'local'), asked = go.filter((m) => !skipped.includes(m));
-    say(job, `Asking the panel: ${asked.map((m) => modelLabel(m.engine, m.model)).join(', ') || 'nobody'}…${skipped.length ? ` (Not ${skipped.map((m) => modelLabel(m.engine, m.model)).join(', ')}: this thread touches student data.)` : ''}`);
+    say(job, `Asking the panel: ${asked.map((m) => modelLabel(m.engine, m.model)).join(', ') || 'nobody'}…${skipped.length ? ` (Not ${skipped.map((m) => modelLabel(m.engine, m.model)).join(', ')}: this thread is private.)` : ''}`);
     const text = prompt(id, `[The user asks the panel]\n${q}`); if (question) add(id, 'You', `(to the panel) ${question}`);
     const answers = await Promise.all(asked.map((m) => askMember(job, m.engine, m.model, text, PANEL_SYSTEM).catch((e) => ({ text: '', error: e.message }))));
     asked.forEach((m, i) => postAnswer(job, modelLabel(m.engine, m.model), 'panel', answers[i]));
@@ -167,7 +167,7 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
   }
   async function save(id) {
     const job = control.get(id);
-    if (job.local) return say(job, 'This brainstorm touches student data, so it can\'t go to the vault.');
+    if (job.local) return say(job, 'This brainstorm is private, so it can\'t go to the vault.');
     if (!propose) return say(job, 'Saving ideas needs the Memory add-on (Settings > Add-ons).');
     if (!turns(id).some((t) => t.who !== 'You')) return say(job, 'There\'s nothing to save yet.');
     const r = await think(id, '', { show: false, ask: SAVE_ASK });
@@ -198,8 +198,8 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
     isBusy: () => !!busy,
     // The in-thread commands; any other /command goes to the chat as usual.
     handles: (text) => IN_THREAD.test(String(text ?? '').trim()),
-    // /student in the chat while a thread is open: the thread goes local-only too.
-    markLocal: async () => { const a = active(); if (a && !a.local) { await control.markLocal(a.id); say(control.get(a.id), 'This brainstorm now stays on local models (student data).'); } },
+    // /student in the chat while a thread is open: the thread goes local-only too (the user's private mark).
+    markLocal: async () => { const a = active(); if (a && !a.local) { await control.markLocal(a.id); say(control.get(a.id), 'This brainstorm now stays on local models (marked private).'); } },
     // `/brainstorm <topic>`. local: the chat is on a private or local engine, so the thread starts local-only.
     // echo: false when the message is already in the chat (live intake handed it over).
     async start(topic, user = 'owner', { local = false, echo = true } = {}) {
@@ -210,7 +210,7 @@ export function createBrainstorm({ control, store, publish, cards = null, forRun
       const id = await control.start({ lane: 'brainstorm', request: { text: t, from: user }, local });
       const job = control.get(id), members = (cfgOf(job).panel ?? []).map((m) => { const i = m.indexOf(':'); return modelLabel(m.slice(0, i), m.slice(i + 1)); });
       if (echo) showUser(job, `/brainstorm ${t}`, user);
-      say(job, `Brainstorming with ${thinkerLabel(job)}${job.local ? ' (local only: this touches student data)' : ''}. Everything you send goes to it until you end the thread with /chat. It can read your repos, the vault and the web, but it won't change anything.\n\n`
+      say(job, `Brainstorming with ${thinkerLabel(job)}${job.local ? ' (local only: this is private)' : ''}. Everything you send goes to it until you end the thread with /chat. It can read your repos, the vault and the web, but it won't change anything.\n\n`
         + `- Say "build it" (or /build) when you're ready, and you'll get a card to start the build.\n- /panel asks the panel${members.length ? ` (${members.join(', ')})` : ''}; name a model ("what does Claude think?") to ask just that one.\n- /save proposes what you settled as a vault note.`);
       work(job, () => think(id, t));
       return id;

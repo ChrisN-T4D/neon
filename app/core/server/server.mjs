@@ -57,7 +57,7 @@ const validate = ajv.compile(JSON.parse(readFileSync(join(here, '../../../contra
 
 
 // tokens: { '<bearer>': { user: 'owner', kind: 'ui' | 'agent', class: 'cloud' | 'local' } }
-// ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write student data.
+// ui tokens are the user (may see everything); agent tokens carry a class and cloud agents never see or write private or student-marked events.
 export function createSessionServer({ cadFiles = null, maintenance = null, jobs = null, audit = null, instructions = null, memory = null, phonePair = null, phoneStatus = null, phoneNotify = null, pairing = null, dir, tokens, home = null, plans = null, dismissals = null, homeTtlMs = 15000, homeWarmMs = 0, oidc = null, webDir = null, chat = null, proxies = [], actions = null, asks = null, gateway = null, nodes = null, attachments = null, onPublish = null, engineRoles = null, gatewayRules = null, persona = null, autoReview = null, tokenVault = null, documentChat = null, stageBrowser = null, elevation = null, adminCode = null, uiConfig = {}, ssoCheck = null, moneyUp = null, engineControl = null, addonControl = null, apkStore = null, pcInstallerStore = null, moneyMattersSignin = null, googleSignin = null, emailAccounts = null, moduleSetup = null, mockupsDir = null, mediaDir = null, restartDelayMs = 20000, pipeline = null, projects = null, projectChat = null, projectsModeFile = null, projectRouting: givenRouting = null, projectState = null, boardCard = null, projectGrants = null, projectPreviews: givenPreviews = null, checklists = null, checklistKeeper = null, buildDevice = HOST_DEVICE }) {
   // gatewayRules: { store (gateway/rules-store.mjs), logic: () => the read-only notes, tools: () => rows } behind GET/PUT /settings/gateway and POST /settings/gateway/reset.
   // persona: { store (chat/persona-store.mjs) } behind GET/PUT /settings/persona and POST /settings/persona/reset. Both: signed-in person only.
@@ -74,8 +74,8 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   const canSee = (who) => (e) => !((e.dataClass === 'student' || e.dataClass === 'private') && who.kind === 'agent' && who.class !== 'local');
   const send = (res, ev) => res.write(`id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`);
   const asPrivate = (ev) => ({ ...ev, dataClass: ev.dataClass && ev.dataClass !== 'normal' ? ev.dataClass : 'private' }); // every event of a document session is private (student stays student)
-  // How an event is tagged in the session it lands in: main as it is; a document session always private; a project session private only when the
-  // project holds student data (core/projects/registry.mjs `local`), since its own turns are tagged student by its manager.
+  // How an event is tagged in the session it lands in: main as it is; a document session always private; a project session private only when the user
+  // marked the project private (core/projects/registry.mjs `local`), since its own turns are tagged student by its manager.
   const forSession = (session, ev) => (session === 'main' ? ev : isProjectSession(session) ? (projects?.get(projectOfSession(session))?.local ? asPrivate(ev) : ev) : asPrivate(ev));
   const taps = new Set(); // in-process listeners (the phone endpoint follows a turn through these)
   const fan = (session, ev) => { for (const s of subs.get(session) ?? []) if (canSee(s.who)(ev)) send(s.res, ev); for (const t of taps) t(session, ev); };
@@ -118,7 +118,7 @@ export function createSessionServer({ cadFiles = null, maintenance = null, jobs 
   ticker?.unref();
   // A finished or failed job card reports into the main chat. The Board tells us once, so the queue holds each notice until Neon is idle (chat/board-notices.mjs).
   // It goes to the engine that started the card from chat (the audit log says who), else the one the chat used last; the default (the router) only when neither is usable.
-  // A restart note (below) goes to the engine it names. A report the chosen engine may not take (a student-data segment) falls back to the default.
+  // A restart note (below) goes to the engine it names. A report the chosen engine may not take (a private segment) falls back to the default.
   const sendNotice = async (text, n) => {
     const fixed = n?.kind === 'restart' ? n.runner : null;
     const runner = fixed ?? noticeRunner({ starter: n?.card ? starterFromAudit(`${dir}/audit.jsonl`, n.card) : null, lastRunner: chatMgr.lastRun?.runner ?? chatMgr.seg?.lastRunner ?? null, runners: chatMgr.status.runners ?? [] });

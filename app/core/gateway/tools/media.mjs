@@ -1,6 +1,6 @@
 // preview_media: copies a picture, video or 3D model (.glb) from a computer into Neon's own media folder, so open_workspace can show it
 // (core/server/mockups.mjs). The bytes go from the computer to that folder and never into a conversation: the assistant is told only the
-// name. The same walls as read_file apply (secrets never; a student-data path becomes an override card for a cloud engine). The device's
+// name. The same walls as read_file apply (secrets never; a path the user listed as private becomes an override card for a cloud engine). The device's
 // own protected-file rule is applied here as well, because a node does not apply it to run_argv, which is how the file is read.
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';

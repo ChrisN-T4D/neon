@@ -6,7 +6,7 @@
 //   - it is not one of the hard rules that always get a card (pushes, deploys, deletes, databases, services, permissions, secrets, uploads:
 //     policy/auto-review.mjs hardRule);
 //   - the user didn't mark run_command "always ask" (forceAsk).
-// The walls (secrets, student data) are checked before this, by the tool, as always; a grant never lifts them. The main chat, documents and
+// The walls (secrets, private data) are checked before this, by the tool, as always; a grant never lifts them. The main chat, documents and
 // pipeline runs never use a grant (pipeline runs have the job's own plan-card grant).
 import { HOST_HOME } from '../config/host.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';

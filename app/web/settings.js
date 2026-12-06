@@ -3,7 +3,7 @@
 // window.neonSettings.open(tabId?). Tabs: Engine roles (here), then Gateway rules, Soul, Tokens and Auto Review (settings-rules.js registers them).
 // Engine roles: a table of roles (name, engine, model, jobs, what it does now), the default engine per surface, add / rename /
 // remove, and Reset to defaults. The server (GET/PUT /settings/roles, POST /settings/roles/reset) validates and saves; a save applies to the
-// next chat turn or Board card with no restart. Student-data work never leaves the private local model whatever is set here.
+// next chat turn or Board card with no restart. Work marked private never leaves the private local model whatever is set here.
 (() => {
   const el = (tag, attrs = {}, ...kids) => {
     const n = document.createElement(tag);
@@ -103,7 +103,7 @@
     const reset = el('button', { class: 'btn', type: 'button', text: 'Reset to defaults', onclick: onReset, disabled: busy });
     body.replaceChildren(
       el('p', { class: 'sub', text: 'Each role names an engine and a model, and the kinds of work it takes. A job goes to the first role whose list names it; anything else uses the default row. Leave the model blank for the engine\'s own default. An explicit pick on a card or in the chat always wins. Saving applies to the next chat message or card: no restart.' }),
-      el('p', { class: 'sub', text: 'The local model is a helper, not a card owner: the orchestrator and the designer own cards and call it for bounded grunt work, so a role on the local model is never picked by a job word. Privacy: student-data work always stays on the private local model, whatever is set here (a card runs there only as an explicit private run). A role that takes student work must use OpenCode on a local model, and Neon refuses to save it otherwise. If a role\'s engine is unavailable, Neon says so; it never quietly switches to a cloud engine.' }),
+      el('p', { class: 'sub', text: 'The local model is a helper, not a card owner: the orchestrator and the designer own cards and call it for bounded grunt work, so a role on the local model is never picked by a job word. Privacy: work marked private always stays on the private local model, whatever is set here (a card runs there only as an explicit private run). A role that takes private work must use OpenCode on a local model, and Neon refuses to save it otherwise. If a role\'s engine is unavailable, Neon says so; it never quietly switches to a cloud engine.' }),
       data.problem ? el('div', { class: 'warnbar', role: 'alert', text: data.problem }) : null,
       data.brokerUp === false ? el('div', { class: 'warnbar', role: 'alert', text: 'The local model is not answering, so roles on the local model cannot run right now.' }) : null,
       el('div', { class: 'tw' }, table),

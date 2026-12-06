@@ -1,7 +1,7 @@
 // Audit 2026-11-08, batch 1 (shell/docs/audit-2026-11-08.md, section 7 "Do first"):
 //   F01 prototype-key tokens   F02 + F28 crash guards   F04 command flag allow-lists   F07 forged caller
 //   F05 + F41 shell/data walls and permissions   F03a + F16 self-modification gate and systemctl units
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -14,10 +14,13 @@ import { installCrashGuards, ensurePrivateDir } from '../core/server/safety.mjs'
 import { createDevices } from '../devices/devices.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { classify, policyHits } from '../core/policy/classify.mjs';
-import { hideList, isSecretPath, isStudentPath, needsCardToWrite } from '../core/policy/policy.mjs';
+import { hideList, isSecretPath, isStudentPath, needsCardToWrite, setExtraRules } from '../core/policy/policy.mjs';
+import { applySecretMarks } from './user-marks.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { ClaudeRunner } from '../core/engines/runners/claude.mjs';
 import { CodexRunner } from '../core/engines/runners/codex.mjs';
+
+afterEach(() => setExtraRules(null));
 
 const tier = (c) => classify(c).tier;
 const scratch = (p) => mkdtempSync(join(tmpdir(), p));
@@ -200,23 +203,28 @@ test('F03a: through the gateway, write_file into the repo / package.json / scrip
 });
 
 // ---------------------------------------------------------------- F05 / F41
-test('F05: the data folder (chat log, uploads, cards, audit, engine configs) is behind the student and secret walls and hidden in the sandbox', () => {
+test('F05: path-based privacy walls on the data folder are removed; opt-in secret rules still guard engine configs and hide them in the sandbox', () => {
   const d = '/home/neon/.local/share/neon';
-  for (const p of [`${d}/main.jsonl`, `${d}/uploads/main/a.png`, `${d}/asks.json`, `${d}/audit.jsonl`, `${d}/undo.json`, d]) assert.equal(isStudentPath(p), true, p);
+  // By default (no opt-in secret rules), neither path-based privacy nor secret path walls are active
+  for (const p of [`${d}/main.jsonl`, `${d}/uploads/main/a.png`, `${d}/asks.json`, `${d}/audit.jsonl`, `${d}/undo.json`, d]) assert.equal(isStudentPath(p), false, p);
+  assert.equal(isSecretPath(`${d}/codex-home/config.toml`), false, 'secret lists start empty by default');
+  // With opt-in secret rules configured, engine config/token folders are refused and hidden for every caller
+  applySecretMarks({ home: '/home/neon' });
   for (const p of [`${d}/codex-home/config.toml`, `${d}/opencode-home/opencode.json`, `${d}/document-runners/x.json`, `${d}/codex-home`]) assert.equal(isSecretPath(p), true, p);
-  assert.equal(isSecretPath(`${d}/main.jsonl`), false); assert.equal(isStudentPath('/opt/neon/app/gateway/policy.mjs'), false, 'the shell code itself is not private data');
-  assert.equal(policyHits(classify(`cat ${d}/main.jsonl`).segs, 'cloud')?.kind, 'student'); assert.equal(policyHits(classify(`cat ${d}/main.jsonl`).segs, 'local'), null, 'the private model may read the chat log');
+  assert.equal(isSecretPath(`${d}/main.jsonl`), false); assert.equal(isStudentPath('/opt/neon/app/gateway/policy.mjs'), false);
+  assert.equal(policyHits(classify(`cat ${d}/main.jsonl`).segs, 'cloud'), null, 'no path-based privacy wall'); assert.equal(policyHits(classify(`cat ${d}/main.jsonl`).segs, 'local'), null);
   assert.equal(policyHits(classify(`cat ${d}/codex-home/config.toml`).segs, 'local')?.kind, 'secret'); assert.equal(policyHits(classify(`head ${d}/document-runners/x.json`).segs, 'local')?.kind, 'secret');
   const cloud = hideList({ home: '/home/neon', klass: 'cloud' }), local = hideList({ home: '/home/neon', klass: 'local' });
-  assert.ok(cloud.includes(d), 'cloud commands cannot see the data folder'); assert.ok(!local.includes(d), 'the private model may');
+  assert.ok(!cloud.includes(d) && !local.includes(d), 'no path-based privacy hiding of the data folder');
   for (const x of [`${d}/codex-home`, `${d}/opencode-home`, `${d}/document-runners`]) assert.ok(cloud.includes(x) && local.includes(x), `${x} is hidden from everyone`);
 });
 
-test('F05: the gateway refuses a cloud read of the data folder and any caller\'s read of the engine configs', async () => {
+test('F05: with opt-in secret rules configured, the gateway allows reading non-secret data files (no path-based privacy wall) and refuses any caller\'s read of engine configs', async () => {
+  applySecretMarks({ home: '/home/neon' });
   const devices = { known: () => ['neon'], readFile: async () => 'contents', runCommand: async () => ({ ok: true, code: 0, output: 'ok' }) };
   const asks = { buildApproval: async (x) => ({ id: 'card1', data: x }) };
   const gw = createGateway({ devices, ha: null, upstreams: {}, asks, home: '/home/neon' }), d = '/home/neon/.local/share/neon';
-  assert.match((await gw.call('read_file', { device: 'neon', path: `${d}/main.jsonl` }, { user: 'claude', class: 'cloud' })).text, /override/); // an override card, not a read
+  assert.equal((await gw.call('read_file', { device: 'neon', path: `${d}/main.jsonl` }, { user: 'claude', class: 'cloud' })).text, 'contents');
   assert.equal((await gw.call('read_file', { device: 'neon', path: `${d}/main.jsonl` }, { user: 'opencode', class: 'local' })).text, 'contents');
   for (const caller of [{ user: 'claude', class: 'cloud' }, { user: 'opencode', class: 'local' }]) await assert.rejects(() => gw.call('read_file', { device: 'neon', path: `${d}/codex-home/config.toml` }, caller), /holds secrets/);
   await assert.rejects(() => gw.call('run_command', { device: 'neon', command: `cat ${d}/codex-home/auth.json` }, { user: 'opencode', class: 'local' }), /secret/);

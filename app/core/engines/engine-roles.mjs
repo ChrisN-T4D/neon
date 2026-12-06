@@ -15,14 +15,14 @@ import { localModel } from '../config/index.mjs';
 // a role on the local model is never picked by a job word, on any surface, and a card default on it is ignored. The seeded "local helper" role has no jobs; it is listed so Settings shows what the other roles call (ask27b). A saved table that still
 // gives it jobs is not rewritten: the rule is applied when work is matched (matchRole, resolveRole), so such a file keeps working.
 //
-// What a role can never do (privacy rules the table does not relax):
-//   - student-data work stays on the private (local) model whatever the table says (resolveRole);
-//   - a role that takes student-data jobs and points at a cloud engine is refused when saved (validateConfig);
+// What a role can never do (rules the table does not relax):
+//   - work the user marked private (/student, a private segment or project, a file set to private) stays on the private (local) model whatever
+//     the table says (resolveRole). Nothing is guessed from the words of the work or the name of a job;
 //   - an engine that is unavailable is reported, never replaced by a cloud one (callers: router.mjs, card-gate.mjs).
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isValidModelName } from './runners/types.mjs';
-import { classify, detectJobs, hardWhy, looksStudent, mentionsJob, normJob, studentFlag, studentMarker } from '../chat/jobs.mjs';
+import { classify, detectJobs, hardWhy, mentionsJob, normJob, studentFlag } from '../chat/jobs.mjs';
 
 export const ENGINES = ['claude', 'codex', 'opencode', 'qwen', 'agy'];
 export const ENGINE_LABEL = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode', qwen: 'Qwen', agy: 'Antigravity' };
@@ -43,9 +43,7 @@ export const routeLine = ({ role, engine, model, reason }) => `${role} → ${eng
 
 // ---- validation ----
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/;
-const STUDENT_JOB = /\b(students?|grading|grades?|gradebook|ferpa|roster)\b/i;
 const hasControl = (s) => [...s].some((c) => c.charCodeAt(0) < 32);
-export const jobsTouchStudent = (jobs) => (jobs ?? []).find((j) => STUDENT_JOB.test(j)) ?? null;
 
 function checkModel(label, engine, model, errors) {
   if (!model) return;
@@ -80,8 +78,6 @@ export function validateConfig(input) {
     if (jobs.length > 30) errors.push(`Role '${name}': at most 30 jobs.`);
     const description = typeof r.description === 'string' ? r.description.trim() : '';
     if (description.length > 400) errors.push(`Role '${name}': the description is over 400 characters.`);
-    const stud = jobsTouchStudent(jobs);
-    if (stud && ENGINES.includes(engine) && engineClass(engine, model) !== 'local') errors.push(`Role '${name}' takes student-data work (job '${stud}') but its engine is ${ENGINE_LABEL[engine]} (${modelLabel(engine, model)}), which is cloud. Student data stays on the private local model: point this role at OpenCode on a local model, or remove that job.`);
     roles.push({ name, engine: ENGINES.includes(engine) ? engine : '', model, jobs: jobs.slice(0, 30), description: description.slice(0, 400) });
   }
   const defaults = {};
@@ -170,7 +166,7 @@ export function effectiveView(config, status = {}) {
 // the job's own words simply appear in it. Unassigned roles are skipped.
 // The local model is a HELPER, not an owner: a role on the local model is never picked by a job word, on any surface, whatever the saved table says
 // (allowLocal exists for callers that only DESCRIBE a table; routing never passes it). The orchestrator and the designer own the work and hand the local model bounded grunt work themselves (ask27b). A skipped role is
-// reported in `helper` (the first whose job matched) so the caller can say why. What still reaches the local model: student data (resolveRole), an
+// reported in `helper` (the first whose job matched) so the caller can say why. What still reaches the local model: work marked private (resolveRole), an
 // explicit pick (the chat picker, `agent` on a card start, an agent chosen on the card) and the chat's own default engine if the user sets it.
 export function matchRole(text, config, { allowLocal = false } = {}) {
   const kinds = detectJobs(text);
@@ -191,10 +187,10 @@ export const ownerRole = (config) => config.roles.find((r) => r.name.toLowerCase
 
 // Pure. Decides the ROLE for a piece of work; explicit picks, the cloud flag and availability are the caller's (they differ for chat and cards).
 // Returns { role, engine, model, klass, source: 'student' | 'role' | 'default', reason, job? }. engine 'auto' = the surface default says "decide as before".
-// cleared: the user was asked about this message and said it holds no student data, so only their own [student] mark still counts.
-export function resolveRole({ surface = 'chat', text = '', config = defaultConfig(), student = false, cleared = false }) {
-  if (student || (surface === 'chat' ? (cleared ? studentFlag(text) : studentMarker(text)) : looksStudent(text))) {
-    return { role: 'private', engine: LOCAL_AGENT, model: LOCAL_MODEL, klass: 'local', source: 'student', reason: 'student data stays on the private model; the role table cannot move it' };
+// student: the caller already knows this work is private (a private segment, project or file). Otherwise only the user's own mark in the text counts.
+export function resolveRole({ surface = 'chat', text = '', config = defaultConfig(), student = false }) {
+  if (student || studentFlag(text)) {
+    return { role: 'private', engine: LOCAL_AGENT, model: LOCAL_MODEL, klass: 'local', source: 'student', reason: 'you marked this private, so it stays on the private model; the role table cannot move it' };
   }
   const m = matchRole(text, config), hard = classify(text) === 'hard';
   const helperNote = m.helper ? `${m.helper.role} (${m.helper.job}) runs on the local model, which helps and owns no ${surface === 'card' ? 'cards' : 'work'}` : '';

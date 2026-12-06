@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { createAutoReview, hardRule, summarize, scriptsOf } from '../core/policy/auto-review.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+secretMarksForFile({ home: '/home/neon' });
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'autorev-'));
 const rows = (f) => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);

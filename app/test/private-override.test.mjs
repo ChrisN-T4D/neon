@@ -1,5 +1,5 @@
-// The way out of a private-data block (core/policy/overrides.mjs, gateway.mjs, chat/asks.mjs, chat/student-ask.mjs), and the two holes closed with it:
-// engine arguments could carry the override mark themselves, and a recursive search walked into private folders for cloud engines.
+// Path/Nextcloud-folder privacy walls are removed (privacy is opt-in via Private mode, local projects, private uploads, and Settings > Connections).
+// Tests verify the new open-path behavior, internal flag stripping, override helpers (exceptionLine, mayRemember, overrideSaid), and override card settlement.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,9 +9,8 @@ import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { createRulesStore } from '../core/policy/rules-store.mjs';
 import { setExtraRules, isStudentPath } from '../core/policy/policy.mjs';
-import { dropPrivate, exceptionLine, isGradingRecords, overrideSaid } from '../core/policy/overrides.mjs';
-import { isNcListable, isNcStudent, ncSafePaths, ncStudentFolders } from '../core/gateway/nextcloud-policy.mjs';
-import { studentQuestion } from '../core/chat/student-ask.mjs';
+import { dropPrivate, exceptionLine, mayRemember, overrideSaid } from '../core/policy/overrides.mjs';
+import { isNcListable, isNcStudent, ncHolds, ncStudentFolders } from '../core/gateway/nextcloud-policy.mjs';
 import { resolveRole } from '../core/engines/engine-roles.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
@@ -41,84 +40,83 @@ function boot(t) {
     run: (o, _w, opts) => gateway.executeApproved(o.tool, o.args, o.caller, opts),
   } } }) });
   gateway = createGateway({ devices, ha: null, upstreams: {}, asks, home: '/home/owner', nextcloud, rules, ncFiles });
-  return { dir, gateway, asks, rules, reads, ncCalls, ncFiles };
+  const raiseOverride = (tool, args, who) => asks.buildApproval({ type: 'gateway_call', args: { tool, args: { ...args, studentOverride: true }, caller: who, say: null } }, who);
+  return { dir, gateway, asks, rules, reads, ncCalls, ncFiles, raiseOverride };
 }
 
-test('an engine cannot put the override mark on its own call', async (t) => {
+test('an engine cannot smuggle internal override marks onto a tool call', async (t) => {
   const s = boot(t);
-  const r = await s.gateway.call('read_file', { device: 'host', path: '/home/owner/students/roster.csv', studentOverride: true }, cloud);
+  s.rules.save({ delta: { toolAsk: { add: ['read_file', 'nc_cat'] } } });
+  const r = await s.gateway.call('read_file', { device: 'host', path: '/home/owner/students/roster.csv', studentOverride: true, permAsk: true }, cloud);
   assert.ok(r.ev, 'still a card'); assert.deepEqual(s.reads, []);
+  assert.equal(s.asks.items[r.ev.data.askId].args.args.studentOverride, undefined);
+  assert.equal(s.asks.items[r.ev.data.askId].args.args.permAsk, undefined);
+  assert.equal(s.asks.privateCard('main'), null);
   s.asks.release('codex');
   const nc = await s.gateway.call('nc_cat', { path: '/Private/a.csv', studentOverride: true }, { user: 'claude', class: 'cloud' });
   assert.ok(nc.ev, 'Nextcloud too'); assert.deepEqual(s.ncCalls, []);
+  assert.equal(s.asks.items[nc.ev.data.askId].args.args.studentOverride, undefined);
+  assert.equal(s.asks.privateCard('main'), null);
 });
 
-test('recursive results from private folders are left out for cloud engines only', async (t) => {
+test('path privacy walls are removed: search_files, find_files, and dropPrivate return full results for cloud and local', async (t) => {
   const s = boot(t);
   const r = await s.gateway.call('search_files', { device: 'host', path: '/home/owner', pattern: 'hello' }, cloud);
-  assert.doesNotMatch(r.text, /roster/); assert.match(r.text, /notes\/b\.md/); assert.match(r.text, /1 line from private folders left out/);
+  assert.match(r.text, /roster/); assert.match(r.text, /notes\/b\.md/); assert.doesNotMatch(r.text, /left out/);
   const f = await s.gateway.call('find_files', { device: 'host', path: '/home/owner' }, cloud);
-  assert.doesNotMatch(f.text, /roster/);
+  assert.match(f.text, /roster/);
   const l = await s.gateway.call('find_files', { device: 'host', path: '/home/owner' }, { user: 'opencode', class: 'local' });
   assert.match(l.text, /roster/);
   assert.equal(dropPrivate('(no matches)', '/home/owner', 'cloud', 'search'), '(no matches)');
+  assert.equal(dropPrivate('students/roster.csv:2: hello', '/home/owner', 'cloud', 'search'), 'students/roster.csv:2: hello');
 });
 
-test('a search that waited on a card for another reason is filtered too; an override card for the private folder itself is not', async (t) => {
+test('a search that waited on a toolAsk card returns full results once approved', async (t) => {
   const s = boot(t);
   s.rules.save({ delta: { toolAsk: { add: ['search_files'] } } });
   const r = await s.gateway.call('search_files', { device: 'host', path: '/home/owner', pattern: 'hello' }, cloud);
   const done = await s.asks.answer(r.ev.data.askId, { choice: 'Approve' }, 'owner');
-  assert.doesNotMatch(done.followUp, /roster/); assert.match(done.followUp, /left out/);
-  s.asks.release('codex');
-  const o = await s.gateway.call('search_files', { device: 'host', path: '/home/owner/students', pattern: 'hello' }, cloud);
-  const ok = await s.asks.answer(o.ev.data.askId, { choice: 'Approve' }, 'owner');
-  assert.match(ok.followUp, /notes\/b\.md/); assert.doesNotMatch(ok.followUp, /left out/);
+  assert.match(done.followUp, /roster/); assert.match(done.followUp, /notes\/b\.md/); assert.doesNotMatch(done.followUp, /left out/);
 });
 
-test('"Always" on a card remembers the path, and the next call needs no card', async (t) => {
+test('studentPaths rule list is removed and file paths open directly without a privacy card', async (t) => {
   const s = boot(t), path = '/home/owner/workspace/nextcloud/syllabus.md';
-  s.rules.save({ delta: { studentPaths: { add: ['re:(^|[\\\\/])nextcloud([\\\\/]|$)'] } } });
-  const r = await s.gateway.call('read_file', { device: 'host', path }, cloud);
-  assert.deepEqual(r.ev.data.options, ['Approve', 'Always: not student data', 'Deny']);
-  const done = await s.asks.answer(r.ev.data.askId, { choice: 'Alt' }, 'owner');
-  assert.equal(done.event.data.outcome, 'done', JSON.stringify(done.event.data));
-  assert.match(done.event.data.text, /Always/);
+  assert.throws(() => s.rules.save({ delta: { studentPaths: { add: ['~/students'], remove: [] } } }), /Unknown list "studentPaths"/);
   assert.equal(isStudentPath(path), false);
-  assert.equal(isStudentPath('/home/owner/workspace/nextcloud/other.md'), true, 'only what was on the card');
-  const again = await s.gateway.call('read_file', { device: 'host', path }, cloud);
-  assert.equal(again.ev, undefined); assert.equal(s.reads.length, 2);
-});
-
-test('plain Approve allows once and remembers nothing', async (t) => {
-  const s = boot(t), path = '/home/owner/students/one.txt';
+  assert.equal(isStudentPath('/home/owner/students/one.txt'), false);
   const r = await s.gateway.call('read_file', { device: 'host', path }, cloud);
-  await s.asks.answer(r.ev.data.askId, { choice: 'Approve' }, 'owner');
-  assert.equal(isStudentPath(path), true);
+  assert.equal(r.ev, undefined); assert.deepEqual(s.reads, [path]);
 });
 
-test('grading records and whole home folders get no one-tap "always"', async (t) => {
-  const s = boot(t);
-  const r = await s.gateway.call('read_file', { device: 'host', path: '/home/owner/grader-engine/grading/marks.csv' }, cloud);
+test('plain Approve on a toolAsk card allows once and remembers nothing', async (t) => {
+  const s = boot(t), path = '/home/owner/students/one.txt';
+  s.rules.save({ delta: { toolAsk: { add: ['read_file'] } } });
+  const r = await s.gateway.call('read_file', { device: 'host', path }, cloud);
   assert.deepEqual(r.ev.data.options, ['Approve', 'Deny']);
-  await assert.rejects(s.asks.answer(r.ev.data.askId, { choice: 'Alt' }, 'owner'), /Approve or Deny/);
+  await s.asks.answer(r.ev.data.askId, { choice: 'Approve' }, 'owner');
+  assert.deepEqual(s.reads, [path]);
+  s.asks.release('codex');
+  const again = await s.gateway.call('read_file', { device: 'host', path }, cloud);
+  assert.ok(again.ev, 'still asks next time');
+});
+
+test('Neon\'s own data folder and whole home folders are rejected by exceptionLine and mayRemember', () => {
   assert.equal(exceptionLine('/home/owner'), null);
   assert.equal(exceptionLine('students/x'), null);
-  assert.equal(isGradingRecords('/Student datasets/x'), true);
+  assert.equal(mayRemember('/home/owner/.local/share/neon/chats'), false);
+  assert.equal(mayRemember('/home/owner/grading/marks.csv'), true);
 });
 
-test('Nextcloud: a file inside a private folder can be marked for good; the folder itself only for listing', async (t) => {
+test('Nextcloud folder privacy walls are removed: folders are listable and open by default', async (t) => {
   const s = boot(t);
-  // The wall reads the real list, so use a folder the default list holds.
-  s.ncFiles.folders = ncStudentFolders();
-  const top = s.ncFiles.folders[0];
-  const r = await s.gateway.call('nc_ls', { path: top }, cloud);
-  assert.deepEqual(r.ev.data.options, ['Approve', 'Always allow listing (names only)', 'Deny']);
-  await s.asks.answer(r.ev.data.askId, { choice: 'Alt' }, 'owner');
-  const safe = ncSafePaths(s.ncFiles.safeFile);
-  assert.equal(isNcListable(top, [top], safe), true);
-  assert.equal(isNcStudent(`${top}/a.pdf`, [top], safe), true, 'contents stay private');
-  assert.equal(isNcStudent(top, [top], safe), true);
+  assert.deepEqual(ncStudentFolders(), []);
+  assert.equal(isNcListable('/Private'), true);
+  assert.equal(isNcStudent('/Private/a.pdf'), false);
+  assert.deepEqual(ncHolds('/Private'), []);
+  const r = await s.gateway.call('nc_ls', { path: '/Private' }, cloud);
+  assert.equal(r.ev, undefined);
+  assert.equal(r.text, 'listing');
+  assert.deepEqual(s.ncCalls, [['ls', '/Private']]);
 });
 
 test('the override can be typed, but only as an override', () => {
@@ -130,22 +128,15 @@ test('the override can be typed, but only as an override', () => {
 test('the newest waiting override card of a conversation is found, and no other kind', async (t) => {
   const s = boot(t);
   assert.equal(s.asks.privateCard('main'), null);
-  const r = await s.gateway.call('read_file', { device: 'host', path: '/home/owner/students/two.txt' }, cloud);
-  assert.equal(s.asks.privateCard('main').id, r.ev.data.askId);
+  const ev = await s.raiseOverride('read_file', { device: 'host', path: '/home/owner/students/two.txt' }, cloud);
+  assert.equal(s.asks.privateCard('main').id, ev.data.askId);
   assert.equal(s.asks.privateCard('proj-neon'), null);
 });
 
-test('a guess is asked about; the user\'s own mark is not', () => {
-  assert.equal(studentQuestion({ text: 'does FERPA apply to this IRB?' }).why, 'words');
-  assert.equal(studentQuestion({ text: 'does FERPA apply?', runner: 'claude-code', klass: 'cloud' }), null);
-  assert.equal(studentQuestion({ text: '[student] FERPA' }), null);
-  assert.equal(studentQuestion({ text: 'read it', files: [{ name: 'irb.docx', student: true }] }).why, 'files');
-  assert.equal(studentQuestion({ text: 'read it', files: [{ name: 'irb.docx', student: true, decided: true }] }), null);
-  assert.equal(studentQuestion({ text: 'read it', files: [{ name: 'a.png', student: false }] }), null);
-  assert.equal(studentQuestion({ text: 'FERPA', marked: true }), null);
-  assert.equal(resolveRole({ text: 'does FERPA apply?' }).source, 'student');
-  assert.notEqual(resolveRole({ text: 'does FERPA apply?', cleared: true }).source, 'student');
-  assert.equal(resolveRole({ text: '#student does FERPA apply?', cleared: true }).source, 'student');
+test('nothing is guessed: a question about FERPA is not private, the user\'s own #student mark is', () => {
+  assert.notEqual(resolveRole({ text: 'does FERPA apply to this IRB?' }).source, 'student');
+  assert.notEqual(resolveRole({ text: 'read the grades in the gradebook' }).source, 'student');
+  assert.equal(resolveRole({ text: '#student does FERPA apply?' }).source, 'student');
 });
 
 test('"override" typed in the chat or said to the phone settles the waiting read card; a command card is not approved by voice', async (t) => {
@@ -159,20 +150,20 @@ test('"override" typed in the chat or said to the phone settles the waiting read
   t.after(() => { srv.closeAllConnections(); srv.close(); rmSync(dir, { recursive: true, force: true }); });
   const post = (tok, path, body) => fetch(`http://127.0.0.1:${srv.address().port}${path}`, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, text: await r.text() }));
 
-  await s.gateway.call('read_file', { device: 'host', path: '/home/owner/students/a.txt' }, CLAUDE);
+  await s.raiseOverride('read_file', { device: 'host', path: '/home/owner/students/a.txt' }, CLAUDE);
   const typed = await post('ui', '/chat/send', { text: "override, it doesn't have student data" });
   assert.equal(typed.status, 202, typed.text); assert.match(typed.text, /allowed this once/);
   assert.deepEqual(s.reads, ['/home/owner/students/a.txt']);
   await new Promise((r) => setTimeout(r, 60));
 
   s.asks.release('claude');
-  await s.gateway.call('read_file', { device: 'host', path: '/home/owner/students/b.txt' }, CLAUDE);
+  await s.raiseOverride('read_file', { device: 'host', path: '/home/owner/students/b.txt' }, CLAUDE);
   const said = await post('ph', '/phone/ask', { text: 'Override.' });
   assert.equal(said.status, 200, said.text); assert.match(said.text, /allowed once: Read host:.*b\.txt/); assert.match(said.text, /got it/);
   assert.equal(s.reads.length, 2);
 
   s.asks.release('claude');
-  await s.gateway.call('delete_file', { device: 'host', path: '/home/owner/students/c.txt' }, CLAUDE);
+  await s.raiseOverride('delete_file', { device: 'host', path: '/home/owner/students/c.txt' }, CLAUDE);
   const no = await post('ph', '/phone/ask', { text: 'override' });
   assert.match(no.text, /approve it on the screen/);
   assert.equal(s.asks.open().length, 1);

@@ -78,7 +78,7 @@
         <button id="pl-save" type="button" class="primary" disabled>Saved</button>
       </div>
     </header>
-    <p class="lede">How Neon handles a message: chat, a brainstorm, a quick fix, or a full job that ships. <span id="pl-how"></span> Grey boxes with a lock are safety steps: you can tune them but not remove them. The student-data and secrets walls aren't here: they aren't settings.</p>
+    <p class="lede">How Neon handles a message: chat, a brainstorm, a quick fix, or a full job that ships. <span id="pl-how"></span> Grey boxes with a lock are safety steps: you can tune them but not remove them. The privacy and secrets walls aren't here.</p>
     <div class="work">
       <section class="canvas-wrap" aria-label="Pipeline">
         <div class="canvas" id="pl-canvas" tabindex="0" aria-label="Pipeline canvas. Arrow keys move the selected box.">
@@ -91,7 +91,7 @@
         <div class="legend">
           <span class="maponly">${line('var(--muted)')}Flow</span><span class="maponly">${line('var(--agent)')}Hand-off to a worker</span><span class="maponly">${line('var(--agent)', '6 4')}Fallback</span>
           <span class="maponly">${line('var(--bad)', '4 4')}Failed step goes back</span><span class="maponly">${line('var(--accent)', '6 4')}Switches lane</span><span class="maponly">${line('var(--muted)', '2 4')}Only when you ask</span>
-          <span><span class="where local">Local</span>may see student data</span><span><span class="where cloud">Cloud</span>never sees it</span>
+          <span><span class="where local">Local</span>may see private data</span><span><span class="where cloud">Cloud</span>never sees it</span>
         </div>
       </section>
       <aside class="side"><div class="panel issues" id="pl-issues" aria-live="polite"></div><div class="panel" id="pl-insp"></div></aside>
@@ -246,7 +246,7 @@
       let h = `<p class="about">${esc(ABOUT[rid] ?? (r.worker ? 'A worker role: Execute hands it the step kinds ticked below.' : ''))}</p>`;
       if (isWorker(rid)) h += field('f-name', 'Name', `<input type="text" id="f-name" value="${esc(r.name)}" maxlength="40">`);
       h += field('f-engine', 'Engine', dropdown('f-engine', Object.entries(ENGINES).map(([k, v]) => [k, v.label + (v.down ? ` (${v.down})` : '')]), r.engine),
-        `${e.cls === 'local' ? 'Runs on this machine and may see student data.' : 'A cloud service. Student data never goes to it.'} ${e.kind === 'text' ? 'Works as a text worker: it returns files and Neon writes them.' : 'Works as an agent with fenced tools.'}`);
+        `${e.cls === 'local' ? 'Runs on this machine and may see private data.' : 'A cloud service. Private data never goes to it.'} ${e.kind === 'text' ? 'Works as a text worker: it returns files and Neon writes them.' : 'Works as an agent with fenced tools.'}`);
       h += field('f-model', 'Model', dropdown('f-model', e.models.map((m) => [m, modelName(m)]), r.model));
       if (e.models.length > 1) h += field('f-standin', 'When this model is out of quota, use', dropdown('f-standin', [['', 'No stand-in: wait'], ...e.models.filter((m) => m !== r.model).map((m) => [m, modelName(m)])], r.standin || ''));
       if (isWorker(rid) || rid === 'fixer') {
@@ -270,7 +270,7 @@
     function inspectorHTML(n) {
       const head = (t, locked) => `<div class="ihead"><span class="ico" aria-hidden="true">${ICON[n.icon]}</span><h2 id="pl-insp-title">${esc(t)}</h2>${locked ? '<span class="pl-chip">Safety step</span>' : ''}<button type="button" class="close" data-close>Done</button></div>`;
       switch (n.id) {
-        case 'msg': return head('Chat message', true) + '<p class="about">Anything you send Neon starts here.</p>' + lockline('<code>/job</code> and <code>/fix</code> skip the decider: you pick the lane.') + lockline('Messages that touch student data stay on local roles the whole way through.');
+        case 'msg': return head('Chat message', true) + '<p class="about">Anything you send Neon starts here.</p>' + lockline('<code>/job</code> and <code>/fix</code> skip the decider: you pick the lane.') + lockline('Private messages stay on local roles the whole way through.');
         case 'intake': return head('Intake') + roleFields('decider') + lockline('It answers from a fixed menu: chat, brainstorm, quick fix, job, or not sure. Between a fix and a job it picks the fix, because the scope check turns a big one into a job.') + lockline('It runs in shadow for now: it decides, but nothing acts on it until it has proved accurate on your own messages.');
         case 'brain': return head('Brainstorm') + roleFields('thinker') + lockline('Read-only: it can read repos, the vault and the web, but it can’t change files or run commands.') + lockline('Say “build it” or “let’s do it” and Neon asks first: Build it (sized at the scope check), Build it as a job, or Keep brainstorming. It never switches on its own.');
         case 'panel': return head('Panel') + '<p class="about">Other models that answer the same question side by side, only when you ask.</p>'

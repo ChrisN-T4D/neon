@@ -21,7 +21,7 @@ const CHOICES = { // the buttons on each kind of card, and the runner's choice e
   budget: [['Add more and continue', 'more'], ['Re-plan the rest to fit', 'replan'], ['Stop here', 'stop']], // "Add …" says how much (labelsFor)
   lane: [['Make it a job', 'job'], ['Quick fix', 'fix'], ['Brainstorm it', 'brainstorm'], ['Just chat', 'chat']], // live intake, when the decider isn't sure
   handoff: [['Start it', 'start'], ['Not now', 'not_now']], // hand_off: the chat engine proposes, only this tap starts it
-  private: [['Keep it on local models', 'local'], ['No student data: this job', 'once'], ['No student data: always for this repo', 'always'], ['Cancel', 'cancel']],
+  private: [['Keep it on local models', 'local'], ['Not private: this job', 'once'], ['Not private: always for this repo', 'always'], ['Cancel', 'cancel']],
 };
 const cut = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const short = (id) => String(id).replace(/^job-/, '');
@@ -107,7 +107,7 @@ const labelsFor = (kind, choices, lane, data = {}) => {
   }
   return (CHOICES[kind] ?? []).filter(([, v]) => !choices || choices.includes(v)).map(([label, v]) => [kind === 'permissions' && data.step && v === 'approve' ? 'Approve and continue' : kind === 'permissions' && data.step && v === 'change' ? 'No, find another way' : kind === 'blocked' && v === 'retry' && data.asked ? 'Carry on as planned' : kind === 'blocked' && v === 'replan' ? (lane === 'fix' ? 'Make it a job' : data.whole ? 'Re-plan around it' : label) : kind === 'budget' && v === 'more' ? (data.kind === 'hours' ? 'Add an hour and continue' : `Add ${data.add ?? 5} runs and continue`) : label, v]);
 };
-const STATE_TEXT = { new: 'starting', starting: 'starting in Herdr', awaiting_repo_card: 'waiting for you to pick a repo', awaiting_private_card: 'waiting for you to say whether its repo holds student data', working: 'working in Herdr', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
+const STATE_TEXT = { new: 'starting', starting: 'starting in Herdr', awaiting_repo_card: 'waiting for you to pick a repo', awaiting_private_card: 'waiting for you to say whether its repo is private', working: 'working in Herdr', planning: 'being planned', awaiting_plan_card: 'waiting for you to approve its plan', awaiting_permissions_card: 'waiting for you to approve its permissions', executing: 'running', replanning: 'having a step re-planned', awaiting_delta_card: 'waiting for you to approve a plan change', awaiting_budget_card: 'waiting for you: it is out of budget', awaiting_merge_card: 'done, waiting for you to clear the way to merge it',
   accepting: 'in final checks and sign-off', awaiting_ship_card: 'waiting for your OK to ship', shipping: 'shipping', blocked: 'stuck, waiting on a card', scoping: 'being sized', fixing: 'being made', fix_checking: 'in checks', fix_reviewing: 'in review',
   awaiting_diff_card: 'waiting for you to look at its diff', done: 'done', failed: 'failed', cancelled: 'cancelled', stopped: 'stopped' };
 export const stateText = (s) => STATE_TEXT[s] ?? String(s).replace(/_/g, ' ');
@@ -149,7 +149,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       case 'plan': return {
         question: cut(`Plan for job ${j}: ${data.goal}`, 400),
         details: [...(data.from ? [`Picks up job ${short(data.from)}, which ended unfinished.`] : []), ...(data.redo ? [cut(`New plan because: ${data.redo.why}${data.redo.note ? ` Note: ${data.redo.note}` : ''}`, 500)] : []),
-          `Repo: ${data.repo}${data.local ? ' (touches student data: local models only)' : ''}`,
+          `Repo: ${data.repo}${data.local ? ' (private: local models only)' : ''}`,
           ...data.steps.map((s, i) => cut(`${i + 1}. ${s.title} — ${roleText(job, s.role)}, ${KIND_LABELS[s.kind] ?? s.kind}${s.files?.length ? `; files: ${s.files.join(', ')}` : ''}; checks: ${s.checks.map((c) => (c.type === 'command' ? c.run : c.type)).join(', ')}${s.review ? '; reviewed' : ''}`, 500)),
           ...(data.final_checks?.length ? [cut(`Done means: ${data.final_checks.map((c) => c.run).join(', ')}`, 600)] : []),
           ...(data.scope?.length ? [cut(`Works in: ${data.scope.join(', ')}`, 400)] : []),
@@ -159,9 +159,9 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
           ...(data.pacing?.warnings?.length ? data.pacing.warnings.map((w) => cut(`Pacing warning: ${w}`, 400)) : []),
           'Approving lets Neon adjust the steps as the job goes, inside where it works and with the programs this plan already runs; each change shows here. Going further, or changing what "done" means, asks you again. To change the plan now, type what should change.'] };
       case 'permissions': return permissionsCard(j, data);
-      case 'private': return { question: cut(`Is there student data in ${data.repo}? Job ${j} is waiting.`, 400),
-        details: [cut(`What: ${data.goal ?? job.request.text}`, 400), `The repo's path matches your private-data rules, which is only a guess from the name.`,
-          'Keep it on local models: nothing goes to a cloud model. No student data: the job runs as usual; "always" also stops asking for this repo (take it back in Settings > Gateway rules).'] };
+      case 'private': return { question: cut(`Is ${data.repo} private? Job ${j} is waiting.`, 400),
+        details: [cut(`What: ${data.goal ?? job.request.text}`, 400), `The repo's path matches your private-data list.`,
+          'Keep it on local models: nothing goes to a cloud model. Not private: the job runs as usual; "always" also stops asking for this repo (take it back in Settings > Gateway rules).'] };
       case 'adjust': return { question: cut(`Job ${j} wants to change its plan: ${data.reason ?? ''}`, 400),
         details: [...(data.why ?? []).map((w) => cut(w, 300)), ...(data.ops ? [cut(`Then: ${data.ops}`, 300)] : []),
           ...(data.paths?.length ? [cut(`Would also work in: ${data.paths.join(', ')}`, 300)] : []), ...(data.commands?.length ? [cut(`Would also run: ${data.commands.join(' | ')}`, 400)] : []),
@@ -286,7 +286,7 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
       return askId;
     },
     isCard: (askId) => open.has(askId) || /^pcard-/.test(String(askId)),
-    // The newest "is there student data in this repo?" card of one conversation, and the owner TYPING the override for it (server/routes/chat.mjs).
+    // The newest "is this repo private?" card of one conversation, and the owner TYPING the override for it (server/routes/chat.mjs).
     privateCard: (session = 'main') => [...open].reverse().find(([, c]) => c.kind === 'private' && (c.session ?? 'main') === session)?.[0] ?? null,
     override(askId, always, user) { return this.answer(askId, { choice: CHOICES.private[always ? 2 : 1][0] }, user); },
     // A card answered somewhere else (/pipeline/jobs): close it in the chat too, showing what was chosen.
@@ -295,12 +295,12 @@ export function createPipelineChat({ publish, control, store, now = () => Date.n
     retire(askId, why) { if (!open.has(askId) && !/^pcard-/.test(String(askId))) return; const c = open.get(askId); open.delete(askId); publish(c?.session ?? 'main', ev('ask.answer', { askId, text: why, outcome: 'answered' }, { id: `ans-${askId}`, dataClass: classOf(c) })); },
     // ports.progress: a job changed. { type: 'state', from, to } | { type: 'promoted', reason } | { type: 'step' }.
     progress(job, change) {
-      const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local, job }); // a student-data job's lines stay marked; they go where the job's cards go
+      const j = short(job.id), say = (text) => sayAs(text, { local: !!job.local, job }); // a private job's lines stay marked; they go where the job's cards go
       if (change.type === 'herdr-blocked') { say(`Job ${j} needs attention in Herdr (${change.pane?.agent ?? 'agent'} is blocked). Open the project's Terminal pane to answer, or tell me here what to send.${!job.local && change.snippet ? `\n${cut(change.snippet, 360)}` : ''}`); return; }
       if (change.type === 'card-retired') { this.retire(change.card, change.why ?? 'Shown again below (Neon restarted).'); return; }
       if (change.type === 'amended') { showRow(job); say(cut(`Job ${j}, plan v${change.version}: ${change.ops}, because ${change.reason}`, 700)); return; }
       if (change.type === 'lead-switched') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j}: ${change.from} isn't leading this build (${cut(change.why, 300)}), so ${change.to} leads it.`); return; }
-      if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which is behind the student-data wall, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
+      if (change.type === 'went-local') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j} works in ${change.repo}, which matches your private-data list, so it now runs on local models only: they plan, do and check it. Nothing goes to a cloud model.`); return; }
       if (change.type === 'promoted') { say(`Fix ${j} is bigger than a quick fix (${change.reason}), so it becomes a job. Planning it with ${roleText(job, 'orchestrator')}.`); return; }
       if (change.type === 'step') { showRow(job); return; }
       if (change.type === 'report-checking') { say(`${job.lane === 'fix' ? 'Fix' : 'Job'} ${j}: the builder has reported. A second model is checking that against the changes; the Ship card opens when it's done.`); return; }

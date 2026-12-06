@@ -1,7 +1,7 @@
 // A second model checks a Herdr build's report against what actually changed. The report is the lead's own account; this is a
 // different run, usually a different model, reading the request, that account and the diff, saying which "done" claims the changes
 // don't bear out and which parts of the request the report leaves out. Neon gathers the changes itself, the checking run gets no
-// gateway tools, and what it disputes counts as not finished (herdr-report.mjs). Student-data work is checked by the local model
+// gateway tools, and what it disputes counts as not finished (herdr-report.mjs). Private work is checked by the local model
 // only. It sees nothing outside the diff, so claims about running, deploying or looking something up come back "cannot_tell".
 // A check that fails does not block the job; the card says it was not checked.
 import { createHash, randomBytes } from 'node:crypto';
@@ -20,9 +20,9 @@ const clip = (v, n) => { const s = redact(String(v ?? '')).replace(/\s+/g, ' ').
 const plain = (s) => String(s ?? '').toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim();
 
 export const claimsDone = (report) => !!report?.asked?.some((a) => a.status === 'done');
-// When a job that is not itself marked student-data changed files that count as it, its cards are ordinary ones a cloud model
+// When a job that is not itself marked private changed files that count as private, its cards are ordinary ones a cloud model
 // can read. So the verdicts are kept and everything the checking model wrote from those files in its own words is withheld.
-const WITHHELD = 'the explanation is withheld because changed files count as student data';
+const WITHHELD = 'the explanation is withheld because changed files count as private';
 const withhold = ({ unsupported, unverified, missing }, cut) => ({
   unsupported: unsupported.map((u) => ({ ...u, why: WITHHELD })), unverified: unverified.map((u) => ({ ...u, why: WITHHELD })),
   missing: missing.map((m) => ({ ...m, what: m.words })), maybe: [], cut: cut.length ? [`${cut.length} changed files`] : [],
@@ -210,7 +210,7 @@ export function createReportReviewer({ config, quota = null, text = null, agent 
         log(`report check ${job.id}: ${failed.at(-1)}`);
       }
       const why = [...failed, ...skipped].join('; ') || 'no model was available';
-      return done({ status: 'not_checked', why: clip(student ? `this is student-data work, so only the local model may check it: ${why}` : why, 500) });
+      return done({ status: 'not_checked', why: clip(student ? `this is private work, so only the local model may check it: ${why}` : why, 500) });
     },
   };
 }

@@ -93,7 +93,7 @@ test('the private note: jobs that matter now, no student-data text, nothing when
   const note = jobsNote(w.control);
   assert.match(note, /^\[Neon pipeline, private\. Jobs right now:/);
   assert.match(note, new RegExp(`- Job ${id.slice(4)} "Open Neon to the internet behind two-factor": stuck, waiting on a card \\(Neon couldn't make the job's working copy`));
-  assert.match(note, /\(touches student data\): being planned/); assert.doesNotMatch(note, /grade the essays/);
+  assert.match(note, /\(private\): being planned/); assert.doesNotMatch(note, /grade the essays/);
   assert.match(note, /use pipeline_jobs \(steer, ready, replan, restart, or cancel\)/);
   assert.ok(note.length < 2400, 'it fits the engine note');
   await w.control.cancel(id); await w.control.settled(id);

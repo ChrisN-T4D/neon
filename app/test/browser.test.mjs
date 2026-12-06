@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createBrowser, launchChromium } from '../core/gateway/browser.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { isPrivateSite, setPrivateSites } from '../core/policy/policy.mjs';
 
 const have = existsSync(`${homedir()}/.cache/ms-playwright/chromium_headless_shell-1248`);
 test('a real headless browser: snapshot, click, type, password refusal, blocked sub-requests, lab approval', { skip: !have, timeout: 90000 }, async (t) => {
@@ -36,9 +37,15 @@ test('a real headless browser: snapshot, click, type, password refusal, blocked 
   assert.equal(await b.close('s3'), true);
 });
 
-test('the gateway tool: public opens directly, a lab address raises a card, student names raise an override card for cloud, a refused address is explained', async () => {
+test('the gateway tool: public opens directly, a lab address raises a card, the own Nextcloud site is refused for cloud when restricted, a refused address is explained', async (t) => {
+  t.after(() => setPrivateSites([]));
   const opened = [];
-  const fake = { classifyUrl: async (u) => (u.includes('lab') ? 'lab' : u.includes('8791') ? 'refused' : 'public'), open: async (u, s, o) => { opened.push({ u, s, o }); return `Title: T\nURL: ${u}\n\nbody\n\nControls (use these numbers):\n[1] link "x"`; }, close: async () => true };
+  const fake = {
+    classifyUrl: async (u) => (u.includes('lab') ? 'lab' : u.includes('8791') ? 'refused' : 'public'),
+    reach: async (u) => (isPrivateSite(u) ? 'own' : u.includes('lab') ? 'lab' : 'public'),
+    open: async (u, s, o) => { opened.push({ u, s, o }); return `Title: T\nURL: ${u}\n\nbody\n\nControls (use these numbers):\n[1] link "x"`; },
+    close: async () => true,
+  };
   let gw; const asks = new Asks({ dir: mkdtempSync(join(tmpdir(), 'gwbr-')), executor: createExecutor({ actions: {}, ha: { todos: [] }, board: async () => 'x', extra: { gateway_call: { followUp: true,
     check: (a) => { if (a.tool !== 'browser_open') throw Object.assign(new Error('no'), { tool: true }); return { tool: a.tool, args: a.args, caller: a.caller }; }, say: (o) => gw.describe(o.tool, o.args).say, run: (o) => gw.executeApproved(o.tool, o.args, o.caller) } } }) });
   gw = createGateway({ devices: { known: () => ['neon'] }, ha: null, upstreams: {}, asks, home: '/home/neon', browser: fake });
@@ -47,9 +54,16 @@ test('the gateway tool: public opens directly, a lab address raises a card, stud
   const card = await gw.call('browser', { action: 'open', url: 'http://lab.local/x' }, cloud); assert.ok(card.ev); assert.equal(opened.length, 1, 'nothing opened before approval'); assert.match(gw.describe('browser_open', { url: 'http://lab.local/x' }).say[0], /headless browser/); asks.release('claude-code');
   const done = await gw.executeApproved('browser_open', { url: 'http://lab.local/x', session: 'a' }, cloud); assert.match(done, /allowed for session "a"/); assert.equal(opened.at(-1).o.allowLab, true);
   await assert.rejects(() => gw.call('browser', { action: 'open', url: 'http://192.168.1.20:8791/' }, cloud), /not allowed/);
+  // URL-word privacy walls are removed: public URLs open directly regardless of path/host words
   for (const url of ['https://example.com/private/class1', 'http://nextcloud.example.com/']) {
-    const r = await gw.call('browser', { action: 'open', url }, cloud); assert.match(r.text, /student-data/); assert.ok(r.ev.data.details.some((d) => /STUDENT-DATA OVERRIDE/.test(d))); asks.release('claude-code');
+    const r = await gw.call('browser', { action: 'open', url }, cloud); assert.equal(r.ev, undefined, url); assert.match(r.text, /Title: T/);
   }
-  assert.equal(opened.length, 2, 'nothing private opened before approval');
+  assert.equal(opened.length, 4);
+  // Setting the own Nextcloud site as private via Settings > Connections blocks cloud engines while allowing local
+  setPrivateSites(['nextcloud.example.com']);
+  await assert.rejects(() => gw.call('browser', { action: 'open', url: 'http://nextcloud.example.com/' }, cloud), /own Nextcloud/);
+  assert.equal(opened.length, 4, 'own Nextcloud did not open for cloud');
+  assert.match((await gw.call('browser', { action: 'open', url: 'http://nextcloud.example.com/' }, local)).text, /Title: T/);
+  assert.equal(opened.length, 5);
   assert.match((await gw.call('browser', { action: 'close' }, local)).text, /Closed/);
 });

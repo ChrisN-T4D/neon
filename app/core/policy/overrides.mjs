@@ -1,17 +1,13 @@
-// The owner's way out of a private-data guess, and the matching safety net.
-//   exceptionLine / isGradingRecords  what "Always: not private data" on a card may remember (gateway.mjs).
+// The owner's way out of a private-data rule, and the matching safety net.
+//   exceptionLine / mayRemember       what "Always: not private" on a card may remember (gateway.mjs).
 //   overrideSaid                      the user TYPING "override" while a private-data card waits (server routes).
 //   dropPrivate                       a recursive look walks into everything under its starting folder, so a cloud engine's results are filtered here.
 import { posix } from 'node:path';
 import { isStudentPath } from './policy.mjs';
 
-// The grader's own trees and anything that holds marked work. A card can still allow ONE call there; it never offers "always", so real student records
-// can't be opened to cloud engines by one tap. (The owner can still edit the rules themselves in Settings > Gateway rules.)
-const GRADING = /(^|[\\/])(grading|grader-engine|batch-grader[^\\/]*|student datasets|submissions?|gradebooks?)([\\/]|$)|\.record\.json$|assistant-workbench[\\/](shell[\\/])?data([\\/]|$)/i;
-export const isGradingRecords = (p) => GRADING.test(String(p ?? ''));
-// Neon's own data folder (every conversation, private ones too) never gets "always" either; one uploaded file inside it may.
+// Neon's own data folder (every conversation, private ones too) never gets "always"; one uploaded file inside it may.
 const OWN_STORE = /\.local[\\/]share[\\/]neon(?![\\/]uploads[\\/][^\\/]+[\\/][^\\/]+$)([\\/]|$)/i;
-export const mayRemember = (p) => !isGradingRecords(p) && !OWN_STORE.test(String(p ?? ''));
+export const mayRemember = (p) => !OWN_STORE.test(String(p ?? ''));
 
 // A path as one line of the exceptions list, or null when it can't be one: not absolute, holds pattern characters, or so wide it would switch the
 // private-data rules off for a whole home folder or disk.
@@ -24,10 +20,10 @@ export function exceptionLine(raw) {
   return seg.length >= wide ? p : null;
 }
 
-// What the user typed, when it is nothing but an override: "override", "/override always", "override, it doesn't have student data",
-// "not student data". -> { always } or null. Anything longer, or with "don't override", is an ordinary message.
+// What the user typed, when it is nothing but an override: "override", "/override always", "override, it's not private",
+// "not private". -> { always } or null. Anything longer, or with "don't override", is an ordinary message.
 const SUBJECT = "(?:(?:it|this|that|there)(?:'s| is| has| does ?n[o']t have| doesn[’']t have| contains)?\\s+)?";
-const NONE = `${SUBJECT}(?:is |has )?(?:not?|no)?\\s*(?:any )?student data(?: here| there| in (?:it|this|that))?`;
+const NONE = `${SUBJECT}(?:is |has )?(?:not?|no)?\\s*(?:any )?(?:(?:student|private) data|private)(?: here| there| in (?:it|this|that))?`;
 const SAID = new RegExp(`^\\s*(?:/override|override|(?=(?:(?:it|this|that|there)[^.!?]{0,24})?\\b(?:no|not|doesn[’']?t)\\b)${NONE})(?:\\s*[,;:.-]?\\s*(?:and )?(?:always|${NONE}))*\\s*[.!]*\\s*$`, 'i');
 export function overrideSaid(text) {
   const t = String(text ?? '').trim();

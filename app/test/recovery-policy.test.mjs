@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { policyHits, classify } from '../core/policy/classify.mjs';
 import { errorData, makeDiagnostic, saveDiagnostic } from '../core/engines/runners/diagnostics.mjs';
 import { ChatManager } from '../core/chat/manager.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+// Secret path/name/text rules are opt-in: apply the classic secret list for these classification checks.
+secretMarksForFile();
 
 test('search text is distinct from resources in development source', () => {
   for (const cmd of [
@@ -16,24 +20,30 @@ test('search text is distinct from resources in development source', () => {
     "grep -estudent /home/neon/webapp/src",
     "grep -m 2 student /home/neon/webapp/src",
     "grep -- student /home/neon/webapp/src",
+    "grep -e .env -e id_ed25519 /home/neon/webapp/src",
+    "grep .env /tmp",
   ]) assert.equal(policyHits(classify(cmd).segs, 'cloud'), null, cmd);
 });
-test('protected resources remain blocked, including pattern files and chains', () => {
+test('protected secret resources remain blocked, including pattern files and chains; path-only privacy walls are removed', () => {
+  for (const cmd of [
+    "grep hello /home/neon/.ssh/config",
+    "rg -e hello /home/neon/.aws/credentials",
+    "grep -f /home/neon/.env /home/neon/webapp/src",
+    "grep --file=/home/neon/.env /home/neon/webapp/src",
+    "grep -f/home/neon/.env /home/neon/webapp/src",
+    "grep hello /home/neon/webapp/src && cat /home/neon/.ssh/id_ed25519",
+  ]) assert.equal(policyHits(classify(cmd).segs, 'cloud')?.kind, 'secret', cmd);
   for (const cmd of [
     "grep student /home/neon/workspace/private/grades",
     "rg -e hello /srv/students/files",
-    "grep -f /srv/students/patterns /home/neon/webapp/src",
-    "grep --file=/srv/students/patterns /home/neon/webapp/src",
-    "grep -f/srv/students/patterns /home/neon/webapp/src",
-    "grep hello /home/neon/webapp/src && cat /srv/students/paper",
     "docker logs nextcloud",
-    "rg hello /home/neon"
-  ]) assert.ok(policyHits(classify(cmd).segs, 'cloud'), cmd);
+    "rg hello /home/neon",
+  ]) assert.equal(policyHits(classify(cmd).segs, 'cloud'), null, cmd);
   assert.equal(policyHits(classify("cat /srv/students/paper").segs, 'local'), null);
   assert.equal(policyHits(classify("cat /home/neon/.ssh/id_ed25519").segs, 'local')?.kind, 'secret');
 });
 test('unknown search flags keep conservative classification', () => {
-  assert.equal(policyHits(classify("grep --unknown /srv/students/paper /tmp").segs, 'cloud')?.kind, 'student');
+  assert.equal(policyHits(classify("grep --unknown .env /tmp").segs, 'cloud')?.kind, 'secret');
 });
 test('reports preserve operational metadata without arbitrary error content', () => {
   const text = 'This request was blocked by our safety systems. Reason: Potentially unintended activity. confidential-marker ' + 'x'.repeat(500);

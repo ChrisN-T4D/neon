@@ -9,7 +9,7 @@
 //   GET   /projects/ID                  one project
 //   POST  /projects                     add one
 //   PATCH /projects/ID                  edit one (only the fields below). local: false is the owner's "not private" switch: refused for
-//                                       grading records; a home the private-data rules match is remembered as an exception
+//                                       Neon's own data; a home the private-data rules match is remembered as an exception
 //   POST  /projects/ID/worktrees        re-read its worktrees from git
 //   GET   /projects/ID/state            the project-state text a model gets each turn (git, jobs, plans), for the Projects tab
 //   GET   /projects/ID/grant            its repo grant (core/projects/grants.mjs): { on, until }
@@ -112,7 +112,7 @@ export async function projectsRoutes(ctx, { req, res, parts, who }) {
         const patch = pick(await body(req, 50000));
         if (patch.local === false && p.local) {
           const home = String(patch.home?.path ?? patch.home ?? p.home.path);
-          if (!mayRemember(home)) return json(res, 409, { error: `${home} holds grading records or Neon's own data, so this switch won't open it.` });
+          if (!mayRemember(home)) return json(res, 409, { error: `${home} holds Neon's own data, so this switch won't open it.` });
           if (isStudentPath(home)) {
             const line = exceptionLine(home), store = ctx.gatewayRules?.store;
             if (!line || !store?.addException) return json(res, 409, { error: `${home} matches your private-data rules. Change it in Settings > Gateway rules.` });

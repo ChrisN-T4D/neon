@@ -120,7 +120,7 @@ export function createProjectState({ registry, devices, jobs = () => [], goals =
 
       // Local engine note
       if (p.local === true) {
-        lines.push('Student data: this project runs on the private local engine only.');
+        lines.push('Private project: it runs on the private local engine only.');
       }
 
       return lines.join('\n');

@@ -223,19 +223,25 @@ test('a role whose engine is unavailable is reported, never swapped for another 
 
 
 // ---- 4. privacy: roles never relax it ----
-test('student-data work is not routed to cloud, whatever the role table says', () => {
+test('work you marked private is not routed to cloud, whatever the role table says; nothing is guessed from the words', () => {
   const cfg = clone(defaultConfig()); // point every job and both defaults at cloud engines
   for (const r of cfg.roles) Object.assign(r, { engine: 'claude', model: '' });
   cfg.defaults = { chat: { engine: 'claude', model: '' }, card: { engine: 'codex', model: '' } };
-  for (const text of ['#student summarize the submissions for the rubric', 'Draft feedback using the gradebook', 'ferpa review of the roster export', 'fix the css #student']) {
+  for (const text of ['#student summarize the submissions for the rubric', 'fix the css #student', '[student] plan the work']) {
     const r = resolveRole({ text, config: cfg }); assert.deepEqual([r.role, r.engine, r.model, r.klass, r.source], ['private', 'opencode', 'local/deep', 'local', 'student'], text);
   }
-  assert.equal(resolveRole({ text: 'tidy the css', config: cfg, student: true }).klass, 'local', 'files held as possibly-student');
-  // chat: held files stay on the local model, with the roles pointing at cloud
+  // words that used to look like student data are just words now: the role table decides
+  for (const text of ['summarize the submissions for the rubric', 'Draft feedback using the gradebook', 'ferpa review of the roster export']) {
+    const r = resolveRole({ text, config: cfg }); assert.notEqual(r.source, 'student', text); assert.equal(r.klass, 'cloud', text);
+  }
+  assert.equal(resolveRole({ text: 'tidy the css', config: cfg, student: true }).klass, 'local', 'the caller says this is private (a private file, project or chat)');
+  // chat: a private conversation, file or project stays on the local model, with the roles pointing at cloud
   const held = route(chat({ text: 'plan the work', heldStudent: true, roles: cfg }));
-  assert.equal(held.runner, LOCAL); assert.match(held.reason, /^private → opencode\/local\/deep \(student data stays on the private model/);
+  assert.equal(held.runner, LOCAL); assert.match(held.reason, /^private → opencode\/local\/deep \(you marked this private/);
   const said = route(chat({ text: '[student] summarize submissions', roles: cfg }));
   assert.equal(said.runner, LOCAL);
+  const guessed = route(chat({ text: 'summarize the student submissions', roles: cfg }));
+  assert.notEqual(guessed.runner, LOCAL, 'no mark, so it is not held back');
   // and when the private engine is down: a visible refusal, never a cloud run
   for (const o of [{ available: { [LOCAL]: false } }, { brokerUp: false }]) {
     const r = route(chat({ text: '[student] summarize submissions', roles: cfg, ...o }));
@@ -243,16 +249,17 @@ test('student-data work is not routed to cloud, whatever the role table says', (
   }
 });
 
-test('a role that points student work at a cloud engine is refused when saved, with a message', () => {
+test('a role with a "grading" or "student" job is not guessed to be private: it saves, and the user decides where it runs', () => {
   const cfg = clone(defaultConfig());
   cfg.roles.push({ name: 'grader', engine: 'claude', model: '', jobs: ['grading student work'], description: 'x' });
-  const v = validateConfig(cfg); assert.equal(v.ok, false);
-  assert.match(v.errors.join(' '), /Role 'grader' takes student-data work/); assert.match(v.errors.join(' '), /cloud/);
-  assert.throws(() => createRolesStore({ file: join(tmp(), 'r.json') }).save(cfg), (e) => e.status === 400 && /student/.test(e.message));
+  const v = validateConfig(cfg); assert.equal(v.ok, true, v.errors?.join(' '));
+  assert.doesNotThrow(() => createRolesStore({ file: join(tmp(), 'r.json') }).save(cfg));
   cfg.roles.at(-1).engine = 'opencode'; cfg.roles.at(-1).model = 'local/deep';
-  assert.equal(validateConfig(cfg).ok, true, 'the same role on the private local model is fine');
+  assert.equal(validateConfig(cfg).ok, true, 'the same role on the private local model is fine too');
   cfg.roles.at(-1).model = 'somecloud/model';
-  assert.equal(validateConfig(cfg).ok, false, 'OpenCode on a non-local model is cloud too');
+  assert.equal(validateConfig(cfg).ok, true, 'and a model name is still checked on its own terms');
+  cfg.roles.at(-1).model = '--oops now';
+  assert.equal(validateConfig(cfg).ok, false, 'an invalid model name is still refused');
 });
 
 
@@ -325,16 +332,18 @@ test('Settings changes a role over HTTP; the next chat turn uses it with no rest
   t2.close();
 });
 
-test('Settings refuses an invalid model and a student role on a cloud engine, keeps the old table, and is for the signed-in user only', async () => {
+test('Settings refuses an invalid model, keeps the old table, saves a "grading" role without guessing, and is for the signed-in user only', async () => {
   const t = await boot();
   const cfg = clone((await t.call('ui-1', 'GET', '/settings/roles')).body.config);
   const badModel = clone(cfg); badModel.roles[0].model = '--oops now';
   const r1 = await t.call('ui-1', 'PUT', '/settings/roles', badModel);
   assert.equal(r1.status, 400); assert.match(r1.body.error, /not a valid model name/); assert.ok(r1.body.errors.length >= 1);
+  assert.equal((await t.call('ui-1', 'GET', '/settings/roles')).body.source, 'defaults', 'nothing was saved');
   const stud = clone(cfg); stud.roles.push({ name: 'grader', engine: 'codex', model: '', jobs: ['grading student work'], description: '' });
   const r2 = await t.call('ui-1', 'PUT', '/settings/roles', stud);
-  assert.equal(r2.status, 400); assert.match(r2.body.error, /student/i);
-  assert.equal((await t.call('ui-1', 'GET', '/settings/roles')).body.source, 'defaults', 'nothing was saved');
+  assert.equal(r2.status, 200, 'a job name is not guessed to be private data');
+  assert.ok((await t.call('ui-1', 'GET', '/settings/roles')).body.config.roles.some((r) => r.name === 'grader'));
+  await t.call('ui-1', 'POST', '/settings/roles/reset');
   assert.equal((await t.call('ag', 'GET', '/settings/roles')).status, 403);
   assert.equal((await t.call('ag', 'PUT', '/settings/roles', cfg)).status, 403);
   const page = await fetch(`${t.base}/settings.js`, { headers: { authorization: 'Bearer ui-1' } });

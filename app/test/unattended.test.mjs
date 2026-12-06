@@ -10,12 +10,14 @@ import { createDevices } from '../devices/devices.mjs';
 import { zonedUntil, zonedInput, nextMorning, zonedClock } from '../web/elevation-time.js';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
 
 // Unattended work: an Admin grant with a DEADLINE (up to 24 h) under which risky commands in the workspace container and file writes need no card, and nothing else changes.
 // Ported from the old shell (2026-11-21). Synthetic paths and temp folders only.
 const tmp = (p = 'unatt-') => mkdtempSync(join(tmpdir(), p));
 const H = '/home/neon';
 const CHI = 'America/Chicago';
+secretMarksForFile({ home: H });
 afterEach(() => setElevationCheck(null));
 const clock = (start = Date.UTC(2026, 10, 22, 4, 0, 0)) => { let t = start; const fn = () => t; fn.add = (ms) => { t += ms; }; return fn; };
 const HOUR = 3600000;
@@ -150,7 +152,7 @@ test('run_command: the walls come back at the deadline and when it is ended earl
   w.e.grant({ scopes: ['code'], minutes: 30 }); const code = await w.gw.call('run_command', { device: 'workspace', command: RISKY }, cloud); assert.ok(code.ev, 'a code grant is not unattended'); assert.equal(w.calls.run.length, 1);
 });
 
-test('write_file: a write outside the safe folders needs no card under unattended work (with its backup and undo id); student data and secrets still refuse', async () => {
+test('write_file: a write outside the safe folders needs no card under unattended work (with its backup and undo id); opt-in secrets still refuse', async () => {
   const w = world(), dot = `${H}/.config/tool/settings.toml`;
   const before = await w.gw.call('write_file', { device: 'workspace', path: dot, content: 'abc' }, cloud); assert.ok(before.ev, 'before: a card'); assert.equal(w.calls.write.length, 0); w.asks.release('claude-code');
   w.start(); const r = await w.gw.call('write_file', { device: 'workspace', path: dot, content: 'abc' }, cloud);

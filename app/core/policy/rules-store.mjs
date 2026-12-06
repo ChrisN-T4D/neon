@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, 
 import { dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { setExtraRules } from './policy.mjs';
-import { LIST_KEYS, SPEC, SECTIONS, GUARDS, SPEC_BY_KEY, DEFAULTS, MAX_ITEMS, cleanLines, toDelta, applyDelta, compileLists, compilePathPattern, compileNamePattern, compileRegexLine, parsePrefix } from './wall-lists.mjs';
+import { LIST_KEYS, REMOVED_LIST_KEYS, SPEC, SECTIONS, GUARDS, SPEC_BY_KEY, DEFAULTS, MAX_ITEMS, cleanLines, toDelta, applyDelta, compileLists, compilePathPattern, compileNamePattern, compileRegexLine, parsePrefix } from './wall-lists.mjs';
 
 export { LIST_KEYS, SPEC, SECTIONS, GUARDS, DEFAULTS, MAX_ITEMS, compilePathPattern, compileNamePattern, compileRegexLine, parsePrefix };
 const isObj = (x) => x && typeof x === 'object' && !Array.isArray(x);
@@ -45,10 +45,11 @@ export function validateRules(input, { home = homedir() } = {}) {
 }
 
 // The effective lists in a saved file (version 2 deltas, or a version 1 file whose arrays are additions).
+// Legacy privacy list keys removed from SPEC are silently ignored so older saved files upgrade cleanly.
 function effectiveFromFile(parsed) {
   if (!isObj(parsed)) throw new Error('the file is not an object');
   const delta = {};
-  if (parsed.version === 2 || isObj(parsed.lists)) { for (const [k, d] of Object.entries(parsed.lists ?? {})) delta[k] = d; }
+  if (parsed.version === 2 || isObj(parsed.lists)) { for (const [k, d] of Object.entries(parsed.lists ?? {})) if (!REMOVED_LIST_KEYS.has(k)) delta[k] = d; }
   else for (const k of LIST_KEYS) if (Array.isArray(parsed[k])) delta[k] = { add: parsed[k] };
   return { delta };
 }

@@ -3,17 +3,16 @@ import { dirname } from 'node:path';
 import { DATA_DIR } from '../config/index.mjs';
 import { posix } from 'node:path';
 
-// Which Nextcloud folders are private data (local model only). Everything else in Nextcloud is ordinary and any assistant may read it.
-// The list is nextcloud-private-folders.json in the data folder (a JSON array of folder paths, case-insensitive, each covering everything beneath it);
-// it is re-read on every call, so editing it takes effect at once. Missing or unreadable file -> the defaults below.
-export const DEFAULT_NC_STUDENT = ['/Private'];
+// Path-based Nextcloud folder privacy rules are removed: Nextcloud access is controlled via Settings > Connections
+// (All engines / Local model only / Off) and chat Private mode.
+export const DEFAULT_NC_STUDENT = [];
 const FILE = `${DATA_DIR}/nextcloud-private-folders.json`;
 export function ncStudentFolders(file = FILE) {
   try { const a = JSON.parse(readFileSync(file, 'utf8')); if (Array.isArray(a) && a.every((x) => typeof x === 'string')) return a; } catch { /* use defaults */ }
   return DEFAULT_NC_STUDENT;
 }
 const norm = (p) => posix.normalize('/' + String(p ?? '/').replace(/\\/g, '/')).replace(/\/+$/, '').toLowerCase() || '/';
-// Paths the owner marked "not student data" inside those folders (a textbook in /School Work): nextcloud-safe-paths.json in the data folder,
+// Paths the owner marked "not private" inside those folders (a textbook): nextcloud-safe-paths.json in the data folder,
 // [{ path, why, by, at }], re-read on every call like the private list. Only the owner's tap on a card (mark_not_student_data) or Settings adds
 // one; it stays until removed in Settings > Gateway rules. A safe path never covers a whole private folder or a parent of one.
 const SAFE_FILE = `${DATA_DIR}/nextcloud-safe-paths.json`;
@@ -30,8 +29,8 @@ export function ncSafeProblem(path, folders = ncStudentFolders()) {
   const p = norm(path);
   if (!String(path ?? '').trim() || dotdot(path)) return 'give the full Nextcloud path of the file or folder';
   const top = folders.map(norm).find((q) => under(p, q));
-  if (!top) return `${path} isn't in a folder marked as student data, so it is already open to every assistant`;
-  if (p === top) return `${path} is a whole student-data folder; mark the textbook or folder inside it instead`;
+  if (!top) return `${path} isn't in a folder marked as private, so it is already open to every assistant`;
+  if (p === top) return `${path} is a whole private folder; mark the file or folder inside it instead`;
   return null;
 }
 export function markNcSafe(path, { why = '', by = 'owner' } = {}, file = SAFE_FILE, folders = ncStudentFolders(), now = Date.now) {
@@ -46,15 +45,9 @@ export function unmarkNcSafe(path, file = SAFE_FILE) {
   mkdirSync(dirname(file), { recursive: true }); writeFileSync(`${file}.tmp`, JSON.stringify(keep, null, 1), { mode: 0o600 }); renameSync(`${file}.tmp`, file);
   return list.length !== keep.length;
 }
-// True when `path` is inside (or is) a protected folder and not marked safe. Listing the root or a parent of one is fine: it shows folder names, not contents.
-export const isNcStudent = (path, folders = ncStudentFolders(), safe = ncSafePaths()) => {
-  const p = norm(path); if (dotdot(path)) return true;
-  if (safe.some((x) => !x.listOnly && under(p, norm(x.path)))) return false;
-  return folders.some((f) => under(p, norm(f)));
-};
-// Is there anything private at or under this path? (Moving or deleting a folder takes its private subfolders with it.)
-export const ncHolds = (path, folders = ncStudentFolders()) => folders.filter((f) => under(norm(f), norm(path)));
-export const isNcListable = (path, folders = ncStudentFolders(), safe = ncSafePaths()) => !isNcStudent(path, folders, safe) || (!dotdot(path) && safe.some((x) => x.listOnly && norm(x.path) === norm(path)));
+export const isNcStudent = () => false;
+export const ncHolds = () => [];
+export const isNcListable = () => true;
 export function markNcListable(path, { by = 'owner' } = {}, file = SAFE_FILE, now = Date.now) {
   if (!String(path ?? '').trim() || dotdot(path)) throw Object.assign(new Error('give the full Nextcloud folder path'), { status: 400 });
   const list = ncSafePaths(file).filter((x) => norm(x.path) !== norm(path));

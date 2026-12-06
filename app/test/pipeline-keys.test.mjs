@@ -13,6 +13,11 @@ import { createPipeline } from '../core/pipeline/runner.mjs';
 import { createKeyring } from '../core/pipeline/keys.mjs';
 import { checkFence, inside } from '../core/pipeline/fence.mjs';
 import { createPipelineStore } from '../core/pipeline/config.mjs';
+import { setExtraRules } from '../core/policy/policy.mjs';
+import { applySecretMarks, secretMarksForFile } from './user-marks.mjs';
+
+// Opt-in secret path/name rules for pipeline fence and secret-lift checks.
+secretMarksForFile({ home: '/home/owner' });
 
 const ROOT = '/home/owner/neon-jobs/job-1';
 const scopeOf = (o = {}) => ({ job: 'job-1', run: 'run-1', step: 's1', purpose: 'work', tools: ['read_file', 'write_file', 'run_command', 'submit_result'], submit: ['submit_result'], fence: { device: 'host', root: ROOT, files: ['src/greet.js'], commands: ['node --test test/greet.test.js'] }, ...o });
@@ -158,38 +163,43 @@ test('the job grant: a fenced write or command runs without a card even where on
   assert.equal(w.asks.open().length, cardsBefore, 'no card was raised');
 });
 
-test('a pipeline key never raises a card: what would need one is refused (here a student-data path, which for anyone else is an override card)', async (t) => {
+test('a pipeline key never raises a card: what would need one is refused (here an always-ask tool rule)', async (t) => {
   const w = await world(t);
-  const plan = { ...PLAN, steps: [{ id: 's1', kind: 'code1', title: 'x', spec: 'x', files: ['students/a.txt'], checks: [{ type: 'command', run: 'node --test' }] }] };
-  // The plan check refuses a walled file in a cloud job; a local job may list it, and the gateway's wall still stops a cloud key.
-  const id = await w.pipeline.start({ lane: 'job', request: { text: 'x' }, local: true }); await w.pipeline.settled(id);
+  applySecretMarks({ home: '/home/owner', extra: { toolAsk: { add: ['write_file'], remove: [] } } });
+  t.after(() => setExtraRules(null));
+  const plan = { ...PLAN, steps: [{ id: 's1', kind: 'code1', title: 'x', spec: 'x', files: ['src/greet.js'], checks: [{ type: 'command', run: 'node --test' }] }] };
+  const id = await w.pipeline.start({ lane: 'job', request: { text: 'x' } }); await w.pipeline.settled(id);
   await w.call(w.last('plan').key, 'submit_plan', plan); w.last('plan').end(); await w.pipeline.settled(id);
   await w.pipeline.answer(id, 'card-1', 'approve'); await w.pipeline.settled(id);
   await w.pipeline.answer(id, w.pipeline.get(id).card.id, 'approve'); await w.pipeline.settled(id); // its permissions card
   const before = w.asks.open().length, root = `/home/owner/neon-jobs/${id}`;
   const scope = w.keyring.resolve(w.last('work').key).pipeline;
-  const r = await w.gateway.call('write_file', { device: 'host', path: `${root}/students/a.txt`, content: 'x' }, { user: 'codex', class: 'cloud', docSession: `job:${id}`, pipeline: scope }).catch((e) => e);
-  assert.match(String(r.message ?? r.text), /refused/); assert.equal(w.asks.open().length, before, 'no card');
+  const r = await w.gateway.call('write_file', { device: 'host', path: `${root}/src/greet.js`, content: 'x' }, { user: 'codex', class: 'cloud', docSession: `job:${id}`, pipeline: scope }).catch((e) => e);
+  assert.match(String(r.message ?? r.text), /refused: write_file would need the user's approval/); assert.equal(w.asks.open().length, before, 'no card');
   assert.equal(w.wrote.length, 0);
 });
 
-test('fence: a path in a job\'s working copy is walled as the repo path it stands for (a repo walled by name stays walled in its copy)', () => {
-  const keyring = createKeyring(), WT = '/home/owner/neon-jobs/job-g1', REPO = '/home/owner/grading';
-  const scopeOf = (cls, purpose = 'work') => keyring.resolve(keyring.mint({ job: 'job-g1', run: `run-${cls}-${purpose}`, purpose, engine: cls === 'local' ? 'opencode' : 'codex', cls,
-    fence: purpose === 'work' ? { device: 'host', root: WT, files: ['app.py'], commands: ['true'] } : null, worktree: { root: WT, repo: REPO } })).pipeline;
-  const cloud = scopeOf('cloud'), local = scopeOf('local'), review = scopeOf('cloud', 'review');
-  assert.equal(cloud.cls, 'cloud'); assert.deepEqual(cloud.worktree, { root: WT, repo: REPO });
-  assert.throws(() => checkFence('read_file', { device: 'host', path: `${WT}/app.py` }, cloud), /is \/home\/owner\/grading\/app\.py in the repo, which is behind the student-data wall/);
-  assert.throws(() => checkFence('list_dir', { device: 'host', path: WT }, review), /behind the student-data wall/, 'a reviewer or orchestrator is walled too, not only a worker');
-  assert.throws(() => checkFence('git_info', { device: 'host', repo: WT, action: 'status' }, review), /behind the student-data wall/, 'git_info checks repo against worktree wall');
-  assert.throws(() => checkFence('git_info', { device: 'host', repo: WT, action: 'diff', path: '.env' }, local), /behind the secrets wall/, 'git_info checks relative path against secrets wall');
-  assert.throws(() => checkFence('delete_file', { device: 'host', path: `${WT}/app.py` }, cloud), /student-data wall/);
-  assert.throws(() => checkFence('write_file', { device: 'host', path: `${WT}/app.py`, content: 'x' }, cloud), /student-data wall/);
-  assert.throws(() => checkFence('run_command', { device: 'host', command: 'true' }, cloud), /repo \(\/home\/owner\/grading\) is behind the student-data wall/);
-  assert.deepEqual(checkFence('read_file', { device: 'host', path: `${WT}/app.py` }, local), { device: 'host', path: `${WT}/app.py` }, 'a local model may');
-  assert.equal(checkFence('write_file', { device: 'host', path: `${WT}/app.py`, content: 'x' }, local).path, `${WT}/app.py`);
-  assert.throws(() => checkFence('read_file', { device: 'host', path: `${WT}/.env` }, local), /behind the secrets wall/, 'secrets stay walled for everyone');
-  // A repo that isn't walled: its copy reads as usual.
+test('fence: a path in a job\'s working copy is walled as the repo path it stands for (opt-in secret repos stay walled; path names alone no longer block cloud)', () => {
+  const keyring = createKeyring(), WT = '/home/owner/neon-jobs/job-s1', SECRET_REPO = '/home/owner/agent-bridge';
+  const scopeFor = (repo, wt, cls, purpose = 'work') => keyring.resolve(keyring.mint({ job: 'job-1', run: `run-${repo}-${cls}-${purpose}`, purpose, engine: cls === 'local' ? 'opencode' : 'codex', cls,
+    fence: purpose === 'work' ? { device: 'host', root: wt, files: ['app.py'], commands: ['true'] } : null, worktree: { root: wt, repo } })).pipeline;
+  const secretCloud = scopeFor(SECRET_REPO, WT, 'cloud'), secretLocal = scopeFor(SECRET_REPO, WT, 'local'), secretReview = scopeFor(SECRET_REPO, WT, 'cloud', 'review');
+  assert.equal(secretCloud.cls, 'cloud'); assert.deepEqual(secretCloud.worktree, { root: WT, repo: SECRET_REPO });
+  assert.throws(() => checkFence('read_file', { device: 'host', path: `${WT}/app.py` }, secretCloud), /is \/home\/owner\/agent-bridge\/app\.py in the repo, which is behind the secrets wall/);
+  assert.throws(() => checkFence('list_dir', { device: 'host', path: WT }, secretReview), /behind the secrets wall/, 'a reviewer or orchestrator is walled too, not only a worker');
+  assert.throws(() => checkFence('git_info', { device: 'host', repo: WT, action: 'status' }, secretReview), /behind the secrets wall/, 'git_info checks repo against worktree secret wall');
+  assert.throws(() => checkFence('delete_file', { device: 'host', path: `${WT}/app.py` }, secretCloud), /behind the secrets wall/);
+  assert.throws(() => checkFence('write_file', { device: 'host', path: `${WT}/app.py`, content: 'x' }, secretCloud), /behind the secrets wall/);
+  assert.throws(() => checkFence('read_file', { device: 'host', path: `${WT}/app.py` }, secretLocal), /behind the secrets wall/, 'secrets stay walled for local models too');
+  // Path-only privacy walls are removed: a repo named grading/ is not blocked by path alone, while secret files inside it stay walled.
+  const GWT = '/home/owner/neon-jobs/job-g1', GRADING_REPO = '/home/owner/grading';
+  const gradingCloud = scopeFor(GRADING_REPO, GWT, 'cloud'), gradingLocal = scopeFor(GRADING_REPO, GWT, 'local');
+  assert.deepEqual(checkFence('read_file', { device: 'host', path: `${GWT}/app.py` }, gradingCloud), { device: 'host', path: `${GWT}/app.py` });
+  assert.equal(checkFence('write_file', { device: 'host', path: `${GWT}/app.py`, content: 'x' }, gradingCloud).path, `${GWT}/app.py`);
+  assert.equal(checkFence('run_command', { device: 'host', command: 'true' }, gradingCloud).command, `cd '${GWT}' && true`);
+  assert.throws(() => checkFence('git_info', { device: 'host', repo: GWT, action: 'diff', path: '.env' }, gradingLocal), /behind the secrets wall/, 'git_info checks relative path against secrets wall');
+  assert.throws(() => checkFence('read_file', { device: 'host', path: `${GWT}/.env` }, gradingLocal), /behind the secrets wall/, 'secrets stay walled for everyone');
+  // A plain repo: its copy reads as usual.
   const plain = keyring.resolve(keyring.mint({ job: 'job-p', run: 'run-p', purpose: 'review', engine: 'codex', cls: 'cloud', worktree: { root: '/home/owner/neon-jobs/job-p', repo: '/home/owner/demo' } })).pipeline;
   assert.equal(checkFence('read_file', { device: 'host', path: '/home/owner/neon-jobs/job-p/src/a.js' }, plain).path, '/home/owner/neon-jobs/job-p/src/a.js');
 });

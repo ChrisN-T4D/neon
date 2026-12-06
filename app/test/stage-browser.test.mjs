@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBrowser, launchChromium } from '../core/gateway/browser.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
-import { looksStudentUrl } from '../core/policy/policy.mjs';
+import { looksStudentUrl, setPrivateSites } from '../core/policy/policy.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 
@@ -110,7 +110,7 @@ test('the live view is a multipart JPEG stream that ends with the session and st
 });
 
 // ---- the gateway: the shared page may be one the user opened
-test('the browser tool follows the shared page: a cloud engine may not read or act on a student-data page the user opened; the local model may; the tool says the page is shared', async () => {
+test('the browser tool follows the shared page: a cloud engine may not read or act on a page the user opened that matches the private-data list; the local model may; the tool says the page is shared', async () => {
   let student = false; const log = [];
   const fake = { classifyUrl: async () => 'public', studentPage: () => student, open: async (u) => { log.push(['open', u]); student = u.includes('hop'); return `Title: T\nURL: ${u}\n\nbody\n\nControls (use these numbers):\n[1] link "x"`; },
     read: async () => { log.push(['read']); return 'Title: T\nURL: u\n\nstudent roster'; }, click: async () => { log.push(['click']); student = true; return 'Title: S\nURL: http://g/grader\n\nroster'; }, screenshot: async () => 'AAAA', close: async () => true };
@@ -119,18 +119,21 @@ test('the browser tool follows the shared page: a cloud engine may not read or a
   const cloud = { user: 'claude', class: 'cloud' }, local = { user: 'opencode', class: 'local' };
   assert.match(gw.list().find((t) => t.name === 'browser').description, /Stage/);
   assert.match((await gw.call('browser', { action: 'read' }, cloud)).text, /student roster/, 'an ordinary shared page is readable'); log.length = 0;
-  student = true; // The user navigated the shared page to a student-data address
-  for (const args of [{ action: 'read' }, { action: 'click', ref: 1 }, { action: 'look' }, { action: 'scroll' }, { action: 'back' }]) await assert.rejects(() => gw.call('browser', args, cloud), /student-data|Private mode/, args.action);
+  student = true; // The user navigated the shared page to an address on their private-data list
+  for (const args of [{ action: 'read' }, { action: 'click', ref: 1 }, { action: 'look' }, { action: 'scroll' }, { action: 'back' }]) await assert.rejects(() => gw.call('browser', args, cloud), /private-data|Private mode/, args.action);
   assert.deepEqual(log, [], 'nothing was done to the page');
   assert.match((await gw.call('browser', { action: 'read' }, local)).text, /student roster/, 'the private model may');
   assert.match((await gw.call('browser', { action: 'close' }, cloud)).text, /Closed/, 'closing is always allowed');
-  student = false; await assert.rejects(() => gw.call('browser', { action: 'click', ref: 1 }, cloud), /student-data|Private mode/, 'a click that lands on a student page does not hand its text to a cloud engine');
-  student = false; await assert.rejects(() => gw.call('browser', { action: 'open', url: 'https://example.com/hop' }, cloud), /student-data|Private mode/, 'nor does an open that ends up on one (a redirect)');
+  student = false; await assert.rejects(() => gw.call('browser', { action: 'click', ref: 1 }, cloud), /private-data|Private mode/, 'a click that lands on a student page does not hand its text to a cloud engine');
+  student = false; await assert.rejects(() => gw.call('browser', { action: 'open', url: 'https://example.com/hop' }, cloud), /private-data|Private mode/, 'nor does an open that ends up on one (a redirect)');
 });
 
-test('student-data addresses are recognised the same way for the shared page', () => {
-  for (const u of ['http://192.168.1.20:8080/nextcloud/x', 'https://nextcloud.example.com/', 'https://host/private/class1']) assert.equal(looksStudentUrl(u), true, u);
-  for (const u of ['https://example.com/', 'https://en.wikipedia.org/wiki/Grade', 'http://192.168.1.20:8181/landlord']) assert.equal(looksStudentUrl(u), false, u);
+test('only sites configured via Settings > Connections (setPrivateSites) are flagged for the shared page', (t) => {
+  t.after(() => setPrivateSites([]));
+  for (const u of ['http://192.168.1.20:8080/nextcloud/x', 'https://nextcloud.example.com/', 'https://host/private/class1', 'https://example.com/', 'https://en.wikipedia.org/wiki/Grade', 'http://192.168.1.20:8181/landlord']) assert.equal(looksStudentUrl(u), false, u);
+  setPrivateSites(['nextcloud.example.com', '192.168.1.20:8080']);
+  for (const u of ['http://192.168.1.20:8080/nextcloud/x', 'https://nextcloud.example.com/']) assert.equal(looksStudentUrl(u), true, u);
+  for (const u of ['https://host/private/class1', 'https://example.com/', 'http://192.168.1.20:8181/landlord']) assert.equal(looksStudentUrl(u), false, u);
 });
 
 // ---- the real thing: headless Chromium, a local page that refuses framing
@@ -175,8 +178,12 @@ test('real browser: a site that refuses framing loads; the user sees frames, cli
   assert.equal((await b.history('default', 'back')).url, `${base}/`); assert.equal((await b.history('default', 'forward')).url, `${base}/two`); assert.equal((await b.history('default', 'reload')).title, 'Two');
   await b.input('default', [{ t: 'r', w: 700, h: 500 }, { t: 'w', x: 10, y: 10, dy: 100 }, { t: 'k', a: 'down', k: 'Not A Key' }, { t: 'zz' }, null, { t: 'm', a: 'down', x: 'NaN', y: 1e9 }, { t: 'm', a: 'up', x: 'NaN', y: 1e9 }]);
   assert.deepEqual((await b.state('default')).viewport, { width: 700, height: 500 }); assert.equal((await b.state('default')).open, true, 'junk input is ignored, never fatal');
-  // a student-data page: flagged for the gateway
-  await b.go(`${base}/nextcloud/roster`, 'default'); assert.equal(b.studentPage('default'), true); assert.equal((await b.state('default')).student, true); await b.go(`${base}/two`, 'default'); assert.equal(b.studentPage('default'), false);
+  // a private site (Settings > Connections): flagged for the gateway
+  t.after(() => setPrivateSites([]));
+  setPrivateSites([`127.0.0.1:${port}`]);
+  await b.go(`${base}/nextcloud/roster`, 'default'); assert.equal(b.studentPage('default'), true); assert.equal((await b.state('default')).student, true);
+  setPrivateSites([]);
+  await b.go(`${base}/two`, 'default'); assert.equal(b.studentPage('default'), false);
   // lab addresses keep their rule: not reachable until the user allows the origin, never for the shell itself
   assert.equal(await b.classifyUrl('http://127.0.0.1:9/', 'default'), 'lab'); assert.equal(await b.classifyUrl('http://127.0.0.1:8791/', 'default'), 'refused'); await assert.rejects(() => b.go('http://127.0.0.1:8791/', 'default', { allowLab: true }), /never browsed/);
   // idle sessions close as before: looking and streaming do not keep one alive, an action does

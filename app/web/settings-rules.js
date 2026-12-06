@@ -19,89 +19,6 @@
     return j;
   };
   const send = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) });
-  // Gateway rules section: which Nextcloud folders are private at all.
-  function ncPrivateBox() {
-    const sec = el('section'), list = el('div'), status = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
-    const say = (msg, bad) => { status.textContent = msg; status.className = bad ? 'roles-status bad' : 'roles-status'; };
-    const path = el('input', { type: 'text', required: true, placeholder: '/School Work/Gradebooks' });
-    const draw = (folders) => fill(list, folders.length ? folders.map((f) => el('div', { style: 'display:flex;gap:10px;align-items:center;margin:4px 0' }, el('code', { text: f.path }), f.fixed
-      ? el('span', { class: 'sub', text: ' grading records: stays private' })
-      : el('button', { class: 'btn', type: 'button', text: 'Not private', 'aria-label': 'Stop treating ' + f.path + ' as private', onclick: async () => {
-        if (!confirm('Open ' + f.path + ' to cloud assistants? Everything in it can then be read without a card.')) return;
-        try { draw((await api('/settings/nextcloud-private?path=' + encodeURIComponent(f.path), { method: 'DELETE' })).folders); say('Opened.'); } catch (e) { say('Could not do that: ' + e.message, true); }
-      } }))) : el('p', { class: 'sub', text: 'No Nextcloud folder is private.' }));
-    const form = el('form', { onsubmit: async (ev) => { ev.preventDefault(); try { draw((await api('/settings/nextcloud-private', send('POST', { path: path.value }))).folders); path.value = ''; say('Added.'); } catch (e) { say('Could not do that: ' + e.message, true); } } },
-      el('label', {}, 'Folder ', path), el('button', { class: 'btn', text: 'Make private' }));
-    sec.append(el('h3', { class: 'rules-h', text: 'Private Nextcloud folders' }), el('p', { class: 'sub', text: 'Only your own GPU reads these without a card. If only part of a folder holds student work, open the folder and list just that part.' }), list, form, status);
-    api('/settings/nextcloud-private').then((r) => draw(r.folders)).catch((e) => say('Could not do that: ' + e.message, true));
-    return sec;
-  }
-  // Gateway rules section: files/folders the owner marked as not student data.
-  // Shows the list, lets the owner remove or add entries, and reports status/errors.
-  function ncSafeBox() {
-    const sec = el('section');
-    sec.appendChild(el('h3', { class: 'rules-h', text: 'Not student data (Nextcloud)' }));
-    sec.appendChild(el('p', { class: 'sub', text: 'Files or folders inside the student-data folders that you marked as not student data, such as a course textbook. Every assistant may read them without a card. An assistant can ask with a card; you can also add or remove one here.' }));
-    const list = el('div');
-    sec.appendChild(list);
-
-    const form = el('form');
-    const pathInput = el('input', { type: 'text', required: true, placeholder: '/School Work/Course Textbook 9th Edition.pdf' });
-    const whyInput = el('input', { type: 'text', required: true, placeholder: 'the course textbook' });
-    form.appendChild(el('label', {}, 'Nextcloud path ', pathInput)); // the label wraps its input, so it is announced with it
-    form.appendChild(el('label', {}, ' What it is ', whyInput));
-    form.appendChild(el('button', { class: 'btn pri', text: 'Mark as not student data' }));
-    sec.appendChild(form);
-
-    const status = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
-    sec.appendChild(status);
-
-    function setStatus(msg, bad) {
-      status.textContent = msg;
-      status.className = bad ? 'roles-status bad' : 'roles-status';
-    }
-
-    function draw(items) {
-      list.textContent = '';
-      if (!items || !items.length) {
-        list.appendChild(el('p', { class: 'sub', text: 'Nothing marked yet.' }));
-        return;
-      }
-      items.forEach((item) => {
-        const row = el('div');
-        row.appendChild(el('code', { text: item.path }));
-        row.appendChild(el('span', { class: 'sub', text: (item.listOnly ? 'names only: ' : '') + (item.why || '') + ' · marked ' + String(item.at).slice(0, 10) }));
-        row.appendChild(el('button', { class: 'btn', text: 'Remove', 'aria-label': 'Remove ' + item.path, onclick: async () => {
-          if (!confirm('Make ' + item.path + ' student data again? Cloud assistants will need a card to read it.')) return;
-          try {
-            const res = await api('/settings/nextcloud-safe?path=' + encodeURIComponent(item.path), { method: 'DELETE' });
-            draw(res.items);
-            setStatus('Removed.', false);
-          } catch (e) {
-            setStatus('Could not do that: ' + e.message, true);
-          }
-        } }));
-        list.appendChild(row);
-      });
-    }
-
-    form.onsubmit = async (ev) => {
-      ev.preventDefault();
-      try {
-        const res = await api('/settings/nextcloud-safe', send('POST', { path: pathInput.value, why: whyInput.value }));
-        draw(res.items);
-        pathInput.value = '';
-        whyInput.value = '';
-        setStatus('Marked. Every assistant may read it now.', false);
-      } catch (e) {
-        setStatus('Could not do that: ' + e.message, true);
-      }
-    };
-
-    api('/settings/nextcloud-safe').then((res) => draw(res.items)).catch((e) => setStatus('Could not do that: ' + e.message, true));
-
-    return sec;
-  }
   const statusBar = () => {
     const node = el('div', { class: 'roles-status', role: 'status', 'aria-live': 'polite' });
     return { node, say(text, bad = false, list = null) { node.className = `roles-status${bad ? ' bad' : ''}`; node.replaceChildren(text, ...(list ?? []).map((t) => el('div', { text: t }))); } };
@@ -129,11 +46,10 @@
       const inp = el('input', { type: 'text', class: 'roles-in', placeholder: '~/.ssh/config', spellcheck: 'false', autocomplete: 'off', maxlength: '400', 'aria-label': 'A path to check' }), out = el('div', { class: 'rules-check', role: 'status', 'aria-live': 'polite' });
       const lines = (r) => [
         r.secret.blocked ? `Secret: REFUSED for every assistant. ${r.secret.rules.join('; ')}` : r.secret.exemptedBy ? `Secret: allowed, because of ${r.secret.exemptedBy}. It would otherwise be refused: ${r.secret.rules.join('; ')}` : 'Secret: no rule matches.',
-        r.student.blocked ? `Student data: refused for cloud engines (the private local model may; a card can override one call). ${r.student.rules.join('; ')}` : r.student.exemptedBy ? `Student data: allowed, because of ${r.student.exemptedBy}. It would otherwise be refused: ${r.student.rules.join('; ')}` : 'Student data: no rule matches.',
         r.writeCard.needsCard ? `Writes: write_file always shows a card here. ${r.writeCard.rules.join('; ')}` : 'Writes: no rule here (write_file still asks outside non-hidden home folders).'];
       const go = async () => {
         const q = inp.value.trim(); if (!q) return; out.textContent = 'Checking…'; out.className = 'rules-check';
-        try { const r = await api(`/settings/gateway/check?path=${encodeURIComponent(q)}`); out.className = 'rules-check on'; out.replaceChildren(el('div', { class: 'sub', text: `Path as the rules read it: ${r.path}` }), ...lines(r).map((t) => el('div', { class: t.startsWith('Secret: REFUSED') || t.startsWith('Student data: refused') ? 'bad' : '', text: t }))); }
+        try { const r = await api(`/settings/gateway/check?path=${encodeURIComponent(q)}`); out.className = 'rules-check on'; out.replaceChildren(el('div', { class: 'sub', text: `Path as the rules read it: ${r.path}` }), ...lines(r).map((t) => el('div', { class: t.startsWith('Secret: REFUSED') ? 'bad' : '', text: t }))); }
         catch (e) { out.className = 'rules-check on'; out.textContent = `Could not check: ${e.message}`; }
       };
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
@@ -178,7 +94,7 @@
         const cb = el('input', { type: 'checkbox', role: 'switch', 'aria-label': `Allow ${g.title} on the no-card command lists` }), state = el('span', { class: 'chip' });
         const paint = () => { cb.checked = lifted.has(g.id); state.textContent = cb.checked ? 'lifted: may be added to the lists' : 'guarded'; state.className = `chip${cb.checked ? ' warn' : ''}`; };
         cb.addEventListener('change', () => {
-          if (cb.checked && !confirm(`Lift the guard "${g.title}"?\n\nIt lets you add these commands to the read-only or run-without-asking lists, where they run with no approval card:\n${g.words.join(', ')}\n\nThe secret and student walls still apply, and nothing is allowed until you add a command to a list. Continue?`)) { cb.checked = false; return; }
+          if (cb.checked && !confirm(`Lift the guard "${g.title}"?\n\nIt lets you add these commands to the read-only or run-without-asking lists, where they run with no approval card:\n${g.words.join(', ')}\n\nAny secret rules you added still apply, and nothing is allowed until you add a command to a list. Continue?`)) { cb.checked = false; return; }
           if (cb.checked) lifted.add(g.id); else lifted.delete(g.id); mark(); paint(); paintGuardSum();
         });
         paint();
@@ -203,11 +119,11 @@
       const revert = el('button', { class: 'btn', type: 'button', text: 'Discard edits', onclick: () => { if (!dirty || confirm('Discard your unsaved edits?')) load(); } });
       const resetAll = el('button', { class: 'btn', type: 'button', text: 'Reset everything to built-in', onclick: onReset });
       fill(form,
-        el('p', { class: 'sub', text: 'These are the walls the gateway enforces for every assistant (Claude, Codex, the local model), and the Claude Code gate for secrets and student data. Every list starts as the built-in rules and shows what is in force right now: edit it directly (add a line, change one, delete one), or Reset a list to go back. A save applies to the next tool call, with no restart, and the previous version is kept next to the file. Only what you changed is stored, so a built-in rule added to the code later still reaches you unless you removed that line.' }),
+        el('p', { class: 'sub', text: 'These are the rules the gateway enforces for every assistant (Claude, Codex, the local model). Secret path and name lists start empty (opt-in only); privacy is controlled by Private mode, local projects, private uploads, and Settings > Connections. Output redaction of token- and key-shaped values always stays on. A save applies to the next tool call with no restart.' }),
         view.problem ? el('div', { class: 'warnbar', role: 'alert', text: view.problem }) : null,
         el('h3', { class: 'rules-h', text: 'Check a path' }),
-        el('p', { class: 'sub', text: 'Type a path to see what the walls say about it: secret, student data, and whether a write needs a card. It uses your SAVED walls, so save first to test an edit.' }),
-        checkBox(), ncPrivateBox(), ncSafeBox(), ...sections,
+        el('p', { class: 'sub', text: 'Type a path to see what the rules say about it: any secret rule you added, and whether a write needs a card. It uses your SAVED rules, so save first to test an edit.' }),
+        checkBox(), ...sections,
         el('div', { class: 'rules-bar' }, el('div', { class: 'roles-actions' }, save, revert, resetAll, el('span', { class: 'sp' }), el('span', { class: 'chip', text: view.source === 'local' ? 'you have edited the walls' : 'all built-in' })), st.node),
         el('h3', { class: 'rules-h', text: 'Logic in the code (read-only)' }),
         el('p', { class: 'sub', text: 'What the lists above cannot express: how a command is judged, the per-flag checks, and the layers that stay on. To change one of these, ask for a code change.' }),

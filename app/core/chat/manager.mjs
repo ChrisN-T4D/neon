@@ -34,7 +34,7 @@ export class ChatManager {
     this.binding = binding ? Object.freeze({ path: documentPath(binding.path), user: String(binding.user ?? '') }) : null;
     // project: { id, name, home: { device, path }, local } makes this a project's own conversation (core/projects/sessions.mjs; docs/NEON-PROJECTS-PLAN.md).
     // Its prompt says whose conversation it is and carries projectState(), a block Neon builds from git and its records before every turn, so a
-    // segment rollover can never lose where the work stands. A local project (student data) starts every segment marked student: only the private
+    // segment rollover can never lose where the work stands. A local (private) project starts every segment marked private: only the private
     // engine answers it, through the same walls as /student, and /student off is refused.
     this.project = project ? Object.freeze({ id: String(project.id), name: String(project.name ?? project.id), home: Object.freeze({ device: String(project.home?.device ?? HOST_DEVICE), path: String(project.home?.path ?? '') }), local: project.local === true }) : null;
     this.projectState = projectState; this.projectStateNow = null;
@@ -49,7 +49,7 @@ export class ChatManager {
     this.file = join(dir, 'chat-state.json'); this.diagnosticDir = join(dir, 'diagnostics'); this.run = null; this.runner = null; this.commands = new CommandCache({ file: join(dir, 'engine-commands.json'), now: () => this.now() });
     const st = existsSync(this.file) ? JSON.parse(readFileSync(this.file, 'utf8')) : {};
     this.seg = st.seg ?? null; this.lastClosed = st.lastClosed ?? null; this.lastSpokeAt = st.lastSpokeAt ?? null;
-    if (this.project?.local && this.seg && !this.seg.student) { this.seg.student = true; this.seg.byProject = true; } // a project marked local after its segment began is student from now on
+    if (this.project?.local && this.seg && !this.seg.student) { this.seg.student = true; this.seg.byProject = true; } // a project marked local after its segment began is private from now on
     if (this.seg?.byProject && !this.project?.local) { delete this.seg.student; delete this.seg.byProject; } // switched off again: new turns are open; what was already said keeps its private tag
     this.lastRun = st.lastRun ?? null; this.runMeta = null; // who answered: { role, engine, model, runner, klass }, for the chat header
     // active: the turn in progress, saved while it runs and cleared when it ends. Found on disk at start-up it means Neon was restarted mid-turn
@@ -223,7 +223,7 @@ export class ChatManager {
 
   // internal: a message the shell itself sends on the user's behalf (the answer to a card). It is not a Writing chat message, so it is not copied to the document.
   // notice: a message Neon itself queued (a Board report, the note after a restart), not one a person typed; it does not count as the user speaking (lastHumanAt).
-  async send(text, { user = 'owner', runner: want, voice = false, clientContext = null, document = null, attachments: attIds = [], internal = false, notice = false, note = null, notStudent = false } = {}) { // note: a private line for the engine only (live intake's guess), never shown
+  async send(text, { user = 'owner', runner: want, voice = false, clientContext = null, document = null, attachments: attIds = [], internal = false, notice = false, note = null } = {}) { // note: a private line for the engine only (live intake's guess), never shown
     if (attIds?.length && !this.attachments) throw Object.assign(new Error('attachments are not enabled'), { status: 400 });
     // The two kinds of chat never mix: the main chat refuses a document, a document session refuses any other document than its own.
     if (document != null && !this.binding) throw Object.assign(new Error('Document messages belong to that document\'s own Neon session, not the main chat.'), { status: 400 });
@@ -235,7 +235,7 @@ export class ChatManager {
     const trimmed = String(text ?? '').trim();
     if (!attIds?.length && /^\/recover$/i.test(trimmed)) return this.recover();
     if (!attIds?.length && /^\/new$/i.test(trimmed)) return this.newSession(); // /new: end this segment (its brief carries forward) and start a fresh one; it needs no document check
-    const flag = !attIds?.length && /^\/student(?:\s+(on|off))?$/i.exec(trimmed); // /student [on|off]: mark (or unmark) this segment as student data
+    const flag = !attIds?.length && /^\/student(?:\s+(on|off))?$/i.exec(trimmed); // /student [on|off]: mark (or unmark) this segment as private
     if (flag) return this.studentSegment(flag[1]?.toLowerCase() !== 'off');
     let doc = null;
     if (document != null) {
@@ -262,7 +262,7 @@ export class ChatManager {
       const available = Object.fromEntries(['claude-code', 'codex', 'agy', 'opencode', 'direct-local'].map((id) => [id, !!this.runnerFactories[id] && this.runnerInfo.find((r) => r.id === id)?.ok !== false]));
       const reasons = Object.fromEntries(this.runnerInfo.filter((r) => r.ok === false && r.reason).map((r) => [r.id, r.reason]));
       let roles = null; try { roles = this.roles(); } catch {} // a saved change in Settings is read here, so it applies to this very turn
-      const decision = route({ ...snapshot, text, cleared: notStudent, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode', now: this.now(), when: resetsAt });
+      const decision = route({ ...snapshot, text, want: 'auto', current: this.run ? this.runner?.id : null, last: this.seg?.lastRunner, heldStudent: held.length > 0 || !!doc?.private || !!this.seg?.student || !!this.project?.local, available, reasons, roles, privateRunner: this.runnerInfo[0]?.id === 'direct-local' ? 'direct-local' : 'opencode', now: this.now(), when: resetsAt });
       try { this.onRoute({ where: 'chat', session: this.session, runner: decision.runner ?? null, role: decision.role ?? null, model: decision.model ?? null, kind: decision.kind ?? null, reason: decision.reason ?? decision.error, refused: !!decision.error }); } catch {}
       if (decision.error) throw Object.assign(new Error(decision.error), { status: 409, ...(decision.kind === 'student' ? { code: 'student-data' } : decision.refused ? { code: 'engine-unavailable' } : {}) });
       studentTurn = decision.kind === 'student'; rid = decision.runner; meta = { role: decision.role ?? null, model: decision.model ?? '', klass: decision.klass ?? null, notice: decision.notice ?? null };
@@ -270,14 +270,14 @@ export class ChatManager {
     if (!this.runnerFactories[rid]) throw Object.assign(new Error(`unknown assistant '${rid}'`), { status: 400 });
     const info = this.runnerInfo.find((r) => r.id === rid);
     if (info?.ok === false) throw Object.assign(new Error(`${info.label} is not available: ${info.reason}`), { status: 409 });
-    // Manual cloud selections still cannot receive possibly-student files. The class is the one the decision gave (OpenCode on a non-local model is cloud).
+    // Manual cloud selections still cannot receive files the user keeps private. The class is the one the decision gave (OpenCode on a non-local model is cloud).
     const klass = meta.klass ?? info?.klass ?? this.runner?.klass ?? 'cloud';
     if (doc?.private && klass !== 'local') throw Object.assign(new Error('This document or its PDFs need Neon Private. Switch to Private before sending.'),{status:409,code:'student-data'});
-    // A local project is student data before its segment even exists (the first message of a segment comes here before #startSegment).
-    if ((this.seg?.student || this.project?.local) && klass !== 'local') throw Object.assign(new Error(`This segment is marked as student data, so only the private engine may answer it, not ${info?.label ?? rid}. Switch to Private, or send /student off if it is not about student data (or /new for a fresh segment).`), { status: 409, code: 'student-data' });
+    // A local project is private before its segment even exists (the first message of a segment comes here before #startSegment).
+    if ((this.seg?.student || this.project?.local) && klass !== 'local') throw Object.assign(new Error(`This segment is marked private, so only the private engine may answer it, not ${info?.label ?? rid}. Switch to Private, or send /student off to take the mark off (or /new for a fresh segment).`), { status: 409, code: 'student-data' });
     if (held.length && klass !== 'local') {
       const priv = this.runnerInfo.find((r) => r.klass === 'local');
-      throw Object.assign(new Error(`${held.length === 1 ? `"${held[0].name}" is` : `${held.length} of these files are`} marked as possibly student data, so only ${priv ? 'the private engine (Neon · Private)' : 'a private engine'} may see ${held.length === 1 ? 'it' : 'them'}, not ${info?.label ?? rid}. Switch to Private, or mark the file "not student data" if it is safe to share.`), { status: 409, code: 'student-data' });
+      throw Object.assign(new Error(`${held.length === 1 ? `"${held[0].name}" is` : `${held.length} of these files are`} marked private, so only ${priv ? 'the private engine (Neon · Private)' : 'a private engine'} may see ${held.length === 1 ? 'it' : 'them'}, not ${info?.label ?? rid}. Switch to Private, or press the file's "Private only" label to let any engine see it.`), { status: 409, code: 'student-data' });
     }
     const wanted = info?.attach ?? (klass === 'local' ? 'text' : 'native');
     // 'vision' holds only on the local model: OpenCode with a cloud model picked in Engine roles gets the text-only path, and no images.
@@ -302,6 +302,8 @@ export class ChatManager {
     if (doc && klass === 'local') (this.seg.protectedThreads ??= {})[rid] = true;
     if (this.binding && (doc?.private || held.length)) this.seg.protectedDoc = true; // from now on this segment's transcript and brief go to the private engine only
     const dataClass = held.length ? 'student' : (doc || this.seg.protectedThreads?.[rid]) ? 'private' : (this.seg.student || studentTurn) ? 'student' : klass === 'local' ? 'private' : 'normal'; // a turn the private engine answers is private (it may have read student data through a tool, which no attachment flag shows); the whole turn (message, reply, tools) is tagged, so cloud agents reading the stream never see it
+    // The user's own private turn (a marked segment or message, or a private engine they picked) keeps the files shared in it private.
+    if (atts.length && (this.seg.student || studentTurn || (requested !== 'auto' && klass === 'local'))) for (const a of atts) this.attachments.hold(a);
     if (doc && !internal) await this.workbench.message(doc.path,text);
     const userEv = this.publish(this.session, this.#ev('message', { role: 'user', text, ...(atts.length ? { attachments: atts.map((a) => ({ ...publicView(a), ...(att.notes[a.id] ? { note: att.notes[a.id] } : {}) })) } : {}) }, { kind: 'user', id: user }, { dataClass }));
     if (atts.length) this.attachments.markSent(atts.map((a) => a.id));
@@ -439,12 +441,12 @@ export class ChatManager {
     this.#startSegment('manual');
     return { command: 'recover', segment: this.seg.id };
   }
-  // /student: flag this segment (not the whole conversation) as student data. Its turns are tagged 'student', so cloud engines never get them in catch-up, briefs,
+  // /student: flag this segment (not the whole conversation) as private. Its turns are tagged 'student', so cloud engines never get them in catch-up, briefs,
   // history or the archive; the segments around it stay searchable. It takes effect from the next message, and the private engine answers while it is on.
   async studentSegment(on = true) {
     if (this.run) throw Object.assign(new Error('Neon is still answering; press Stop first, then /student.'), { status: 409 });
     if (!this.seg) this.#startSegment(this.lastClosed ? 'idle' : 'manual');
-    if (!on && this.project?.local) throw Object.assign(new Error(`${this.project.name} holds student data, so its conversation stays on the private engine; /student can't be turned off here.`), { status: 409, code: 'student-data' });
+    if (!on && this.project?.local) throw Object.assign(new Error(`${this.project.name} is marked private, so its conversation stays on the private engine; /student can't be turned off here.`), { status: 409, code: 'student-data' });
     if (on) this.seg.student = true; else delete this.seg.student;
     delete this.seg.byProject; // the user's own mark
     this.publish(this.session, this.#ev('session.segment', { action: 'student', segmentId: this.seg.id, student: on }, { kind: 'system', id: 'shell' }));

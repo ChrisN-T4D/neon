@@ -1,7 +1,7 @@
 // The job runner's real ports (runner.mjs lists them): git worktrees on the device that holds the repos, Neon's own checks,
 // diffs, applying a text worker's files, the workers, cards and reports. Every command here is Neon's code, run with
 // `approved: true` because the user approved it on the plan card (or it is Neon's own git plumbing); check commands still
-// go through the same secret and student-data walls as everything else.
+// go through the same secret and private-data walls as everything else.
 //
 // A job's working copy: `git worktree add` of the repo's HEAD at <home>/neon-jobs/<job id>, on branch job/<job id>. Each
 // step that passes is committed there (only its own files) and anything else is reset, so the next step's diff is its own.
@@ -62,9 +62,9 @@ export function createPorts({ devices, device = HOST_DEVICE, jobsDir = null, tex
     // asks the user for it (permissions.mjs), and until they allow it the walls refuse it as before.
     isWalled(path, job) { const abs = `${job.repo ?? ''}/${path}`; if (isSecretPath(abs) && !secretByWordOnly(abs)) return 'secrets'; if (!job.local && !job.notPrivate && isStudentPath(abs)) return 'student data'; return null; },
     // The second model's check of a Herdr build's report against what changed (herdr-review.mjs). Only there when a reviewer is set up.
-    // A local job, or any changed file the walls call student data, is checked by the local model and nothing else.
+    // A local job, or any changed file on the private-data list, is checked by the local model and nothing else.
     ...(reviewer ? { reviewReport: ({ job, report, changes, signal }) => reviewer.review({ job, report, changes, signal, student: !!job.local || (!job.notPrivate && changes.paths.some((p) => isStudentPath(`${job.repo ?? ''}/${p}`))) }) } : {}),
-    // The owner's way out for a repo the private-data rules match by its path (core/policy/overrides.mjs): never for grading records.
+    // The owner's way out for a repo the private-data rules match by its path (core/policy/overrides.mjs): never for Neon's own data.
     mayReopen(repo) { return !!rules?.addException && !!exceptionLine(repo) && mayRemember(repo); },
     reopen(repo) { if (!ports.mayReopen(repo)) throw new Error(`${repo} can't be taken out of the private-data rules from a card`); rules.addException(exceptionLine(repo), 'owner (job card)'); },
 
@@ -187,7 +187,7 @@ export function createPorts({ devices, device = HOST_DEVICE, jobsDir = null, tex
       }
     },
 
-    // Neon runs each check itself, from the worktree root. A command that would touch a secret (or student data, for a
+    // Neon runs each check itself, from the worktree root. A command that would touch a secret (or private data, for a
     // cloud job) is refused here exactly as it would be for a model.
     async checks({ job, checks }) {
       const results = [];

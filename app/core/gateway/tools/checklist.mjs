@@ -51,10 +51,11 @@ export function register({ checklists = null, projects = null, isSourcePrivate =
     add(name, description, { project: projectProp, ...properties }, required, async (a, caller) => {
       const p = target(a, caller), clean = { project: p.id, ...check(a ?? {}) };
       if (!p.local && (caller?.class === 'local' || !!isSourcePrivate?.(caller))) {
-        const r = await approve(caller, name, clean, null);
+        const r = await approve({ ...caller, forceAsk: caller.forceAsk ? true : undefined }, name, clean, null, { guard: true }); // the private-source card keeps its own words and always shows
         log(caller, name, 'asked', p.id, 'asked', { askId: r.ev.id });
         return { text: r.text, ev: r.ev };
       }
+      if (caller?.forceAsk) { const r = await approve(caller, name, clean, null); log(caller, name, 'rule-ask', p.id, 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
       return { text: await run(p, clean, caller) };
     });
     const run = async (p, clean, caller) => {

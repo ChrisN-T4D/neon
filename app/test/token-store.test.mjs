@@ -1,12 +1,15 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isSecretPath } from '../core/policy/policy.mjs';
+import { isSecretPath, setExtraRules } from '../core/policy/policy.mjs';
 import { join } from 'node:path';
 import { createTokenStore, TOKEN_NAME, VALUE_MAX } from '../core/gateway/token-store.mjs';
 import { createCredentials } from '../core/gateway/credentials.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
+import { applySecretMarks } from './user-marks.mjs';
+
+afterEach(() => setExtraRules(null));
 
 // Settings > Tokens: the store, the `store:NAME` source in the credential broker, and the routes. Synthetic values, temp folders.
 const tmp = (p = 'tokens-') => mkdtempSync(join(tmpdir(), p));
@@ -148,7 +151,8 @@ test('http: with no token store configured the route says so instead of failing'
   try { const r = await fetch(`http://127.0.0.1:${srv.address().port}/settings/tokens`, { headers: { authorization: 'Bearer ui-1' } }); assert.equal(r.status, 404); } finally { srv.close(); }
 });
 
-test('wall: the token file lives inside the shell\'s secret wall, so no assistant can read it through the gateway', () => {
+test('wall: with opt-in secret rules configured, the token file lives inside the shell\'s secret wall, so no assistant can read it through the gateway', () => {
+  applySecretMarks({ home: homedir() });
   assert.equal(isSecretPath(join(homedir(), '.config', 'neon', 'saved-tokens.json')), true);
   assert.equal(isSecretPath(join(homedir(), '.config', 'neon', 'credentials.json')), true);
 });

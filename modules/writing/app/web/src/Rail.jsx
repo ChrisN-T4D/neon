@@ -303,7 +303,7 @@ function Grade({ path, events, onJump }) {
   return (
     <div className="scroll">
       {modePicker}
-      {info?.student && <div className="local-note">Student document: processed only by the local model on this network. Nothing is sent to a cloud model.</div>}
+      {info?.student && <div className="local-note">Private document: only the local model on this network may open it. Nothing is sent to a cloud model.</div>}
       <div className="row"><button className="go" disabled={running} onClick={run}>{running ? 'Grading…' : rec ? 'Grade again' : 'Grade with local model'}</button><button onClick={() => setSetup(!setup)}>{setup ? 'Hide' : 'Assignment and rubric'}</button></div>
       {setup && (
         <div className="gsetup">

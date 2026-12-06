@@ -8,6 +8,9 @@ import { createCredentials, classifyGraphql, scrub } from '../core/gateway/crede
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { createDevices } from '../devices/devices.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+secretMarksForFile();
 
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 const PROJ = '11111111-1111-4111-8111-111111111111', ENVID = '22222222-2222-4222-8222-222222222222', PG = '33333333-3333-4333-8333-333333333333';

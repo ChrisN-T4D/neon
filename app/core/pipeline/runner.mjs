@@ -36,7 +36,7 @@
 //   worktree: { create(job) -> { device, root }, commit(job), discard(job) }
 //   ship({ job }) -> { ok, text }                                                     backup, push, deploy, verify, roll back
 //   repoChecks(job) -> [command]                                                      a quick fix's checks (the repo's tests)
-//   isWalled(path, job) -> reason | null                                              secrets; student data unless the job is local
+//   isWalled(path, job) -> reason | null                                              secrets; private data unless the job is local
 //   rootOf(job), homeDir(), checkCredentials(needs, klass) -> [error], credentialStatus(name) -> { ok, missing },
 //   credentialsFor(klass) -> [{ name, description, commands }], pushAccess(job) -> { ok, text } | null      the permissions card
 //   report(job) -> void                                                               a job ended (chat summary, Board card)
@@ -107,7 +107,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const roleFor = (job, roleId) => {
     const cfg = cfgOf(job);
     if (!job.local || ENGINES[cfg.roles[roleId]?.engine]?.cls === 'local') return roleId;
-    // A job that touches student data runs local-only: Strata plans, reviews and signs off (plan, "Privacy").
+    // A private job runs local-only: Strata plans, reviews and signs off (plan, "Privacy").
     for (const id of ['fixer', 'coder', 'front']) if (cfg.roles[id] && ENGINES[cfg.roles[id].engine].cls === 'local') return id;
     return null;
   };
@@ -124,7 +124,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   const stopRun = (job) => { const h = job.run && handles.get(job.run.id); finishRun(job); try { h?.cancel?.(); } catch (e) { log(`pipeline ${job.id}: cancel failed: ${e.message}`); } };
   async function dispatch(job, purpose, { role, step = null, task = {}, standin = false, quotaFallback = false, primaryRole = null }) {
     const cfg = cfgOf(job), roleId = roleFor(job, role);
-    if (!roleId) return block(job, `No local role can do the ${role}'s part of a job that touches student data.`, { resume: 'continue' });
+    if (!roleId) return block(job, `No local role can do the ${role}'s part of a private job.`, { resume: 'continue' });
     const r = cfg.roles[roleId], eng = ENGINES[r.engine];
     const model = standin && r.standin ? r.standin : r.model;
     // Quota guard: skip straight to fallback when a cloud engine is exhausted, on cooldown, or past its reserve ceiling.
@@ -265,7 +265,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     const replan = replanning ? { stepId: job.replanOf, existingIds: job.steps.map((s) => s.id) } : null;
     // The walls are checked against the repo this plan works in (a first plan's repo isn't the job's yet).
     const asJob = { ...job, repo: replanning ? job.repo : plan.repo };
-    // Student data (the repo, or a file in it): the job runs on local models only (2026-11-29). That is Neon's call, not
+    // Private data (the repo, or a file in it): the job runs on local models only (2026-11-29). That is Neon's call, not
     // something a cloud orchestrator can plan around, so the plan goes to a local orchestrator instead of being rejected.
     if (!job.local && (ports.isWalled?.('', asJob) === 'student data' || (plan.steps ?? []).some((st) => (st.files ?? []).some((f) => ports.isWalled?.(f, asJob) === 'student data')))) {
       if (!runIsLocal(job)) return goLocal(job, plan, replanning);
@@ -636,23 +636,23 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.request.text, brief: job.request.brief ?? null, previous: job.plan, problem: why, note, done } });
   }
 
-  // A cloud job reached student data: from here on it runs on local models only. The cloud run stops; the plan (written
+  // A cloud job reached private data: from here on it runs on local models only. The cloud run stops; the plan (written
   // without reading that data: the walls refused it) goes to the local orchestrator to plan properly.
   const runIsLocal = (job) => { const r = job.run && cfgOf(job).roles[job.run.role]; return !!r && ENGINES[r.engine]?.cls === 'local'; };
-  const markLocal = (job, repo) => { job.local = true; event(job, 'local', { why: `${repo} is behind the student-data wall` }); save(job); tell(job, { type: 'went-local', repo }); };
+  const markLocal = (job, repo) => { job.local = true; event(job, 'local', { why: `${repo} matches your private-data list` }); save(job); tell(job, { type: 'went-local', repo }); };
   function goLocal(job, plan, replanning) {
     const run = accepted(job), repo = replanning ? job.repo : plan.repo;
-    const why = `${repo} is behind the student-data wall, so this job runs on local models only`;
+    const why = `${repo} matches the private-data list, so this job runs on local models only`;
     markLocal(job, repo);
     if (job.worktree?.repo && job.worktree.repo !== repo) later(job, async () => { await ports.worktree.discard(snapshot(job)); job.worktree = null; save(job); });
     later(job, () => dispatch(job, 'plan', { role: 'orchestrator', task: replanning ? run.task : { goal: job.request.text, brief: job.request.brief ?? null, previous: plan, problem: `${why}. A cloud model wrote the plan below without being able to read the repo; check it against the code.`, note: '', done: [] } }));
-    return 'This repo holds student data, so Neon moved the job to local models; they plan it from here. Stop now and end your turn.';
+    return 'This repo is private, so Neon moved the job to local models; they plan it from here. Stop now and end your turn.';
   }
-  // A quick fix reached student data: same, its scope is sized again by a local fixer.
+  // A quick fix reached private data: same, its scope is sized again by a local fixer.
   function goLocalFix(job) {
     accepted(job); markLocal(job, job.scope?.repo ?? job.repo);
     later(job, () => dispatch(job, 'scope', { role: job.fix.role, task: { request: job.request } }));
-    return 'This touches student data, so Neon moved the fix to a local model. Stop now and end your turn.';
+    return 'This touches private data, so Neon moved the fix to a local model. Stop now and end your turn.';
   }
 
   // ---- brainstorm lane: the chat runs the thinker with this key; its brief puts up the build card
@@ -920,7 +920,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
   }
   const stepOf = (job, id) => job.steps.find((s) => s.id === id);
   const snapshot = (job) => JSON.parse(JSON.stringify(job));
-  // A brainstorm turn: the thinker's role (Strata when the thread touches student data) and a read-only key with submit_brief.
+  // A brainstorm turn: the thinker's role (Strata when the thread is private) and a read-only key with submit_brief.
   function thinkTurn(jobId) {
     const job = jobs.get(jobId); if (!job || job.state !== 'thinking') throw new Error('not a brainstorm that is thinking');
     const cfg = cfgOf(job), roleId = roleFor(job, 'thinker'), r = cfg.roles[roleId];
@@ -936,7 +936,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
 
   const short = (id) => String(id).replace(/^job-/, '');
   const api = {
-    // Start a job, a quick fix or a brainstorm. request: { text, from, brief? }; local: the work touches student data.
+    // Start a job, a quick fix or a brainstorm. request: { text, from, brief? }; local: the work is private.
     // plan: a plan written by hand (a job only). It is checked like the orchestrator's, and the job starts at its plan card.
     // from: { id, plan, why, note, by } when this job picks up one that ended unfinished (restart): it is planned with that.
     async start({ lane = 'job', request, local = false, plan = null, from = null }) {
@@ -1045,11 +1045,11 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
     consultKey(jobId, engine) {
       const job = jobs.get(jobId); if (!job || job.lane !== 'brainstorm' || FINAL.includes(job.state)) throw new Error('not a brainstorm');
       if (!ENGINES[engine]) throw new Error(`unknown engine ${engine}`);
-      if (job.local && ENGINES[engine].cls !== 'local') throw new Error('this brainstorm touches student data, so only local models may see it');
+      if (job.local && ENGINES[engine].cls !== 'local') throw new Error('this brainstorm is private, so only local models may see it');
       const run = newId('consult'); return { run, key: keyring.mint({ job: job.id, run, purpose: 'consult', engine: ENGINE_USER[engine], cls: ENGINES[engine].cls }) };
     },
     revokeRun: (run) => keyring.revokeRun(run),
-    // A brainstorm that touched student data stays on local models from then on.
+    // A brainstorm that went private stays on local models from then on.
     markLocal: (jobId) => enqueue(jobId, () => { const job = jobs.get(jobId); if (!job || job.local || FINAL.includes(job.state)) return; job.local = true; event(job, 'local', {}); save(job); }),
     // End a brainstorm (the user moved on): a running turn is stopped, and the thread is done.
     endBrainstorm: (jobId, text = 'Brainstorm ended.') => enqueue(jobId, async () => { const job = jobs.get(jobId); if (!job || job.lane !== 'brainstorm' || FINAL.includes(job.state)) return; stopRun(job); return finish(job, 'done', text); }),

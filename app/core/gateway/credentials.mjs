@@ -29,7 +29,7 @@
 // Anything the rules do not name is refused, and approval never widens a rule: the command is validated again when it runs.
 // `anyArgs: true` (tier "act" only) lets ANY words follow the prefix, for a credential whose every use the user reads on its card (sudo on a host:
 // `"run": ["sudo", "-k", "-A"], "anyArgs": true`). The command after the prefix must start with a program name or absolute path (never an option or
-// VAR=value the prefix program would take as its own, like sudo -E), every word is plain text, and the secret and student walls check every word.
+// VAR=value the prefix program would take as its own, like sudo -E), every word is plain text, and the secret and private walls check every word.
 //
 // `tunnel: { "environment": ID, "service": ID, "port": 5432 }` on a command credential gives a database that has NO standing public proxy a way in: while ONE
 // approved command runs, the shell opens a Railway TCP proxy to that service (unless it already has one), hands the proxy's host and port to the
@@ -270,13 +270,13 @@ export function createCredentials({ file, home, devices, runBws = null, tokenSto
     return { ok: true, plain };
   }
   // An anyArgs rule: whatever follows is judged by the user on the card. What is still checked: it starts with a program (so the prefix program takes no more
-  // options: `sudo -k -A -E env` would keep the secret in the environment), its words are plain text, and the walls refuse secret and student paths in any word.
+  // options: `sudo -k -A -E env` would keep the secret in the environment), its words are plain text, and the walls refuse secret and private paths in any word.
   function matchAny(rest, c, klass) {
     if (!rest.length) return { why: 'say the command that follows it' };
     if (!ANY_HEAD.test(rest[0])) return { why: `the command must start with a program name or an absolute path, not "${rest[0].slice(0, 40)}" (no options or VAR=value before it)` };
     if (rest.some((a) => a.length > ANY_WORD_MAX || /[\u0000-\u001f\u007f]/.test(a))) return { why: `each word must be plain text of at most ${ANY_WORD_MAX} characters` };
     const hit = policyHits([rest], klass, { home: c.deviceHome ?? home });
-    if (hit) return { why: `it names ${hit.kind === 'student' ? 'student data' : 'a protected path or secret'} ("${String(hit.arg ?? '').slice(0, 60)}"), which a credential command may never touch` };
+    if (hit) return { why: `it names ${hit.kind === 'student' ? 'private data' : 'a protected path or secret'} ("${String(hit.arg ?? '').slice(0, 60)}"), which a credential command may never touch` };
     return { ok: true };
   }
   const describeRule = (r) => r.anyArgs ? `${r.run.join(' ')} <any command> (needs approval every time)${r.note ? ` - ${r.note}` : ''}` : `${r.run.join(' ')}${[...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].length ? ' [' + [...r.flags, ...r.valueFlags.map((f) => `${f} <v>`), ...r.textFlags.map((f) => `${f} <text>`)].join(' ') + ']' : ''}${r.positional ? ` (+${r.positional} arg)` : ''} (${r.tier === 'read' ? 'runs directly' : 'needs approval'})${r.pin.length ? ` [file pinned: ${r.pin.map((x) => x.file).join(', ')}]` : ''}${r.reviewDir ? ` [any ${r.reviewDir}/NAME.js you write there: the user reads its full text on the card and only those exact bytes run, once per approval. It must be self-contained (require only pg, fs, crypto, path, util, assert, buffer, zlib; no relative files, network, child processes, eval or file writes), at most ${REVIEW_MAX_LINES} lines; make it preview by default and write only with --apply]` : ''}${r.note ? ` - ${r.note}` : ''}`;

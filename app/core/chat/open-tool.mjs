@@ -98,7 +98,7 @@ export function buildOpen(args, who, now = new Date(), { projects = null, curren
     label = p.name;
     if (rawMsg) {
       if (rawMsg.length > MAX_DRAFT) bad(`message must be ${MAX_DRAFT} characters or fewer`);
-      if (sourcePrivate && !p.local) bad(`This conversation may hold student or private data, so it cannot carry a handoff message into a cloud project (${p.name}). You can switch to ${p.name} without a message, or hand off to a local project.`);
+      if (sourcePrivate && !p.local) bad(`This conversation is private, so it cannot carry a handoff message into a cloud project (${p.name}). You can switch to ${p.name} without a message, or hand off to a local project.`);
       draft = rawMsg;
       if (p.local || sourcePrivate) student = true;
     }
@@ -106,7 +106,7 @@ export function buildOpen(args, who, now = new Date(), { projects = null, curren
   if (rawMsg && ws !== 'project') {
     if (ws !== 'chat') bad('message only applies to workspace "project" or "chat"');
     if (rawMsg.length > MAX_DRAFT) bad(`message must be ${MAX_DRAFT} characters or fewer`);
-    if (sourcePrivate) bad('This conversation may hold student or private data, so it cannot carry a handoff message into the main chat. You can switch without a message.');
+    if (sourcePrivate) bad('This conversation is private, so it cannot carry a handoff message into the main chat. You can switch without a message.');
     draft = rawMsg;
   }
   if (doc != null) {

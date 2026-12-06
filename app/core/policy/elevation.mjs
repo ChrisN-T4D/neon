@@ -32,7 +32,7 @@ export const SCOPES = {
     say: 'Everything in Code and logs, plus read and write secret files and folders (.env files, token files, ~/.claude, ~/.codex, cloud CLI configs). Token-looking values in anything it reads are still masked, so an edit can overwrite a masked value: it keeps a backup. It also opens ONE file in the shell\'s config folder, credentials.json (the list of commands each credential may run), which read_file then shows unmasked so it can be edited safely.',
   },
 };
-export const FLOOR_SAY = 'Never lifted, whatever is granted: the shell\'s own config folder (its tokens, rules, soul and this grant; the one exception is credentials.json, which a Secrets grant opens), SSH and GPG keys, password vaults, and the Claude, Codex and OpenCode sign-in files. Student data keeps its own per-call card.';
+export const FLOOR_SAY = 'Never lifted, whatever is granted: the shell\'s own config folder (its tokens, rules, soul and this grant; the one exception is credentials.json, which a Secrets grant opens), SSH and GPG keys, password vaults, and the Claude, Codex and OpenCode sign-in files. Private data keeps its own per-call card.';
 
 const bad = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 

@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { validateConfig, resolveRole, effectiveModel, engineClass, routeLine } from './engine-roles.mjs';
-import { looksStudent } from '../chat/jobs.mjs';
+import { studentFlag } from '../chat/jobs.mjs';
 
 const SAVED = fileURLToPath(new URL('../../data/engine-roles.json', import.meta.url));
 const DEFAULTS = fileURLToPath(new URL('../../data/engine-roles.defaults.json', import.meta.url));
@@ -24,13 +24,13 @@ export function resolveBoardTask(task, { project = {}, config, rolesFile, defaul
   if (!checked.ok) throw new Error('Board role settings are invalid; no worker was started.');
   config = checked.config;
   const text = [task.title ?? '', task.description ?? ''].join('\n');
-  if (looksStudent(text)) {
+  if (studentFlag(text)) {
     if (task.agentType !== 'opencode' || engineClass('opencode', task.model) !== 'local')
-      throw new Error('Student-data cards require an explicit private run on the local model; no cloud worker was started.');
+      throw new Error('Cards marked private require an explicit private run on the local model; no cloud worker was started.');
     const model = effectiveModel('opencode', task.model);
-    return { agentType: 'opencode', model, role: 'private run', reason: 'student data stays private',
-      message: routeLine({ role: 'private run', engine: 'opencode', model, reason: 'student data stays private' }),
-      instructions: 'Private student-data task. Keep all data local; never send it to cloud tools, memory, vault, or external messages.' };
+    return { agentType: 'opencode', model, role: 'private run', reason: 'marked private',
+      message: routeLine({ role: 'private run', engine: 'opencode', model, reason: 'marked private' }),
+      instructions: 'Private task. Keep all data local; never send it to cloud tools, memory, vault, or external messages.' };
   }
   // The user, 2026-11-20: an agent picked on the card wins (a card whose agent differs from the project default was picked, by the user or by the shell's card gate,
   // which applies the same rules first); otherwise the role decides, and a role never puts a card on the local model (resolveRole). The local model owns a card only when picked.

@@ -55,14 +55,14 @@ test('the delegation note names ask-local, requires verifying its output, and in
   assert.match(DELEGATION_NOTE, /ask-local/); assert.match(DELEGATION_NOTE, /must verify its output/); assert.match(DELEGATION_NOTE, /untrusted/); assert.match(DELEGATION_NOTE, /do not look for another route/);
 });
 
-test('a saved table that still gives the local model jobs does not move a card onto it, and a student card needs an explicit private run', async () => {
+test('a saved table that still gives the local model jobs does not move a card onto it, and a card the user marked #student needs an explicit private run', async () => {
   const cfg = JSON.parse(JSON.stringify(defaultConfig()));
   Object.assign(cfg.roles.find((r) => r.name === 'local helper'), { name: 'coder', jobs: ['boilerplate', 'test scaffolding', 'renames'] });
   const dir = mkdtempSync(join(tmpdir(), 'card-gate-')), calls = [];
   const board = async (name, args) => {
     calls.push([name, args]);
     if (name === 'board_projects') return JSON.stringify([PROJECT]);
-    if (name === 'board_list_cards') return JSON.stringify([...Object.values(CARDS), { id: 'stud0001-0007', title: 'Summarize student submissions', agentType: 'claude' }]);
+    if (name === 'board_list_cards') return JSON.stringify([...Object.values(CARDS), { id: 'stud0001-0007', title: 'Summarize the submissions #student', agentType: 'claude' }]);
     return '{}';
   };
   const gate = createCardGate({ board, probeBroker: async () => true, log: createRoutingLog(join(dir, 'r.jsonl')), roles: () => cfg });

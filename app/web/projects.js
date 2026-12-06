@@ -273,8 +273,8 @@
   function privacyBox(p) {
     return el('div', { class: 'pj-row pj-grant' },
       el('span', { class: 'grow' }, el('b', { text: p.local ? 'Private model only ' : 'Open to every assistant ' }), el('span', { class: 'pj-muted', text: p.local ? 'only your own GPU works in this project.' : 'cloud assistants may work in this project.' })),
-      el('button', { class: 'pj-btn', type: 'button', text: p.local ? 'Not student data: allow cloud' : 'Make private', onclick: async (e) => {
-        if (p.local && !confirm(`Open ${p.name} to cloud assistants? Do this only if it holds no student data. What was already said in its conversation stays private.`)) return;
+      el('button', { class: 'pj-btn', type: 'button', text: p.local ? 'Allow cloud assistants' : 'Make private', onclick: async (e) => {
+        if (p.local && !confirm(`Open ${p.name} to cloud assistants? What was already said in its conversation stays private.`)) return;
         e.currentTarget.disabled = true;
         const r = await fetch(`/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ local: !p.local }) });
         if (!r.ok) alert((await r.json().catch(() => ({}))).error || `Could not change it (${r.status})`);

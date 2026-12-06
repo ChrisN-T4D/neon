@@ -148,7 +148,7 @@
       if (s.viewport) w.vp = s.viewport;
       const shown = /^https?:/.test(s.url) ? s.url : '';
       if (shown) { if (document.activeElement !== input) input.value = shown; if (st.url !== shown) { st.url = shown; persist(); } open.href = shown; open.hidden = false; }
-      if (!w.err && approve.hidden) say(s.student ? 'This page is on a student-data service: only Private mode Neon can read or act on it.' : s.title || '');
+      if (!w.err && approve.hidden) say(s.student ? 'This page is on a private service: only Private mode Neon can read or act on it.' : s.title || '');
       if (w.active && w.mode === 'live' && (!w.streaming || w.since !== s.since)) startStream(s.since);
     };
     const poll = async () => {

@@ -1,8 +1,11 @@
-// Tests for the research_folder gateway tool: one card, background run, walls, and delivery.
-// Covers approval flow, student-data rules, secrets wall, and failure reporting.
+// Tests for the research_folder gateway tool: one card, background run, opt-in secrets wall, and delivery.
+// Covers approval flow, mode-only privacy (no folder-name privacy wall), opt-in secrets wall, and failure reporting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGateway } from '../core/gateway/gateway.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+secretMarksForFile({ home: '/home/neon' });
 
 function world({ result = { answer: 'A [1].', sources: [{ n: 1, file: '/x', page: 1 }], files: 1, pages: 1, skipped: 0, unreadable: 0, passages: 1 }, fail = null } = {}) {
   const cards = [], runs = [], delivered = [];
@@ -43,31 +46,38 @@ test('approved: it runs in the background and the answer goes to the conversatio
   assert.ok(w.delivered[0].text.startsWith('[Research result for /Documents/Textbooks]'));
 });
 
-test('a student-data folder: refused for a cloud engine, allowed from a local conversation', async () => {
+test('Nextcloud folder names do not block cloud research (privacy is opt-in mode / Connections only)', async () => {
   const w = world();
-  await assert.rejects(
-    w.gw.call('research_folder', { folder: '/Private/course', question: 'What is in here?' }, cloud),
-    /student data.*local conversation/s
-  );
-  const r = await w.gw.call('research_folder', { folder: '/Private/course', question: 'What is in here?' }, local);
-  assert.ok(r.ev !== undefined);
+  const rCloud = await w.gw.call('research_folder', { folder: '/Private/course', question: 'What is in here?' }, cloud);
+  assert.ok(rCloud.ev !== undefined);
+  const rLocal = await w.gw.call('research_folder', { folder: '/Private/course', question: 'What is in here?' }, local);
+  assert.ok(rLocal.ev !== undefined);
   const d = w.gw.describe('research_folder', { folder: '/Private/course', question: 'x?', source: 'nextcloud' });
-  assert.ok(d.say.includes('This folder is student data: the answer goes only to this private conversation.'));
+  assert.equal(d.say.some((l) => /marked as private/.test(l)), false);
 });
 
-test('a cloud lookup skips walled files inside an open folder', async () => {
+test('a lookup allows Nextcloud paths regardless of folder name, and skips opt-in secret files on a device', async () => {
   const w = world();
   await w.gw.executeApproved('research_folder', { folder: '/Documents', question: 'anything there?', source: 'nextcloud' }, cloud);
   await settle();
   const allow = w.runs[0].allow;
   assert.equal(allow('/Documents/a.txt'), true);
-  assert.equal(allow('/Private/b.txt'), false);
+  assert.equal(allow('/Private/b.txt'), true);
 
   const w2 = world();
-  await w2.gw.executeApproved('research_folder', { folder: '/Documents', question: 'anything there?', source: 'nextcloud' }, local);
+  await w2.gw.executeApproved('research_folder', { folder: '/home/neon/Documents', question: 'anything there?', source: 'device', machine: 'host' }, cloud);
   await settle();
-  const allow2 = w2.runs[0].allow;
-  assert.equal(allow2('/Private/b.txt'), true);
+  const allowDevCloud = w2.runs[0].allow;
+  assert.equal(allowDevCloud('/home/neon/Documents/a.txt'), true);
+  assert.equal(allowDevCloud('/home/neon/Documents/.env'), false);
+  assert.equal(allowDevCloud('/home/neon/.ssh/id_ed25519'), false);
+
+  const w3 = world();
+  await w3.gw.executeApproved('research_folder', { folder: '/home/neon/Documents', question: 'anything there?', source: 'device', machine: 'host' }, local);
+  await settle();
+  const allowDevLocal = w3.runs[0].allow;
+  assert.equal(allowDevLocal('/home/neon/Documents/a.txt'), true);
+  assert.equal(allowDevLocal('/home/neon/Documents/.env'), false);
 });
 
 test('a failed run still reports back', async () => {

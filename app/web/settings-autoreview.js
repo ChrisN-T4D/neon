@@ -27,7 +27,7 @@
     }
     function render(v) {
       box.replaceChildren(
-        el('p', { class: 'sub', text: 'Auto Review asks the local model model how risky a command is before (live) or after (shadow) it becomes an approval card. The walls (secrets, student data) always apply first. Report on neon: node ~/assistant-workbench/shell/bin/auto-review-report.mjs --days 7' }),
+        el('p', { class: 'sub', text: 'Auto Review asks the local model model how risky a command is before (live) or after (shadow) it becomes an approval card. The walls (secrets, your private-data list) always apply first. Report on neon: node ~/assistant-workbench/shell/bin/auto-review-report.mjs --days 7' }),
         el('div', { class: 'set-tabs', role: 'radiogroup', 'aria-label': 'Auto Review mode' }, v.modes.map((m) => el('button', { type: 'button', class: `set-tab${v.mode === m ? ' on' : ''}`, role: 'radio', 'aria-checked': String(v.mode === m), text: m[0].toUpperCase() + m.slice(1), onclick: () => set(m) }))),
         el('p', { text: WHAT[v.mode] ?? '' }),
         el('p', { class: 'sub', text: `Live applies on: ${v.devices.join(', ')}.${v.setBy ? ` Last set by ${v.setBy}${v.setAt ? ` at ${new Date(v.setAt).toLocaleString()}` : ''}.` : ''}` }),

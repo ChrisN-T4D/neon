@@ -1,7 +1,7 @@
 // Herdr-backed build runner for Neon (/job, /fix, hand_off, and builds from /brainstorm).
 //
 // Each job runs in its own isolated git worktree (~/neon-jobs/<id>, branch job/<id>) inside a dedicated Herdr workspace.
-// Inside the worktree the lead agent (Claude by default; OpenCode/Strata only for student-data repos) has full native CLI
+// Inside the worktree the lead agent (Claude by default; OpenCode/Strata only for private repos) has full native CLI
 // tools and Herdr CLI access to spawn, monitor and steer worker panes without cold restarts. Neon watches Herdr's live
 // pane states over the Unix socket, updates Projects + header chip, notifies chat when a pane is blocked or finished, and
 // puts up the Review & Ship card when the work is ready so Neon's existing ship.mjs handles safe merge, push, deploy and rollback.
@@ -43,7 +43,7 @@ function leadPrompt(job, out = []) {
     ? `\n\nSettled in brainstorm:\n- Goal: ${brief.goal ?? ''}${brief.decided?.length ? `\n- Decided:\n${brief.decided.map((d) => `  - ${d}`).join('\n')}` : ''}${brief.open?.length ? `\n- Open:\n${brief.open.map((o) => `  - ${o}`).join('\n')}` : ''}`
     : '';
   const localNote = job.local
-    ? '\n- PRIVACY: This repository contains student data. Stay strictly local: do NOT spawn cloud agents (no claude, codex, gemini, or agy panes). Only use local tools or opencode on the local model.'
+    ? '\n- PRIVACY: This repository is private. Stay strictly local: do NOT spawn cloud agents (no claude, codex, gemini, or agy panes). Only use local tools or opencode on the local model.'
     : '\n- You are running inside Herdr (HERDR_ENV=1). For larger or multi-part work, you can run `herdr --skill` and spawn/watch/steer sibling panes (for example `codex`, `opencode`, `claude`, or `agy`) in this workspace instead of doing everything sequentially.';
   const laneNote = job.lane === 'fix'
     ? '\n- This was started as a quick fix: keep the change focused and minimal unless a broader fix is clearly needed.'
@@ -337,7 +337,7 @@ export function createHerdrRunner({
     const wall = ports.isWalled?.('', { ...job, repo }) ?? null;
     if (wall === 'secrets') return finish(job, 'failed', `${repo} is behind the secrets wall.`);
     if (wall === 'student data' && !job.local && !job.privacyAsked && ports.mayReopen?.(repo)) {
-      // The rules guess from the repo's path, so the owner is asked once before the job is moved to local models (grading repos are not).
+      // The repo's path matches the owner's private-data list, so the owner is asked once before the job is moved to local models.
       job.privacyAsked = true; job.repo = repo; job.projectId = job.projectId || (ports.projectOf?.(repo) ?? null);
       to(job, 'awaiting_private_card', `${repo} matches the private-data rules`);
       await raise(job, 'private', { repo, goal: job.request.text }, ['local', 'once', 'always', 'cancel']);
@@ -345,7 +345,7 @@ export function createHerdrRunner({
     }
     if (wall === 'student data' && !job.local) {
       job.local = true;
-      event(job, 'local', { why: `${repo} is behind the student-data wall` });
+      event(job, 'local', { why: `${repo} matches your private-data list` });
       tell(job, { type: 'went-local', repo });
     }
     job.repo = repo;

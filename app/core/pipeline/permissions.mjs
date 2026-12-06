@@ -45,7 +45,7 @@ export function scanPlan({ root, repo = null, steps = [], finalChecks = [], klas
     const cl = classify(run), segs = cl.segs ?? [[run]], text = `cd ${quote(root)} && ${run}`;
     const hits = policyHits(segs, klass, { groups: cl.groups, home, cwd }), why = protectedWhy(text, null, { command: true });
     if (!hits && !why) continue;
-    if ((hits && hits.kind !== 'secret') || why === 'hard') { hard.push(`${where}: \`${run}\` is refused by ${hits && hits.kind !== 'secret' ? `Neon's ${hits.kind === 'student' ? 'student-data' : hits.kind === 'site' ? 'own-Nextcloud' : hits.kind} wall (${String(hits.arg ?? '').slice(0, 80)})` : 'the device (it names keys, .env files, .ssh or a credential store)'}. Check it another way; no card can allow it.`); continue; }
+    if ((hits && hits.kind !== 'secret') || why === 'hard') { hard.push(`${where}: \`${run}\` is refused by ${hits && hits.kind !== 'secret' ? `Neon's ${hits.kind === 'student' ? 'private-data' : hits.kind === 'site' ? 'own-Nextcloud' : hits.kind} wall (${String(hits.arg ?? '').slice(0, 80)})` : 'the device (it names keys, .env files, .ssh or a credential store)'}. Check it another way; no card can allow it.`); continue; }
     // A name rule: the words that trip it. Those that are paths in the repo can be approved; anything else (a flag, some text) can't.
     const words = cl.segs ? cl.segs.flat().filter((w) => typeof w === 'string') : run.split(/\s+/);
     const paths = [...new Set(words.filter((w) => WORD.test(w)).map((w) => repoPath(w, root)).filter(Boolean))], lift = { root, paths, ...(repo ? { repo } : {}) };

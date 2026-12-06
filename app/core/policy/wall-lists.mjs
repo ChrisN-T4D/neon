@@ -16,7 +16,7 @@ export const MAX_ITEMS = 200, MAX_LEN = 300;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 // Command guards. A command that can run anything, reach another machine, or destroy data cannot be put on the read-only or run-without-asking lists unless the guard that
-// names it has been switched off (Settings > Command guards; every guard starts on). Lifting a guard only allows you to ADD such a command to a list: the secret and student
+// names it has been switched off (Settings > Command guards; every guard starts on). Lifting a guard only allows you to ADD such a command to a list: the secret and private-data
 // walls and the shell-feature check still apply to it, and a built-in line is never blocked by a guard.
 const WORDS = (s) => s.split(/\s+/).filter(Boolean);
 export const GUARDS = [
@@ -40,37 +40,25 @@ const PATH_HELP = 'One per line. `*` matches inside one folder name, `**` crosse
 const NAME_HELP = 'One per line, matched against the last part of the path only: `*`, `?`, or `re:` and a regular expression. Case does not matter.';
 
 export const SECTIONS = [
-  { id: 'secrets', title: 'Secrets', blurb: 'Refused to every assistant, with no per-call override card. A path that matches a folder pattern or a file name pattern is a secret unless an exception matches it; an exception beats every rule that matches.' },
-  { id: 'student', title: 'Private data', blurb: 'Cloud engines (Claude, Codex) are refused; the private local model may. The rule is a guess from the name, so one call can be overruled on its approval card.' },
+  { id: 'secrets', title: 'Secrets', blurb: 'Starts empty: nothing is blocked by path or name unless you add a rule here. Any path that matches a rule you add is refused to every assistant (no per-call override card) unless an exception matches it. Output redaction of token- and key-shaped values always stays on.' },
   { id: 'writes', title: 'Writes that always ask', blurb: 'write_file runs directly only inside non-hidden folders under the home folder (with a backup and an undo id). These always show a card because something would later run them as you.' },
   { id: 'commands', title: 'Commands', blurb: 'Each command in a pipeline or chain must be on a list to run without a card. Any shell feature it cannot be sure about (redirect to a file, $( ), variables, globs, background &) makes the whole command ask.' },
-  { id: 'guards', title: 'Command guards', blurb: 'Normally a shell, sudo, ssh, a scripting language or a destructive command cannot be added to the read-only or run-without-asking command lists, because it would let an assistant run anything without a card. Each switch below is named for what it would allow, and every switch starts OFF, which keeps that guard in place. Turn one on to be able to add those commands to a list (you are asked to confirm). It only lets you add them: the secret and private-data walls still apply, and you still decide what goes on the list.' },
+  { id: 'guards', title: 'Command guards', blurb: 'Normally a shell, sudo, ssh, a scripting language or a destructive command cannot be added to the read-only or run-without-asking command lists, because it would let an assistant run anything without a card. Each switch below is named for what it would allow, and every switch starts OFF, which keeps that guard in place. Turn one on to be able to add those commands to a list (you are asked to confirm). It only lets you add them: any secret rules you added and the shell-feature check still apply, and you still decide what goes on the list.' },
   { id: 'tools', title: 'Tools', blurb: 'A tool you tick shows an approval card every time, before it runs.' },
-  { id: 'sandbox', title: 'Sandbox (neon)', blurb: 'On neon, read commands run in a sandbox where these folders are really invisible. A secret folder you exempt (or exempt everything under) is unhidden.' },
+  { id: 'sandbox', title: 'Sandbox (neon)', blurb: 'Starts empty. Folders you add here are hidden from sandboxed commands on neon. A secret folder you exempt (or exempt everything under) is unhidden.' },
 ];
+
+// Legacy path/URL/container privacy lists removed in favor of opt-in Private mode + Settings > Connections.
+// Kept here so older saved gateway-rules.json files on disk upgrade cleanly without failing validation.
+export const REMOVED_LIST_KEYS = new Set(['studentPaths', 'studentExceptions', 'studentContainers', 'studentUrlText', 'studentUrlExceptions', 'broadSearchRoots', 'sandboxHideStudent']);
 
 const W = (s) => s.split(/\s+/).filter(Boolean);
 export const SPEC = [
-  // ---- secrets
-  { key: 'secretPaths', section: 'secrets', kind: 'path', title: 'Secret folders and paths', help: PATH_HELP,
-    defaults: ['.ssh', '.gnupg', '/run/secrets', ...W('neon opencode rclone gh').map((x) => `.config/${x}`), '.codex', '.neon-node', 'agent-bridge', '.claude', '.aws', '.kube', '.docker/config*', '.railway*',
-      '.local/share/opencode', '.local/share/keyrings', '.local/share/neon/codex-home', '.local/share/neon/opencode-home', '.local/share/neon/document-runners'] },
-  { key: 'secretFileNames', section: 'secrets', kind: 'name', title: 'Secret file names', help: NAME_HELP,
-    defaults: ['.env', '.env.*', '*.env', '*.pem', '*.key', 'id_*', '*token*', '*secret*', '*credential*', 'auth.json', '.netrc', '.git-credentials', '.claude.json', '.npmrc', '.pypirc', '*.kdbx', '*password*'] },
-  { key: 'secretArgText', section: 'secrets', kind: 'text', title: 'Secret-looking command arguments', help: 'Text matched against each command argument as typed, so a command is refused even when the path is not spelled out. Plain text, or `re:` and a regular expression. Case does not matter.',
-    // `.env` as a file or folder name (`.env`, `.env.local`, `/app/.env`, `dir.env/`), not as source text: `process.env.PORT` and `import.meta.env.X` are code, and the old `\.env\b` refused every
-    // edit that mentioned them (2026-11-19: a one-line `sed` on server.js was refused as "a secret" and stalled a billing change). A real .env file is still caught by the file-name rules.
-    defaults: [String.raw`re:/\.ssh\b`, String.raw`re:\bid_(ed25519|rsa)\b`, String.raw`re:(?:^|[^\w])\.env\b|\w\.env(?=$|[\/\\])`] },
-  { key: 'secretExceptions', section: 'secrets', kind: 'path', title: 'Not a secret (exceptions)', exception: true, help: `Lifts the secret wall for these paths, for every assistant, wherever any rule above would have refused them. Keep it narrow and use "Check a path" first. Do not exempt ~/.config/neon: it holds these rules and Neon's soul, and an assistant could then rewrite them. Exempt a whole hidden folder (like ~/.config/gh) and commands see it too; exempt one file inside a hidden folder and only read_file and the Claude Code gate see it. Masking of token-looking values in what a command prints stays on. ${PATH_HELP}`, defaults: [] },
-  // ---- student data
-  { key: 'studentPaths', section: 'student', kind: 'path', title: 'Private data paths', help: PATH_HELP,
-    defaults: [String.raw`re:[\\/]grading([\\/]|$)`, String.raw`re:(^|[\\/])(students([\\/]|$)|student[\\/](work|data|files?|papers?|essays?|submissions?|records?|grades?)([\\/]|$)|students?[ _-]?(work|data|submissions?|papers?|essays?|files?|records?|grades?|names?|info\w*)([\\/]|$))`,
-      String.raw`re:\.local[\\/]share[\\/]neon([\\/]|$)`, String.raw`re:(^|[\\/])private([\\/]|$)`] },
-  { key: 'studentExceptions', section: 'student', kind: 'path', title: 'Not private data (exceptions)', exception: true, help: `For paths the name guess gets wrong. It only turns off the private-data rule; it never touches the secret wall. ${PATH_HELP}`, defaults: [] },
-  { key: 'studentContainers', section: 'student', kind: 'word', title: 'Private-data container names', help: 'A docker command whose arguments contain any of these words (anywhere in the name) is treated as touching private data. One word per line.', defaults: W('nextcloud') },
-  { key: 'studentUrlText', section: 'student', kind: 'word', title: 'Private-data web addresses', help: 'The headless browser asks before a cloud engine opens an address containing any of these words. One word per line. Your own Nextcloud site is private as a whole without being listed: cloud engines get no web page of it.', defaults: W('nextcloud') },
-  { key: 'studentUrlExceptions', section: 'student', kind: 'host', exception: true, title: 'Websites that are not private data', help: 'One site per line (like docs.example.com). The private-data rules stop applying to its pages, except addresses that point at grading.', defaults: [] },
-  { key: 'broadSearchRoots', section: 'student', kind: 'abs', title: 'Search roots that contain private folders', help: 'A recursive search (grep -r, find, rg, du, ls -R, tree) from one of these folders is refused for a cloud engine: name the folder you want instead. One absolute path per line.', defaults: ['/', '/home', '/home/neon', '/srv', '/mnt', '/data'] },
+  // ---- secrets (opt-in: every list starts empty; add only the paths or names you want refused)
+  { key: 'secretPaths', section: 'secrets', kind: 'path', title: 'Secret folders and paths', help: PATH_HELP, defaults: [] },
+  { key: 'secretFileNames', section: 'secrets', kind: 'name', title: 'Secret file names', help: NAME_HELP, defaults: [] },
+  { key: 'secretArgText', section: 'secrets', kind: 'text', title: 'Secret-looking command arguments', help: 'Text matched against each command argument as typed, so a command is refused even when the path is not spelled out. Plain text, or `re:` and a regular expression. Case does not matter.', defaults: [] },
+  { key: 'secretExceptions', section: 'secrets', kind: 'path', title: 'Not a secret (exceptions)', exception: true, help: `Lifts the secret wall for these paths, for every assistant, wherever any rule above would have refused them. Keep it narrow and use "Check a path" first. Masking of token-looking values in what a command prints stays on. ${PATH_HELP}`, defaults: [] },
   // ---- writes
   { key: 'writeCardPaths', section: 'writes', kind: 'path', title: 'Write cards: folders and paths', help: PATH_HELP, defaults: ['node_modules', String.raw`re:^/opt/neon([\\/]|$)`] },
   { key: 'writeCardFileNames', section: 'writes', kind: 'name', title: 'Write cards: file names that run commands', help: NAME_HELP,
@@ -91,9 +79,7 @@ export const SPEC = [
   // ---- tools
   { key: 'toolAsk', section: 'tools', kind: 'tool', title: 'Tools that always ask', help: 'Tick a tool and it shows an approval card every time, before it runs.', defaults: [] },
   // ---- sandbox
-  { key: 'sandboxHideSecret', section: 'sandbox', kind: 'rel', title: 'Folders hidden from every sandboxed command', help: 'One folder per line, relative to the home folder, no wildcards.',
-    defaults: ['.ssh', '.gnupg', '.codex', '.claude', '.claude.json', ...W('neon opencode rclone gh').map((x) => `.config/${x}`), '.local/share/opencode', '.local/share/neon/codex-home', '.local/share/neon/opencode-home', '.local/share/neon/document-runners', '.netrc', '.git-credentials', '.railway'] },
-  { key: 'sandboxHideStudent', section: 'sandbox', kind: 'rel', title: 'Folders hidden from cloud callers\' sandboxed commands', help: 'One folder per line, relative to the home folder, no wildcards. The private local model still sees them.', defaults: ['.local/share/neon', 'workspace/private'] },
+  { key: 'sandboxHideSecret', section: 'sandbox', kind: 'rel', title: 'Folders hidden from every sandboxed command', help: 'One folder per line, relative to the home folder, no wildcards.', defaults: [] },
 ];
 export const SPEC_BY_KEY = Object.fromEntries(SPEC.map((s) => [s.key, s]));
 export const LIST_KEYS = SPEC.map((s) => s.key);

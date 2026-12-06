@@ -22,5 +22,5 @@ be careful and say what you are about to change before you change it.
 
 ## Rules
 - Never print or copy secrets, tokens or passwords; never put them in a file.
-- Student data (papers, grades, names; folders like Grading/, students/) is for the local model only: do not open it here.
+- Anything the owner marked private is for the local model only: do not open it here.
 - Keep changes reversible and tell the owner exactly what changed.

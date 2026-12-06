@@ -9,6 +9,10 @@ import { NodeRegistry, NodeHub } from '../devices/hub.mjs';
 import { createDevices } from '../devices/devices.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { Asks, createExecutor } from '../core/chat/asks.mjs';
+import { secretMarksForFile } from './user-marks.mjs';
+
+// Secret lists start empty by default; these tests apply the classic opt-in secret rules.
+secretMarksForFile({ home: '/home/alex' });
 
 const canNs = spawnSync('unshare', ['-Urm', 'true']).status === 0;
 const AGENT = new URL('../devices/agents/node/agent.mjs', import.meta.url).pathname;
@@ -118,7 +122,7 @@ test('through the gateway: a paired node is used instead of ssh, with its own ho
   assert.ok(devices.known().includes('my-pc')); assert.equal(devices.via('my-pc'), 'node');
   const read = await gw.call('run_command', { device: 'my-pc', command: 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 3' }, cloud); assert.equal(read.text, 'PS: Get-Process | Sort-Object CPU -Descending | Select-Object -First 3'); assert.ok(!read.ev, 'a PowerShell read runs directly');
   const risky = await gw.call('run_command', { device: 'my-pc', command: 'Remove-Item C:\\Temp\\x' }, cloud); assert.ok(risky.ev); assert.equal(risky.ev.data.question, 'Run on my-pc: Remove-Item C:\\Temp\\x'); assert.equal(calls.filter((c) => c.op === 'run').length, 1, 'the risky one did not run'); await asks.answer(Object.keys(asks.items).at(-1), { choice: 'Deny' }, 'alex');
-  await assert.rejects(() => gw.call('read_file', { device: 'my-pc', path: 'C:\\Users\\alex\\.ssh\\config' }, cloud), /holds secrets/); const stu = await gw.call('read_file', { device: 'my-pc', path: 'C:\\Users\\alex\\Documents\\Grading\\c1\\a.docx' }, cloud); assert.ok(stu.ev && /student-data rule/.test(stu.text), 'a student path on the PC is an override card for a cloud engine (Alex\'s tap is the override), not a dead end'); assert.equal(calls.filter((c) => c.op === 'read').length, 0, 'and nothing was read'); await asks.answer(Object.keys(asks.items).at(-1), { choice: 'Deny' }, 'alex');
+  await assert.rejects(() => gw.call('read_file', { device: 'my-pc', path: 'C:\\Users\\alex\\.ssh\\config' }, cloud), /holds secrets/); const doc = await gw.call('read_file', { device: 'my-pc', path: 'C:\\Users\\alex\\Documents\\Grading\\c1\\a.docx' }, cloud); assert.ok(!doc.ev && /ok/.test(doc.text), 'no path-based privacy wall: ordinary files read directly without an override card');
   await assert.rejects(() => gw.call('read_file', { device: 'my-pc', path: '/etc/passwd' }, cloud), /absolute/);
   assert.match((await gw.call('read_file', { device: 'my-pc', path: 'C:\\Users\\alex\\Documents\\Grading\\c1\\a.docx' }, local)).text, /ok/, 'the private model may');
   const direct = await gw.call('write_file', { device: 'my-pc', path: 'C:\\Users\\alex\\Documents\\notes\\a.txt', content: 'hello' }, cloud); assert.ok(!direct.ev); assert.match(direct.text, /undo_change with id u-/);

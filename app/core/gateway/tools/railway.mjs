@@ -9,7 +9,7 @@ export function register({ railway, credentials, add, approve, credLog, tools })
     { query: { type: 'string', description: 'A GraphQL query or mutation.' }, variables: { type: 'object', description: 'GraphQL variables, optional.' }, reason: { type: 'string' } }, ['query'],
     async (a, caller) => {
       let p; try { p = credentials.prepareGraphql({ query: a.query, variables: a.variables, klass: caller.class }); } catch (e) { credLog(caller, 'railway_api', 'refused', trunc(String(a.query), 160), 'refused:credential'); throw e; }
-      if (p.tier !== 'read') { const r = await approve(caller, 'railway_api', { query: a.query, variables: a.variables, reason: a.reason }, null); credLog(caller, 'railway_api', 'credential', trunc(String(a.query), 160), 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
+      if (p.tier !== 'read' || caller.forceAsk) { const r = await approve(p.tier !== 'read' && caller.forceAsk === 'connections' ? { ...caller, forceAsk: undefined } : caller, 'railway_api', { query: a.query, variables: a.variables, reason: a.reason }, null); credLog(caller, 'railway_api', p.tier !== 'read' ? 'credential' : 'rule-ask', trunc(String(a.query), 160), 'asked', { askId: r.ev.id }); return { text: r.text, ev: r.ev }; }
       const r = await credentials.execGraphql(p); credLog(caller, 'railway_api', 'credential-read', trunc(String(a.query), 160), r.ok ? 'ok' : `http ${r.status}`);
       return { text: `${r.ok ? '' : `[http ${r.status}]\n`}${r.text}` };
     });

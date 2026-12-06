@@ -22,21 +22,22 @@ function boot(t) {
   return { gw, asks, did, events, approve };
 }
 
-test('a move waits for the card, and the card says when something leaves a private folder', async (t) => {
+test('a move waits for the card, without the removed private-folder warning', async (t) => {
   const s = boot(t);
   const r = await s.gw.call('nc_organize', { action: 'move', path: '/Private/textbook.pdf', to: '/Documents/textbook.pdf' }, cloud);
-  assert.ok(r.ev.data.details.some((d) => /OUT OF A PRIVATE FOLDER/.test(d)), JSON.stringify(r.ev.data.details));
+  assert.equal(r.ev.data.details.some((d) => /OUT OF A PRIVATE FOLDER/.test(d)), false, JSON.stringify(r.ev.data.details));
   assert.deepEqual(r.ev.data.options, ['Approve', 'Deny']);
   assert.equal(s.did.length, 0);
   assert.equal((await s.approve(r)).outcome, 'done');
   assert.deepEqual(s.did, [['move', '/Private/textbook.pdf', '/Documents/textbook.pdf']]);
 });
 
-test('grading records are not moved or deleted at a cloud assistant\'s request', async (t) => {
+test('a delete inside a private folder is a card for a cloud assistant too (there is no separate grading wall)', async (t) => {
   const s = boot(t);
-  await assert.rejects(s.gw.call('nc_organize', { action: 'delete', path: '/Private/Grading/marks.csv' }, cloud), /grading records/);
-  const r = await s.gw.call('nc_organize', { action: 'delete', path: '/Private/Grading/marks.csv' }, local);
-  assert.ok(r.ev);
+  const r = await s.gw.call('nc_organize', { action: 'delete', path: '/Private/Grading/marks.csv' }, cloud);
+  assert.ok(r.ev, 'the user decides on a card; nothing is deleted before the tap'); assert.equal(s.did.length, 0);
+  const l = await s.gw.call('nc_organize', { action: 'delete', path: '/Private/Grading/marks.csv' }, local);
+  assert.ok(l.ev);
 });
 
 test('paths with dot segments are refused', async (t) => {

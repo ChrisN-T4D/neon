@@ -143,7 +143,7 @@
       const mode = importForm.mode ?? (opts.localModel ? 'distill' : 'asis'), running = imp?.running;
       const folders = opts.folders ?? [];
       return el('div', { class: 'addons-guide' },
-        el('p', { class: 'sub', text: 'Point Neon at notes you already have. It reads Markdown, text, HTML, PDF and Word (.docx) files, sets up the structure from how you kept them (a folder becomes a project), and files what it finds. Secrets are refused, and files in walled folders (secrets, student data) are never read. Scanned PDFs and pictures of text are read with OCR when the OCR container is running.' }),
+        el('p', { class: 'sub', text: 'Point Neon at notes you already have. It reads Markdown, text, HTML, PDF and Word (.docx) files, sets up the structure from how you kept them (a folder becomes a project), and files what it finds. Secrets are refused, and files in walled folders (secrets, your private-data list) are never read. Scanned PDFs and pictures of text are read with OCR when the OCR container is running.' }),
         el('div', { class: 'addons-choices' }, radio('src', 'Folders in my workspace', importForm.source === 'folders', () => { importForm.source = 'folders'; render(); }), radio('src', 'Files from this computer', importForm.source === 'files', () => { importForm.source = 'files'; render(); })),
         importForm.source === 'folders'
           ? (folders.length ? el('div', { class: 'addons-token' }, ...folders.map((f) => check(`${f.name} (${f.files} file${f.files === 1 ? '' : 's'})`, () => !!importForm.folders[f.name], (v) => { importForm.folders[f.name] = v; })))
@@ -286,7 +286,7 @@
           el('thead', {}, el('tr', {}, ['Note', 'Scope', 'From', ''].map((h) => el('th', { text: h })))),
           el('tbody', {}, view.pending.flatMap(proposalRow)))) : el('p', { class: 'sub', text: 'Nothing to review.' }),
         el('h3', { text: 'Chat archive' }),
-        el('p', { class: 'sub', text: 'Your conversations (never private or student data) are kept in the vault as notes the search can find.' }),
+        el('p', { class: 'sub', text: 'Your conversations (never private ones) are kept in the vault as notes the search can find.' }),
         view.lastArchive ? el('p', { class: 'sub', text: `Last archived ${when(view.lastArchive.at)}: ${view.lastArchive.written} new or changed, ${view.lastArchive.unchanged} unchanged${view.lastArchive.failed ? ', ' + view.lastArchive.failed + ' failed' : ''}` }) : el('p', { class: 'sub', text: 'Not archived since Neon started.' }),
         el('div', { class: 'roles-actions' }, el('button', { class: 'btn', type: 'button', text: 'Archive now', onclick: archive })),
         status);

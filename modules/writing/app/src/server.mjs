@@ -101,10 +101,10 @@ export function emit(path, type, data = {}, author = null) {
   const ev = { id: Date.now() + Math.random().toString(16).slice(2, 6), at: new Date().toISOString(), path, type, author, ...data };
   ring.push(ev); if (ring.length > 500) ring.shift();
   lastActivity.set(path, Date.now());
-  // Student data: the on-disk log keeps metadata only (no quoted student words); live viewers (the owner, local agents) still get everything.
+  // Private documents and graded papers: the on-disk log keeps metadata only (no quoted words); live viewers still get what they may see.
   // stage names, counts and "Kind on ¶n" carry no student words, so they stay readable after a reload
   const safeSummary = (['grade_stage', 'grade_started'].includes(type) || (type === 'pass_done' && /^Grader/.test(author || ''))) ? ev.summary : type === 'note_created' && ev.kind ? `${ev.kind} on ¶${ev.paragraph ?? ''}` : undefined;
-  const onDisk = isStudentPath(path) ? Object.fromEntries(Object.entries(ev).map(([k, v]) => [k, k === 'summary' && safeSummary !== undefined ? safeSummary : ['anchor', 'snippet', 'summary', 'text', 'question', 'title', 'message'].includes(k) ? '[student data not logged]' : v])) : ev;
+  const onDisk = isStudentPath(path) || inGradingArea(path) ? Object.fromEntries(Object.entries(ev).map(([k, v]) => [k, k === 'summary' && safeSummary !== undefined ? safeSummary : ['anchor', 'snippet', 'summary', 'text', 'question', 'title', 'message'].includes(k) ? '[student data not logged]' : v])) : ev;
   appendFileSync(`${DATA}/events.jsonl`, JSON.stringify(onDisk) + '\n');
   bus.emit('ev', ev);
   return ev;
@@ -151,12 +151,15 @@ function finishPass(path, author, summary) {
   if (cur && !cur.finished && !cur.undone && cur.author === author) { cur.finished = new Date().toISOString(); cur.summary = summary; savePasses(path, list); }
 }
 
-// ---- student data policy: student work and grading stay on the LOCAL model (the private-data rule). ----
-// A path is "student data" if it sits under a student root or has a grading/student folder in it. Cloud agents (the default class
-// for every token) are refused on those paths in every tool and stream; only tokens made with `--local` (and the owner's UI) may touch them.
+// ---- private documents: only what the owner lists. ----
+// A document is private only under a root the owner put in policy.json's `student_roots` (none by default). Nothing is guessed from folder
+// names or from a document having uploads. Cloud agents (the default class for every token) are refused on private paths in every tool and
+// stream; only tokens made with `--local` (and the owner's UI) may touch them. The grader itself always runs on the local model.
 const POLICY_FILE = `${DATA}/policy.json`;
-const policy = () => ({ student_roots: ['Grading/'], ...(existsSync(POLICY_FILE) ? JSON.parse(readFileSync(POLICY_FILE, 'utf8')) : {}) });
-export const isStudentPath = (p) => !!p && (policy().student_roots.some((r) => p.toLowerCase().startsWith(r.toLowerCase())) || /(^|\/)(grading|student[^/]*)\//i.test(p));
+const policy = () => ({ student_roots: [], ...(existsSync(POLICY_FILE) ? JSON.parse(readFileSync(POLICY_FILE, 'utf8')) : {}) });
+export const isStudentPath = (p) => !!p && policy().student_roots.some((r) => p.toLowerCase().startsWith(r.toLowerCase()));
+// Where the Grading module files papers. It opens the Grade workspace and keeps quoted words out of the on-disk log; it locks nothing.
+const inGradingArea = (p) => /^grading\//i.test(String(p ?? ''));
 const agentClass = (name) => { const a = agents()[name]; return name.startsWith('ui-') ? 'ui' : (a && typeof a === 'object' ? a.class : 'cloud') || 'cloud'; };
 const mayTouch = (name, p) => !isStudentPath(p) || ['ui', 'local'].includes(agentClass(name));
 
@@ -177,9 +180,9 @@ function build(author, who, delegatedClass = null) {
   };
   const guard = (name, fn) => async (a) => {
     try {
-      if (a.path && (delegatedClass ? !delegatedMayTouch(delegatedClass, a.path, (p) => isStudentPath(p) || listUploads(p).length > 0) : !mayTouch(who, a.path))) {
+      if (a.path && (delegatedClass ? !delegatedMayTouch(delegatedClass, a.path, isStudentPath) : !mayTouch(who, a.path))) {
         audit({ event: 'blocked-student-data', path: a.path, tool: name, agent: who });
-        return fail('STUDENT DATA: this document is protected. Student work and grading stay on the local model and are never given to a cloud model. Nothing was read or changed. Use a local agent for this document.');
+        return fail('PRIVATE DOCUMENT: the owner listed this folder as private, so it stays on the local model. Nothing was read or changed. Use a local agent for this document.');
       }
       if (steer(a.path).paused && name !== 'doc_check_in') {
         emit(a.path, 'blocked', { tool: name }, author);
@@ -196,7 +199,7 @@ function build(author, who, delegatedClass = null) {
   srv.registerTool('workbench_status', { description: 'How grading and review stand right now: counts only (papers graded, papers waiting for the human\'s decision on suggested deductions, whether a batch is running). Never returns names, paths or student work, so it is safe to ask from any assistant. Use it to answer "how is grading going?" or to decide whether to nudge the human.', inputSchema: {} },
     async () => text(workbenchStatus({ runningGrades: gradeRuns.size })));
 
-  srv.registerTool('workbench_link', { description: 'A link that opens a document in the workbench (workspace "write" or "grade"), for handing to the human on any device that is on the tailnet. For student papers only local agents get a link.', inputSchema: { path: docPath, workspace: z.enum(['write', 'grade']).optional() } },
+  srv.registerTool('workbench_link', { description: 'A link that opens a document in the workbench (workspace "write" or "grade"), for handing to the human on any device that is on the tailnet. For private documents only local agents get a link.', inputSchema: { path: docPath, workspace: z.enum(['write', 'grade']).optional() } },
     guard('workbench_link', async ({ path, workspace }) => text({ url: `${PUBLIC_URL}/#${new URLSearchParams({ doc: path, ws: workspace || 'write' })}` })));
 
   srv.registerTool('doc_settings', { description: 'Get or set per-document working settings. Read these FIRST: mode (critique = margin notes only; suggest = tracked edits via doc_suggest; draft = also new paragraphs via doc_draft; only the human can change the mode), note_density (sparse | normal | thorough | exhaustive), steering (free-text instructions from the human, e.g. house rules). The human tunes these in chat; only set them when the human asked you to.', inputSchema: { path: docPath, set: z.object({ note_density: z.enum(['sparse', 'normal', 'thorough', 'exhaustive']).optional(), steering: z.string().max(4000).optional() }).optional() } },
@@ -399,7 +402,7 @@ async function api(req, res, url, who) {
     docPath.parse(path);
     if (url.pathname === '/api/neon-context' && req.method === 'GET') {
       const etag = await dav.etag(path); if (!etag) return send(res,404,{error:'The selected document no longer exists.'});
-      return send(res,200,{private:isStudentPath(path) || listUploads(path).length > 0,mode:getSettings(path).mode,etag});
+      return send(res,200,{private:isStudentPath(path),mode:getSettings(path).mode,etag});
     }
     if (url.pathname === '/api/neon-message' && req.method === 'POST') {
       const b=JSON.parse(await readBody(req)); const text=String(b.text || '').trim();
@@ -441,7 +444,7 @@ async function api(req, res, url, who) {
       .finally(() => gradeRuns.delete(path));
     return send(res, 202, { started: true });
   }
-  if (url.pathname === '/api/grade') return send(res, 200, { student: isStudentPath(path), config: grader.getConfig(path), record: grader.withTotals(grader.getRecord(path)), refs: grader.getRefs(path), experts: grader.getExperts(path), running: gradeRuns.has(path) });
+  if (url.pathname === '/api/grade') return send(res, 200, { student: isStudentPath(path), grading_area: inGradingArea(path), config: grader.getConfig(path), record: grader.withTotals(grader.getRecord(path)), refs: grader.getRefs(path), experts: grader.getExperts(path), running: gradeRuns.has(path) });
   if (url.pathname === '/api/grade/folder') {
     // The papers in this document's folder with their grading state, for the Grade workspace's paper list.
     const dir = path.split('/').slice(0, -1).join('/');
@@ -748,7 +751,7 @@ const server = (host) => http.createServer(async (req, res) => {
       mcp: { url: `${PUBLIC_URL}/mcp`, transport: 'streamable-http', auth: 'bearer (agent token; classes: cloud, local)' },
       tools_for_routing: ['workbench_status', 'workbench_link', 'doc_outline', 'doc_read', 'doc_note', 'doc_suggest', 'doc_draft', 'doc_say'],
       events: { url: `${PUBLIC_URL}/events`, auth: 'bearer' },
-      data_policy: 'Student work (Grading/ and any student folder) is local-model only: cloud-class tokens are refused by every tool and by /events. Counts from workbench_status contain no names or text.',
+      data_policy: 'Only the folders the owner lists as private are local-model only: cloud-class tokens are refused on them by every tool and by /events. The grader runs on the local model. Counts from workbench_status contain no names or text.',
       context_uis: ['writing', 'grading'],
     }, null, 1)); return;
   }

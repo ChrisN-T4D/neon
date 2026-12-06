@@ -21,6 +21,10 @@ import { createRegistry } from '../core/projects/registry.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 import { MAX_MADE_BYTES, MAX_MEDIA_BYTES, findMockup, glbProblemOf, reviewMockup } from '../core/server/mockups.mjs';
 import { wallProblems } from '../core/server/mockup-wall.mjs';
+import { applySecretMarks, secretMarksForFile } from './user-marks.mjs';
+
+// Opt-in secret path/name rules for preview_media secret-wall checks.
+secretMarksForFile({ home: '/home/alex' });
 
 const cloud = { user: 'claude', class: 'cloud' }, local = { user: 'opencode', class: 'local' };
 const temp = (t, prefix) => { const d = mkdtempSync(join(tmpdir(), prefix)); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
@@ -118,30 +122,22 @@ test('preview_media refuses secrets, protected files, other kinds, renamed docum
   assert.match((await w.copy(join(w.src, 'good.gif'))).text, /Copied good\.gif/);
 });
 
-test('preview_media: a path that looks like student data becomes an override card for a cloud engine, also when only the link target does', async (t) => {
+test('preview_media: folder names like grading/ do not trigger a path-based privacy override card', async (t) => {
   const w = world(t);
   const path = w.put('grading/walk.gif', gif());
   const r = await w.copy(path);
-  assert.match(r.text, /override card/); assert.equal(r.ev.data.details.length > 0, true); assert.deepEqual(w.copied(), []); assert.equal(w.ops.length, 0);
-  assert.equal(w.audit.at(-1).tier, 'student-override'); assert.equal(w.audit.at(-1).outcome, 'asked');
-  await w.asks.answer(r.ev.id, { choice: 'Deny' }, 'alex');
-  assert.deepEqual(w.copied(), []);
-  const again = await w.copy(path);
-  const done = await w.asks.answer(again.ev.id, { choice: 'Approve' }, 'alex');
-  assert.match(done.followUp ?? '', /Copied walk\.gif/);
-  assert.deepEqual(w.copied(), ['walk.gif']); assert.equal(w.audit.at(-1).tier, 'approved');
-  assert.match((await w.copy(path, { name: 'mine' }, local)).text, /Copied mine\.gif/, 'the private model needs no card');
+  assert.match(r.text, /Copied walk\.gif/); assert.deepEqual(w.copied(), ['walk.gif']);
+  assert.equal(w.audit.at(-1).tier, 'read'); assert.equal(w.audit.at(-1).outcome, 'ok');
+  assert.match((await w.copy(path, { name: 'mine' }, local)).text, /Copied mine\.gif/);
   symlinkSync(path, join(w.src, 'innocent.gif'));
   const linked = await w.copy(join(w.src, 'innocent.gif'));
-  assert.match(linked.text, /override card/); assert.deepEqual(w.copied(), ['mine.gif', 'walk.gif']);
-  await w.asks.answer(linked.ev.id, { choice: 'Deny' }, 'alex');
-  assert.match((await w.copy(path, { name: 'sneak', studentOverride: true })).text, /override card/, 'an assistant cannot mark its own call approved');
+  assert.match(linked.text, /Copied innocent\.gif/); assert.deepEqual(w.copied(), ['innocent.gif', 'mine.gif', 'walk.gif']);
 });
 
 test('preview_media marked "always ask": its walls come first, then a card; nothing is copied before the answer', async (t) => {
   const w = world(t);
-  const v = validateRules({ lists: { toolAsk: ['preview_media'] } }, { home: '/home/alex' }); assert.ok(v.ok, JSON.stringify(v.errors));
-  setExtraRules(v.compiled); t.after(() => setExtraRules(null));
+  applySecretMarks({ home: '/home/alex', extra: { toolAsk: { add: ['preview_media'], remove: [] } } });
+  t.after(() => setExtraRules(null));
   assert.equal(w.gw.needsApproval('preview_media'), true);
   await refused(w.copy(w.put('.ssh/walk.gif', gif())), /holds secrets/);
   const r = await w.copy(w.put('walk.gif', gif()));

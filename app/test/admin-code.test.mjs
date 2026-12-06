@@ -6,15 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAdminCode, checkNewCode, normalizeCode, parseAuthorize, MAX_FAILS, LOCK_MS } from '../core/policy/admin-code.mjs';
 import { createElevation } from '../core/policy/elevation.mjs';
-import { setElevationCheck, isSecretPath } from '../core/policy/policy.mjs';
+import { setElevationCheck, setExtraRules, isSecretPath } from '../core/policy/policy.mjs';
 import { createGateway } from '../core/gateway/gateway.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
+import { applySecretMarks } from './user-marks.mjs';
 
 // The admin authorization code: a passphrase the user chooses; once set, a timed elevation needs it. Synthetic folders and a fake clock; the real config is never touched.
 const tmp = (p = 'admincode-') => mkdtempSync(join(tmpdir(), p));
 const H = '/home/neon';
 const CODE = 'Picard four seven alpha tango', min = (n) => n * 60000;
-afterEach(() => setElevationCheck(null));
+afterEach(() => { setElevationCheck(null); setExtraRules(null); });
 const clock = (start = Date.UTC(2026, 10, 17, 15, 0, 0)) => { let t = start; const fn = () => t; fn.add = (ms) => { t += ms; }; return fn; };
 function fixture({ code = CODE } = {}) {
   const now = clock(), audit = [], file = join(tmp(), 'admin-code.json');
@@ -71,7 +72,8 @@ test('fail closed: a damaged file still means a code is required and nothing mat
   f.ac.set(CODE); assert.equal(f.ac.verify(CODE).ok, true);
 });
 
-test('the code file sits in the shell\'s config folder: no assistant tool reaches it, even with the strongest elevation running', () => {
+test('the code file sits in the shell\'s config folder: with opt-in secret rules configured, no assistant tool reaches it, even with the strongest elevation running', () => {
+  applySecretMarks({ home: H });
   const f = fixture(); const p = `${H}/.config/neon/admin-code.json`;
   assert.equal(isSecretPath(p), true); f.e.grant({ scopes: ['secrets'], minutes: 30 }); assert.equal(isSecretPath(p), true, 'the floor is never lifted');
 });

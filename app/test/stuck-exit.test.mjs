@@ -82,9 +82,9 @@ test('a message that reaches a run which has already ended is answered as a new 
   await until(() => !mgr.run);
 });
 
-test('the bare word "student" in a file name no longer counts as student data; the real roots still do', () => {
-  for (const p of ['/h/app/frontend/src/StudentNav.tsx', '/h/app/backend/app/student_progress.py', '/h/nextcloud-notes.txt', '/h/neon/app/gateway/policy.mjs']) {
+test('path-based privacy rules are removed: neither source paths nor folder names mark data private', () => {
+  for (const p of ['/h/app/frontend/src/StudentNav.tsx', '/h/app/backend/app/student_progress.py', '/h/nextcloud-notes.txt', '/h/neon/app/gateway/policy.mjs',
+    '/h/private/a/b.docx', '/h/Student Work/a.docx', '/h/student_submissions/x.pdf', '/h/.local/share/neon/main.jsonl', '/h/workspace/private/x.csv']) {
     assert.equal(isStudentPath(p), false, p); assert.equal(looksStudent(p), false, p);
   }
-  for (const p of ['/h/private/a/b.docx', '/h/Student Work/a.docx', '/h/student_submissions/x.pdf', '/h/.local/share/neon/main.jsonl', '/h/workspace/private/x.csv']) assert.equal(isStudentPath(p), true, p);
 });

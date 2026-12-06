@@ -842,6 +842,8 @@ dialog#roles-dialog::backdrop{background:rgba(8,10,22,.6);backdrop-filter:blur(3
 .roles-table th{text-align:left;font:600 .72rem var(--sans);color:var(--muted);padding:4px 6px;border-bottom:1px solid var(--line)}
 .roles-table td{vertical-align:top;padding:8px 6px;border-bottom:1px solid var(--line)}
 .roles-in{font:600 .8rem var(--sans);width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);margin-bottom:4px}
+.roles-table select.roles-in{width:auto;min-width:11em;max-width:100%}
+.roles-table details summary{cursor:pointer;font-size:.8rem;color:var(--muted)}.roles-table details code{font:.74rem var(--mono);overflow-wrap:anywhere}
 .roles-in:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .roles-model-custom[hidden]{display:none}
 .roles-desc{font-weight:400;font-size:.76rem;color:var(--muted)}

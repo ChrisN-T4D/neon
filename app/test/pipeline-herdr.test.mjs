@@ -197,7 +197,7 @@ test('herdr-runner: student-data repo forces local opencode and hides from cloud
 
     assert.equal(runner.get(id).local, true);
     assert.equal(runner.get(id).herdr.leadKind, 'opencode');
-    await assert.rejects(() => runJobsTool(runner, { action: 'read', job: id }, { local: false }), /student data/);
+    await assert.rejects(() => runJobsTool(runner, { action: 'read', job: id }, { local: false }), /This job is private/);
     const out = JSON.parse(await runJobsTool(runner, { action: 'read', job: id }, { local: true }));
     assert.match(out.output, /Tests passed/);
   } finally {

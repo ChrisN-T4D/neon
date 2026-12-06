@@ -716,12 +716,12 @@ test('a cloud job that reaches student data goes local: the cloud run stops and 
   const id = await w.p.start({ lane: 'job', request: { text: 'point the grader at flash' } }); await w.p.settled(id);
   const cloud = w.last('plan'); assert.equal(cloud.engine, 'claude');
   const text = await hand(w, id, cloud, 'submit_plan', { ...PLAN, repo: GRADER, steps: [{ ...STEP1, files: ['app/config.py'] }] });
-  assert.match(text, /holds student data, so Neon moved the job to local models/);
+  assert.match(text, /This repo is private, so Neon moved the job to local models/);
   assert.equal(w.job(id).local, true); assert.equal(w.keyring.resolve(cloud.key), undefined);
   const local = w.last('plan');
   assert.notEqual(local, cloud); assert.equal(local.scope.purpose, 'plan');
   assert.notEqual(local.engine, 'claude'); assert.notEqual(local.engine, 'codex');
-  assert.match(local.task.problem, /batch-grader is behind the student-data wall, so this job runs on local models only/);
+  assert.match(local.task.problem, /batch-grader matches the private-data list, so this job runs on local models only/);
   assert.equal(local.task.previous.repo, GRADER);
   await hand(w, id, local, 'submit_plan', { ...PLAN, repo: GRADER, steps: [{ ...STEP1, files: ['app/config.py'] }] });
   assert.equal(w.card().kind, 'plan'); assert.equal(w.card().data.local, true);

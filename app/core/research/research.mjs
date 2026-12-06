@@ -3,7 +3,7 @@
 // passages that best match the question (core/research/excerpts.mjs); the local model (Strata) answers from those passages only, citing them.
 // The model never gets tools or the folder: the code decides what it reads. Read-only throughout.
 //
-// allow(path) is the caller's wall for each file (a cloud caller never gets a student-data or secret file; the gateway tool decides it), so a
+// allow(path) is the caller's wall for each file (a cloud caller never gets a private or secret file; the gateway tool decides it), so a
 // folder with a walled subfolder still works: that subfolder is skipped and the answer says how many files were left out.
 import { chunkPages, scoreChunks, pickChunks } from './excerpts.mjs';
 

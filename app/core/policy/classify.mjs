@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { looksStudent, looksSecret, isSecretPath, looksStudentContainer, getExtraRules, secretByWordOnly, namesPrivateSite } from './policy.mjs';
+import { looksSecret, isSecretPath, getExtraRules, secretByWordOnly, namesPrivateSite } from './policy.mjs';
 
 // Reads a command string the way a shell would, but refuses anything it cannot be SURE about. The result decides how the gateway treats it:
 //   read  - only looks (runs directly)        safe  - small reversible changes (runs directly)       risky - anything else (needs the user's Approve)
@@ -175,7 +175,7 @@ function classifySeg(a) {
 const RANK = { read: 0, safe: 1, risky: 2 };
 // The user's own command rules (Settings > Gateway rules, gateway/rules-store.mjs). An "always ask" prefix matches when its words appear in order in a command
 // that starts with the first one (flags in between are fine, so `git -C x push` still matches `git push`); over-asking is the safe failure. A "run without
-// asking" prefix must match the START of the command exactly, and only lifts "not on the safe list": shell features, the secret and student walls and the
+// asking" prefix must match the START of the command exactly, and only lifts "not on the safe list": shell features, the secret and private-data walls and the
 // no-change-receives-a-pipe rule all still apply, because they are checked before or after this.
 const askRuleFor = (argv, rules) => {
   const w = argv.map((x, i) => (i === 0 ? x.replace(/^.*\//, '') : x));
@@ -258,8 +258,10 @@ export function searchPatternIndexes(argv) {
 // operand where it really points. A `cd` it cannot follow (`cd -`, `cd ~user`, two operands) is refused rather than guessed.
 function cwdHits(groups, klass, home, lift = null, start = null) {
   if (!Array.isArray(groups) || typeof home !== 'string' || !home.startsWith('/')) return null; // POSIX shells only
+  const rules = getExtraRules();
+  if (!rules.secret.length && !rules.secretNames.length && !rules.secretArgText.length) return null; // nothing to sneak past when no secret rules are configured
   let cwd = posix.normalize(typeof start === 'string' && start.startsWith('/') ? start : home).replace(/(.)\/$/, '$1');
-  const hitFor = (abs, shown) => (looksSecret(abs) && !liftedArg(abs, lift) ? { kind: 'secret', arg: shown } : klass !== 'local' && looksStudent(abs) ? { kind: 'student', arg: shown } : null);
+  const hitFor = (abs, shown) => (looksSecret(abs) && !liftedArg(abs, lift) ? { kind: 'secret', arg: shown, path: abs, ...(isSecretPath(abs) ? {} : { by: 'text' }) } : null);
   for (const g of groups) {
     for (const { argv } of g.pipes ?? []) {
       if (!argv?.length) continue;
@@ -284,7 +286,7 @@ function cwdHits(groups, klass, home, lift = null, start = null) {
   return null;
 }
 
-// What a student-data or secret rule would object to in this command (strings only; the sandbox is the real wall on neon).
+// What a private-data or secret rule would object to in this command (strings only; the sandbox is the real wall on neon).
 // `groups` + `home` (both optional) switch on the folder-aware pass above; callers that only have argv lists keep the old behaviour.
 // With secret exceptions (Settings > Gateway rules) a RELATIVE operand cannot be judged as typed (`.env` after `cd ~/projects/app` is an exempt path, `.env` after `cd ~/x`
 // is not), so when the folder-aware pass is available it alone decides those; absolute and ~/ operands are still checked as typed. With no exceptions nothing changes.
@@ -294,7 +296,7 @@ function cwdHits(groups, klass, home, lift = null, start = null) {
 export function policyHits(segs, klass, { groups = null, home = null, cwd = null, lift = null } = {}) { return argvHits(segs, klass, !!groups && getExtraRules().secretExempt.length > 0, lift) ?? (groups ? cwdHits(groups, klass, home, lift, cwd) : null); }
 const isRelativeOperand = (a) => !/^(\/|~|[A-Za-z]:[\\/])/.test(a);
 const liftedArg = (a, lift) => !!lift && [null, lift.root, lift.repo].some((base) => (base ? a.startsWith(`${base}/`) && lift.paths.includes(a.slice(base.length + 1)) : lift.paths.includes(a))) && secretByWordOnly(a);
-// The user's own Nextcloud site is private as a whole, so the shell is not a way to the pages the browser and web_fetch refuse: a web client pointed at it, or
+// When the user keeps their Nextcloud's web pages for the private model, the shell is not a way to the pages the browser and web_fetch refuse: a web client pointed at it, or
 // a script given on the command line that names it. (An address merely mentioned, as in a commit message, is not a fetch.)
 const WEB_CLIENT = /^(\S*\/)?(curl|wget|xh|httpie)$/, SCRIPT_HOST = /^(\S*\/)?(python3?|node|perl|ruby|bash|sh|zsh)$/, REMOTE_CLIENT = /(^|[\s;|&(])(curl|wget)\s/;
 function privateSiteHit(segs) {
@@ -314,17 +316,8 @@ function argvHits(segs, klass, deferRelativeSecrets = false, lift = null) {
   // `by: 'text'` = only an argument-TEXT rule matched (not a file or folder name), so the refusal can say so: an admin `secrets` grant lifts it, a `code` grant does not.
   if (blockedCredential) return isSecretPath(blockedCredential) ? { kind: 'secret', arg: blockedCredential } : { kind: 'secret', arg: blockedCredential, by: 'text' };
   if (klass !== 'local') {
-    const site = privateSiteHit(segs); // ahead of the name rules: this one has no override card
+    const site = privateSiteHit(segs); // Settings > Connections: Nextcloud set to local-only
     if (site) return { kind: 'site', arg: site };
-    const stu = resources.find((a) => looksStudent(a));
-    if (stu) return { kind: 'student', arg: stu };
-    // docker logs/exec/cp against a container that holds student data
-    // Only a word that can be a container (or image) NAME counts here: a path, a mount (`/x/assistant-workbench/app:/work`) or a NAME=value is not one. A mount that really
-    // reaches student data is still refused by the path rules in `resources` above, so this only stops this repo's own name ("workbench") from refusing every docker run (audit F15).
-    const dockerSeg = (segs ?? []).find((s) => s[0] === 'docker'); if (dockerSeg && dockerSeg.slice(1).some((a) => !a.startsWith('-') && !/[\/~=]/.test(a) && looksStudentContainer(a))) return { kind: 'student', arg: 'a student-data container' };
-    // a recursive search from a broad root would walk into student folders (-r or -R anywhere in a flag bundle: `grep -rn` is the usual spelling, and it used to slip past this check)
-    const rec = (segs ?? []).find((s) => (['grep', 'egrep', 'fgrep', 'rg', 'find', 'du', 'ls', 'tree'].includes(s[0])) && (s[0] === 'find' || s[0] === 'tree' || s.some((a) => /^-[a-zA-Z]*[rR][a-zA-Z]*$|^--recursive/.test(a)) || s[0] === 'rg'));
-    if (rec && rec.slice(1).some((a) => getExtraRules().broadRoots.has(a.length > 1 ? a.replace(/\/$/, '') : a))) return { kind: 'broad', arg: 'a search from a root that contains student folders' };
   }
   return null;
 }

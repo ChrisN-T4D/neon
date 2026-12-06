@@ -4,7 +4,6 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildHome, partOfDay } from '../core/home/home.mjs';
-import { isStudentPath } from '../core/home/sources.mjs';
 
 const NOW = new Date('2026-11-05T15:40:00Z'); // 9:40 am in Chicago
 const ev = (type, path, at, extra = {}) => ({ id: Math.random().toString(36), at, path, type, author: 'x', ...extra });
@@ -54,10 +53,9 @@ test('buildHome: a failing or slow source becomes a problem, the rest still arri
   assert.equal(home.devices[0].id, 'remote1');
 });
 
-test('part of day uses Chicago time; student path rule matches the workbench', () => {
+test('part of day uses Chicago time', () => {
   assert.equal(partOfDay(new Date('2026-11-05T03:00:00Z')), 'evening'); // 9 pm CST the day before
   assert.equal(partOfDay(new Date('2026-11-05T19:00:00Z')), 'afternoon');
-  assert.ok(isStudentPath('Grading/x/y.docx') && isStudentPath('student work/a.docx') && !isStudentPath('Documents/a.docx'));
 });
 
 

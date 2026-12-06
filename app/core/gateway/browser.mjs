@@ -1,5 +1,5 @@
 import { assertPublic } from './web.mjs';
-import { looksStudentUrl, isGradingUrl, isPrivateSite } from '../policy/policy.mjs';
+import { looksStudentUrl, isPrivateSite } from '../policy/policy.mjs';
 
 // A headless browser for when the user is not at a computer. One shared Chromium, one fresh private context per named session (no cookies or
 // logins survive; closed after 15 idle minutes). Every request the page makes (not only the first URL) goes through `guard`, so a public page
@@ -40,8 +40,8 @@ const KEYNAME = /^(?:.|[A-Z][A-Za-z0-9]{1,15})$/u;
 
 export function createBrowser({ launch, guard = assertPublic, now = () => Date.now(), setTimer = setInterval, frameWatchMs = 3000 } = {}) {
   const hostOf = (url) => { try { return new URL(url).host.toLowerCase(); } catch { return null; } };
-  // The user approved this site's private-looking pages for this session. Never covers a grading address.
-  const clearedFor = (s, url) => !!s?.cleared.has(hostOf(url)) && !isGradingUrl(url);
+  // The user approved this site's private pages for this session.
+  const clearedFor = (s, url) => !!s?.cleared.has(hostOf(url));
   const privateFor = (s, url) => looksStudentUrl(url) && !clearedFor(s, url);
   let browser = null; const sessions = new Map(); let sweeper = null, generation = 0; // `since` tells the Stage that a session is a new one (the old one idled out or was closed)
   const getBrowser = async () => (browser?.isConnected() ? browser : (browser = await launch()));
@@ -138,7 +138,7 @@ export function createBrowser({ launch, guard = assertPublic, now = () => Date.n
     async screenshot(sessionName, { fullPage = false } = {}) { const s = await session(sessionName); return (await s.page.screenshot({ type: 'png', fullPage, timeout: 15000, mask: [s.page.locator(MASK)] })).toString('base64'); },
     async scroll(sessionName, dy = 800) { const s = await session(sessionName); await s.page.mouse.wheel(0, Math.max(-5000, Math.min(5000, Number(dy) || 800))); await s.page.waitForTimeout(300); return snapshot(s); },
     async back(sessionName) { const s = await session(sessionName); await s.page.goBack({ timeout: 8000 }).catch(() => {}); await settle(s); return snapshot(s); },
-    // Is the page this session shows right now a student-data page? Only the private (local) model may read or act on one (checked by the gateway).
+    // Is the page this session shows right now a private page? Only the private (local) model may read or act on one (checked by the gateway).
     studentPage(sessionName) { const s = peek(sessionName); return !!s && privateFor(s, s.page.url()); },
     pageUrl: (sessionName) => peek(sessionName)?.page.url() ?? null,
     cleared: (sessionName, url) => clearedFor(peek(sessionName), url),
