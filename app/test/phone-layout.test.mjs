@@ -51,3 +51,10 @@ test('phone fill page is pinned to the screen edges and has no viewport-unit hei
   assert.match(rule, /height: auto;/);
   assert.doesNotMatch(rule, /\d+d?vh/);
 });
+
+// 2026-12-05: In Projects, .pj-chat is display:flex so .neon-panel.docked (inheriting z-index:30) became a stacking context above .top (z-index:5),
+// painting the chat card over .phone-settings-menu. Docked panels drop z-index and .top lifts to z-index:70 while the menu is open.
+test('phone settings dropdown layers above docked project chat and page chrome', () => {
+  assert.match(css, /\.neon-panel\.docked\{[^}]*z-index:auto/);
+  assert.match(css, /\.top:has\(\.phone-settings-menu:not\(\[hidden\]\)\)\{z-index:70\}/);
+});

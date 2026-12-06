@@ -84,7 +84,7 @@ td.c{text-align:center}tr:last-child td{border-bottom:0}
 .frame-bar[hidden]{display:none}
 .frame-bar{display:flex;justify-content:space-between;align-items:center;padding:5px 14px;font-size:.8rem;color:var(--muted);border-bottom:1px solid var(--line);background:var(--panel2)}
 .chatpage{height:calc(100vh - var(--top-h));padding:12px 16px;max-width:1100px;margin:0 auto;width:100%}
-.neon-panel.docked{position:static !important;left:auto !important;top:auto !important;width:100% !important;height:100% !important;resize:none;border-radius:11px;box-shadow:none}
+.neon-panel.docked{position:static !important;left:auto !important;top:auto !important;width:100% !important;height:100% !important;z-index:auto;resize:none;border-radius:11px;box-shadow:none}
 .neon-panel.docked .neon-grab{cursor:default}.neon-panel.docked .neon-grab::before{content:""}.neon-panel.docked .neon-x{display:none}
 .neon-panel.docked .neon-log{font-size:.95rem}
 .chip[hidden]{display:none}
@@ -272,6 +272,7 @@ body.bare .tabs { display: none; }
 /* Android phone chrome: the global bar owns the compact chat header. The
    docked overlay keeps its live log/composer, but its duplicate grab row is
    hidden after the engine chip is moved into .top by shell.js. */
+.top:has(.phone-settings-menu:not([hidden])){z-index:70}
 .phone-settings-menu{position:absolute;right:8px;top:calc(100% + 4px);z-index:70;display:grid;gap:4px;padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
 .phone-settings-menu[hidden]{display:none}
 .phone-settings-menu .btn{min-height:40px;white-space:nowrap;text-align:left}
