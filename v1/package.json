@@ -1,6 +1,6 @@
 {
   "name": "neon-v1",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Neon 1.0 — lean host-native multi-CLI personal AI & project workbench",
   "type": "module",
   "bin": {

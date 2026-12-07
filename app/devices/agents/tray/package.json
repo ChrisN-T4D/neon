@@ -1,6 +1,6 @@
 {
   "name": "neon-tray",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "commonjs",
   "description": "Neon for Windows: tray quick chat, quick note and the full window, and it runs the Neon node (the PC link)",
