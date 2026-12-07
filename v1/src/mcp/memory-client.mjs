@@ -8,10 +8,47 @@ export class MemoryClient {
     this.curatorTokenFile = cfg.curatorTokenFile || '';
   }
 
-  async curator(op, payload = {}) {
+  // One tool call on the memory service. Answers { ok, text } or { ok: false, error }.
+  async #tool(name, args) {
+    const token = readTokenFile(this.mcpTokenFile);
+    try {
+      const res = await fetch(`${this.memqUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json();
+      const text = String(data?.result?.content?.[0]?.text || data?.error?.message || '');
+      if (data?.error || data?.result?.isError) return { ok: false, error: text.slice(0, 200) || 'no answer' };
+      return { ok: true, text };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  /** Put a note in the review inbox (the owner approves it in Settings > Memory). */
+  async propose(args) {
+    const r = await this.#tool('memory_propose', args);
+    if (r.ok && !/^proposed\b/i.test(r.text)) return { ok: false, error: r.text.slice(0, 200) || 'no answer' };
+    return r;
+  }
+
+  /** Titles of the notes still waiting for review (empty if the service cannot say). */
+  async pendingTitles() {
+    const r = await this.#tool('memory_pending', {});
+    return r.ok ? [...r.text.matchAll(/^\S+\s+\[[^\]]*\]\s+(.+)$/gm)].map((m) => m[1]) : [];
+  }
+
+  async curator(op, payload = {}, timeoutMs = 5000) {
     const token = readTokenFile(this.curatorTokenFile);
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(`${this.memqUrl}/curator/${op}`, {
         method: 'POST',

@@ -216,12 +216,18 @@
       }
 
       if (activeTab === 'devices') {
-        const [{ devices, maintenanceUrl }, phone, downloads] = await Promise.all([
+        const [{ devices, neonVersion, maintenanceUrl }, phone, downloads] = await Promise.all([
           api('/api/devices'),
           api('/api/phone/status'),
           api('/api/downloads').catch(() => ({ phone: { available: false }, pc: { available: false } })),
         ]);
         const fmtSize = (b) => (b ? `${(b / (1024 * 1024)).toFixed(1)} MB` : '');
+        const verChip = (v) => {
+          if (!v) return '<span class="chip warn">version unknown</span>';
+          if (!neonVersion || v === neonVersion) return `<span class="chip ok">v${esc(v)}</span>`;
+          const age = String(v).localeCompare(neonVersion, undefined, { numeric: true }) < 0 ? 'older' : 'newer';
+          return `<span class="chip warn">v${esc(v)} · ${age} than Neon</span>`;
+        };
         bodyEl.innerHTML = `
           <div class="n1s-actions">
             <button type="button" class="btn pri" id="n1s-pair-pc">Pair Windows PC</button>
@@ -229,6 +235,7 @@
             <span class="chip ${phone.ok ? 'ok' : 'warn'}">Phone GW: ${phone.ok ? 'Connected' : 'Offline'}</span>
           </div>
           <div id="n1s-pair-out" class="n1s-code" hidden></div>
+          ${neonVersion ? `<div class="sub">Neon is running <strong>v${esc(neonVersion)}</strong></div>` : ''}
           <div class="n1s-h">App Downloads</div>
           <div class="n1s-row">
             <div>
@@ -251,8 +258,17 @@
                 <strong>${esc(d.id)}</strong> <span class="sub">(${esc(d.platform)})</span>
                 <div class="sub" style="font-family:var(--mono)">${esc(d.hostname || '')}${d.presence?.app ? ` · ${esc(d.presence.app)}` : ''}</div>
               </div>
-              <span class="chip ${d.online ? 'ok' : 'warn'}">${d.online ? 'Online' : 'Offline'}</span>
+              <div class="n1s-actions">
+                ${verChip(d.meta?.version)}
+                <span class="chip ${d.online ? 'ok' : 'warn'}">${d.online ? 'Online' : 'Offline'}</span>
+              </div>
             </div>`).join('') : '<p class="sub">No PC nodes paired yet. Click "Pair Windows PC" to get an 8-digit code for your Windows tray app.</p>'}
+          <div class="n1s-h">Phones</div>
+          ${phone.phones ? `
+            ${phone.phones.map((p) => `
+              <div class="n1s-row"><strong>${esc(p.name)}</strong>${verChip(p.version)}</div>`).join('') || '<p class="sub">No phone is connected right now, so its version is not known.</p>'}
+            <div class="n1s-row"><strong>Phone gateway</strong>${verChip(phone.gatewayVersion)}</div>`
+            : '<p class="sub">The phone gateway did not report any versions.</p>'}
           ${maintenanceUrl ? `
             <div class="n1s-h">Emergency Fallback</div>
             <div class="n1s-row">
@@ -420,8 +436,9 @@
 
       if (activeTab === 'schedules') {
         const { schedules } = await api('/api/schedules');
+        const stamp = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
         bodyEl.innerHTML = `
-          <p class="sub">Recurring tasks run automatically on your local model by default to save subscription quota.</p>
+          <p class="sub">Jobs and watches Neon runs by itself. A prompt you add here runs on your local model unless you pick another engine. A failure goes to your phone.</p>
           <form class="n1s-form" id="n1s-sch-form">
             <input id="n1s-sch-name" placeholder="Schedule name (e.g. Morning status check)" required />
             <textarea id="n1s-sch-prompt" rows="2" placeholder="Prompt to run on schedule…" required></textarea>
@@ -436,17 +453,19 @@
               <button type="submit" class="btn pri">Add Schedule</button>
             </div>
           </form>
-          <div class="n1s-h">Active Schedules (${schedules.length})</div>
-          ${schedules.length ? schedules.map((s) => `
+          <div class="n1s-h">Schedules (${schedules.filter((s) => !s.retired).length})</div>
+          ${schedules.length ? [...schedules].sort((a, b) => Boolean(a.retired) - Boolean(b.retired)).map((s) => `
             <div class="n1s-row">
               <div>
-                <strong>${esc(s.name)}</strong> <span class="sub">· every ${s.everyMin}m · ${esc(s.engine)}</span>
-                <div class="sub">${esc(s.prompt.slice(0, 120))}</div>
-                ${s.lastRunAt ? `<div class="sub" style="font-family:var(--mono)">Last: ${esc(s.lastStatus)} (${new Date(s.lastRunAt).toLocaleTimeString()}) ${esc(s.lastSnippet || '')}</div>` : ''}
+                <strong>${esc(s.name)}</strong> <span class="sub">· ${s.retired ? 'retired' : esc(s.when)}${s.paused && !s.retired ? ' · paused' : ''}${['prompt', 'ask'].includes(s.kind) ? ` · ${esc(s.engine)}` : ''}</span>
+                ${s.retired ? `<div class="sub">${esc(s.retired)}</div>` : `
+                  ${['prompt', 'ask'].includes(s.kind) ? `<div class="sub">${esc((s.prompt || s.target || '').slice(0, 120))}</div>` : ''}
+                  ${s.lastRunAt || s.pendingRun ? `<div class="sub" style="font-family:var(--mono)">Last: ${esc(s.lastStatus)}${s.lastRunAt ? ` (${stamp(s.lastRunAt)})` : ''} ${esc(s.lastSnippet || '')}</div>` : ''}
+                  ${s.nextRunAt && !['http', 'tcp', 'device'].includes(s.kind) ? `<div class="sub">Next: ${stamp(s.nextRunAt)}</div>` : ''}`}
               </div>
               <div class="n1s-actions">
-                <button type="button" class="btn" data-srun="${esc(s.id)}">Run now</button>
-                <button type="button" class="btn" data-spause="${esc(s.id)}" data-val="${s.paused ? '0' : '1'}">${s.paused ? 'Resume' : 'Pause'}</button>
+                ${s.retired ? '' : `<button type="button" class="btn" data-srun="${esc(s.id)}">Run now</button>
+                <button type="button" class="btn" data-spause="${esc(s.id)}" data-val="${s.paused ? '0' : '1'}">${s.paused ? 'Resume' : 'Pause'}</button>`}
                 <button type="button" class="btn" data-sdel="${esc(s.id)}">Delete</button>
               </div>
             </div>`).join('') : '<p class="sub">No scheduled jobs yet.</p>'}`;

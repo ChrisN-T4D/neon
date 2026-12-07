@@ -101,33 +101,78 @@ export function createPhoneHandler({
   const neonTokenFile = phoneConfig.neonTokenFile || '';
   const ASK_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
 
+  // The gateway speaks streamable-HTTP MCP and refuses a tools/call outside a session ("Missing session ID"), so every
+  // request to it starts with initialize.
+  async function openGatewaySession(neonToken, signal) {
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      ...(neonToken ? { Authorization: `Bearer ${neonToken}` } : {})
+    };
+    const post = async (body) => {
+      const response = await fetch(`${gatewayUrl}/mcp`, { method: 'POST', headers, body: JSON.stringify(body), signal });
+      return { response, raw: await response.text() };
+    };
+
+    const { response } = await post({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'neon1', version: '1.0' } }
+    });
+    const sessionId = response.headers.get('mcp-session-id');
+    if (sessionId) headers['mcp-session-id'] = sessionId;
+    if (response.ok) await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+    return {
+      status: response.status,
+      ok: response.ok,
+      // The tool's own answer, read from plain JSON or one server-sent event. Throws when the gateway or the tool refuses.
+      async call(name, args) {
+        const { response: reply, raw } = await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } });
+        if (!reply.ok) throw new Error(`gateway returned status ${reply.status}`);
+        const event = raw.split('\n').find((line) => line.startsWith('data:') && /"(result|error)"/.test(line));
+        const message = JSON.parse(event ? event.slice(5) : raw);
+        if (message.error) throw new Error(message.error.message || 'gateway error');
+        const text = message.result?.content?.[0]?.text || '';
+        let answer;
+        try { answer = JSON.parse(text); } catch { answer = null; }
+        if (message.result?.isError || answer?.ok === false) {
+          throw new Error(String(answer?.error?.message || answer?.error || text || 'the tool failed').slice(0, 300));
+        }
+        return answer;
+      },
+      close() {
+        if (sessionId) void fetch(`${gatewayUrl}/mcp`, { method: 'DELETE', headers, signal: AbortSignal.timeout(2000) }).catch(() => {});
+      }
+    };
+  }
+
+  // A send that fails is logged: nothing else would show that the phone never heard about an approval.
   async function callGatewayTool(name, args) {
     const neonToken = readTokenSafe(neonTokenFile);
     if (!neonToken && !phoneConfig.allowUnauthenticatedGateway) return false;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    let session;
     try {
-      const response = await fetch(`${gatewayUrl}/mcp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          ...(neonToken ? { Authorization: `Bearer ${neonToken}` } : {}),
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: Date.now(),
-          method: 'tools/call',
-          params: { name, arguments: args },
-        }),
-        signal: controller.signal,
-      });
-      return response.ok;
-    } catch {
+      session = await openGatewaySession(neonToken, AbortSignal.timeout(5000));
+      if (!session.ok) throw new Error(`gateway returned status ${session.status}`);
+      await session.call(name, args);
+      return true;
+    } catch (error) {
+      console.warn(`phone: ${name} was not delivered: ${error?.message || error}`);
       return false;
     } finally {
-      clearTimeout(timeout);
+      session?.close();
     }
+  }
+
+  // A plain notice on the phone. True only when the gateway took it.
+  function notify(text, urgency = 'normal') {
+    return callGatewayTool('phone_notify', {
+      title: urgency === 'high' ? 'Neon: needs a look' : 'Neon',
+      text: String(text).slice(0, 400),
+      channel: 'agent',
+    });
   }
 
   function onApprovalChange(item) {
@@ -374,52 +419,45 @@ export function createPhoneHandler({
     }
   }
 
-  async function handleStatus(req, res) {
-    const askToken = readTokenSafe(askTokenFile);
-    const adminToken = readTokenSafe(adminTokenFile);
-    const neonToken = readTokenSafe(neonTokenFile);
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-
+  // Connected phones' app versions and the gateway's own. Null when it does not let Neon ask.
+  async function readVersions(session) {
     try {
-      const response = await fetch(`${gatewayUrl}/mcp`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          ...(neonToken ? { Authorization: `Bearer ${neonToken}` } : {})
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'neon1-health', version: '1.0' } }
-        }),
-        signal: controller.signal
-      });
+      const status = await session.call('phone_status', {});
+      if (!status?.ok || !Array.isArray(status.data)) return null;
+      return {
+        gatewayVersion: status.gateway_version || null,
+        phones: status.data.map((p) => ({ name: String(p.device || 'phone'), version: p.app_version ? String(p.app_version) : null }))
+      };
+    } catch {
+      return null;
+    }
+  }
 
-      const ok = response.status < 500;
+  async function handleStatus(req, res) {
+    const neonToken = readTokenSafe(neonTokenFile);
+    const base = {
+      gatewayUrl,
+      hasAskToken: readTokenSafe(askTokenFile) !== '',
+      hasAdminToken: readTokenSafe(adminTokenFile) !== '',
+      hasNeonToken: neonToken !== ''
+    };
+
+    let session;
+    try {
+      session = await openGatewaySession(neonToken, AbortSignal.timeout(3000));
+      const ok = session.status < 500;
+      const versions = session.ok ? await readVersions(session) : null;
 
       sendJson(res, 200, {
         ok,
-        gatewayUrl,
-        hasAskToken: askToken !== '',
-        hasAdminToken: adminToken !== '',
-        hasNeonToken: neonToken !== '',
-        ...(ok ? {} : { error: `gateway returned status ${response.status}` })
+        ...(versions || {}),
+        ...base,
+        ...(ok ? {} : { error: `gateway returned status ${session.status}` })
       });
     } catch (error) {
-      sendJson(res, 200, {
-        ok: false,
-        gatewayUrl,
-        hasAskToken: askToken !== '',
-        hasAdminToken: adminToken !== '',
-        hasNeonToken: neonToken !== '',
-        error: error?.message || String(error)
-      });
+      sendJson(res, 200, { ok: false, ...base, error: error?.message || String(error) });
     } finally {
-      clearTimeout(timeout);
+      session?.close();
     }
   }
 
@@ -429,5 +467,6 @@ export function createPhoneHandler({
     handlePair,
     handleStatus,
     onApprovalChange,
+    notify,
   };
 }

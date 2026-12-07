@@ -53,12 +53,13 @@ export class EventStore {
     return all.slice(Math.max(0, all.length - limit));
   }
 
-  query({ query = '', fromSeq = 0, offset = 0, maxChars = 8000 } = {}) {
+  query({ query = '', fromSeq = 0, offset = 0, maxChars = 8000, includePrivate = true } = {}) {
     const cap = Math.max(1000, Math.min(24000, Number(maxChars) || 8000));
     const q = (query || '').trim().toLowerCase();
     const filtered = this.readAll().filter((ev) => {
       if (ev.seq < (Number(fromSeq) || 0)) return false;
       if (ev.type !== 'user' && ev.type !== 'assistant') return false;
+      if (ev.private && !includePrivate) return false;
       if (!q) return true;
       return String(ev.text || '').toLowerCase().includes(q);
     });

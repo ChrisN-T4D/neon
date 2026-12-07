@@ -226,6 +226,7 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
             fromSeq: args.fromSeq,
             offset: args.offset,
             maxChars: args.maxChars,
+            includePrivate: tier === 'local',
           });
           return reply({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] });
         }

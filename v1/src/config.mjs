@@ -6,6 +6,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
 export const CONFIG_DIR = path.join(ROOT_DIR, 'config');
 export const DATA_DIR = path.join(ROOT_DIR, 'data');
+// package.json is written by tools/version.mjs, so a release changes the number everywhere at once.
+export const NEON_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')).version;
 
 export function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });

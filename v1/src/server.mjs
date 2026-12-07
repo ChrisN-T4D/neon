@@ -1,7 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { CONFIG_DIR, DATA_DIR, ROOT_DIR, loadConfig, writeJsonAtomic } from './config.mjs';
+import { CONFIG_DIR, DATA_DIR, NEON_VERSION, ROOT_DIR, loadConfig, writeJsonAtomic } from './config.mjs';
 import { EngineRegistry, probeOpenAIEndpoint } from './engines/registry.mjs';
 import { EngineRouter } from './engines/router.mjs';
 import { McpResolver } from './mcp/resolver.mjs';
@@ -27,6 +27,10 @@ import { createBroker } from './ops/broker.mjs';
 import { ApprovalStore } from './ops/approvals.mjs';
 import { createOpsMcpHandler } from './mcp/ops-server.mjs';
 import { ScheduleManager } from './schedules/manager.mjs';
+import { createRegistryProbe } from './schedules/registry-probe.mjs';
+import { createTasks } from './schedules/tasks.mjs';
+import { createMorningBrief } from './schedules/morning-brief.mjs';
+import { SYSTEM_TZ } from './schedules/cron.mjs';
 import { SoulHomeStore } from './soul/store.mjs';
 import { TerminalManager } from './terminal/manager.mjs';
 import { resolveOidc, isLoopbackAddress, isSameOrigin } from './auth/oidc.mjs';
@@ -90,7 +94,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const checklists = new ChecklistStore({ dataDir });
   const plans = new PlanStore({ dataDir });
   const jobs = new JobManager({ dataDir, projectRegistry, registry, router, mcpResolver, serverBaseUrl, tokenStore, broker });
-  const nodeHub = new NodeHub({ dataDir, neonVersion: '1.0.0' });
+  const nodeHub = new NodeHub({ dataDir, neonVersion: NEON_VERSION });
   const terminals = new TerminalManager({ projectRegistry });
   const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
   const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });
@@ -163,7 +167,28 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   });
   nodeHub.on('devices', (devices) => broadcast('devices', devices));
 
-  const schedules = new ScheduleManager({ dataDir, getWiredSession, nodeHub });
+  const probeDevice = createRegistryProbe({ spec: mcpResolver.servers.lab_registry, tokenStore });
+  const tz = cfg.neon.owner?.timezone || SYSTEM_TZ;
+  const tasks = createTasks({ cfg, dataDir, memoryClient, projectRegistry, registry, tokenStore });
+  const brief = createMorningBrief({
+    cfg,
+    tokenStore,
+    tz,
+    // What is waiting on the owner, from Neon's own records.
+    waiting: async () => {
+      const recent = Date.now() - 48 * 60 * 60 * 1000;
+      const failedJobs = projectRegistry.list().flatMap((p) => jobs.list(p.id)
+        .filter((j) => j.status === 'failed' && Date.parse(j.finishedAt) > recent)
+        .map((j) => `${p.name}: ${j.title}`));
+      const memory = await memoryClient.curator('status');
+      return {
+        approvals: approvals.list({ pendingOnly: true }).map((a) => `${a.project ? `${a.project}: ` : ''}${a.summary}`),
+        jobs: failedJobs,
+        notes: Array.isArray(memory.data?.pending) ? memory.data.pending.length : Number(memory.data?.pending) || 0,
+      };
+    },
+  });
+  const schedules = new ScheduleManager({ dataDir, getWiredSession, nodeHub, probeDevice, notify: phoneHandler.notify, tasks, brief, tz });
 
   const handleLegacyUi = createLegacyUiAdapter({
     cfg,
@@ -376,7 +401,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
 
       // Paired PC Devices API
       if (pathname === '/api/devices' && method === 'GET') {
-        return sendJson(res, 200, { devices: nodeHub.list(), maintenanceUrl: cfg.neon.maintenanceUrl || '' });
+        return sendJson(res, 200, { devices: nodeHub.list(), neonVersion: NEON_VERSION, maintenanceUrl: cfg.neon.maintenanceUrl || '' });
       }
       if (pathname === '/api/devices/pair' && method === 'POST') {
         const body = await readJsonBody(req);
@@ -411,7 +436,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         const memHealth = await memoryClient.health();
         return sendJson(res, 200, {
           ok: true,
-          version: '1.0.0',
+          version: NEON_VERSION,
           port: listenPort,
           engines: registry.list(),
           router: router.snapshot(),

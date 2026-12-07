@@ -120,9 +120,13 @@ export class SessionManager extends EventEmitter {
   async closeSegment(reason = 'manual') {
     const segMessages = this.store.readSince(this.state.seg.startSeq);
     const oldSeg = this.state.seg;
-    const brief = await makeBriefFast(segMessages, this.localModel, {
+    // A summary made from Private-mode messages is itself private: cloud engines are not given it.
+    const hasPrivate = segMessages.some((m) => m.private);
+    const mark = (b) => (hasPrivate ? { ...b, private: true } : b);
+    const brief = mark(await makeBriefFast(segMessages, this.localModel, {
       waitMs: 1500,
-      onUpgrade: (upgraded) => {
+      onUpgrade: (full) => {
+        const upgraded = mark(full);
         if (this.state.lastClosed?.id === oldSeg.id) {
           this.state.lastClosed.brief = upgraded;
         }
@@ -131,7 +135,7 @@ export class SessionManager extends EventEmitter {
         }
         this.#saveState();
       },
-    });
+    }));
     this.state.lastClosed = { id: oldSeg.id, closedAt: Date.now(), reason, brief };
     this.state.seg = this.#newSegment(brief);
     this.#saveState();
@@ -167,10 +171,24 @@ export class SessionManager extends EventEmitter {
     if (!this.activeRun) return false;
     const ok = this.activeRun.steer(text);
     if (ok) {
-      const ev = this.store.append({ type: 'user', text, steered: true });
+      const ev = this.store.append({ type: 'user', text, steered: true, ...(this.activeRun.private ? { private: true } : {}) });
       this.emit('event', ev);
     }
     return ok;
+  }
+
+  /**
+   * Put a finished message into the chat without running an engine (the morning brief). False while a turn is running.
+   * After a long quiet spell it starts the new segment itself, so that the next reply can see what was posted.
+   */
+  async postReply(text, engineId = 'opencode') {
+    if (this.activeRun) return false;
+    if (this.#shouldRollover(Infinity) === 'idle_timeout') await this.closeSegment('idle_timeout');
+    if (this.activeRun) return false;
+    const ev = this.store.append({ type: 'assistant', engine: engineId, text, ...(this.state.localOnly ? { private: true } : {}) });
+    this.emit('event', ev);
+    this.emit('state', this.getState());
+    return true;
   }
 
   async send(text, { engine = null, mode = null, pageOverride = null, onEvent = null } = {}) {
@@ -222,7 +240,9 @@ export class SessionManager extends EventEmitter {
       this.state.seg.brief = null;
     }
 
-    const userEv = this.store.append({ type: 'user', text: trimmed, mode: activeMode });
+    // Private (local-only) mode is recorded on the messages, so turning it off later does not hand them to a cloud engine.
+    const privacy = this.state.localOnly ? { private: true } : {};
+    const userEv = this.store.append({ type: 'user', text: trimmed, mode: activeMode, ...privacy });
     this.emit('event', userEv);
 
     const runAttempt = async (engineId, pickReason) => {
@@ -234,7 +254,7 @@ export class SessionManager extends EventEmitter {
       // Catch up only messages this engine hasn't seen yet (before the current user turn)
       const unseen = this.store
         .readSince(lastSeenSeq)
-        .filter((e) => e.seq < userEv.seq);
+        .filter((e) => e.seq < userEv.seq && (runner.tier === 'local' || !e.private));
       const catchUpText = boundCatchUp(unseen);
 
       // The project's saved tokens, as env vars for this run (values never enter the prompt)
@@ -246,7 +266,7 @@ export class SessionManager extends EventEmitter {
         mode: activeMode,
         project: this.project,
         engineTier: runner.tier,
-        brief: seg.brief,
+        brief: runner.tier === 'local' || !seg.brief?.private ? seg.brief : null,
         projectState: projCtx.state,
         checklist: projCtx.checklist,
         plan: projCtx.plan || '',
@@ -282,7 +302,7 @@ export class SessionManager extends EventEmitter {
         env: runEnv,
       });
 
-      this.activeRun = { engineId, cancel: handle.cancel, steer: handle.steer };
+      this.activeRun = { engineId, cancel: handle.cancel, steer: handle.steer, private: Boolean(privacy.private) };
       this.state.active = { engineId, startedAt: Date.now(), userSeq: userEv.seq };
       this.#saveState();
       this.emit('stream', { type: 'run_start', scopeId: this.scopeId, engineId, reason: pickReason, mode: activeMode, mcps: Object.keys(mcpConfig) });
@@ -385,6 +405,7 @@ export class SessionManager extends EventEmitter {
       blocks: Array.isArray(result.blocks) && result.blocks.length ? result.blocks : null,
       tools: result.toolLog,
       error: result.errorMsg || null,
+      ...privacy,
     });
 
     if (result.finalThreadId) {

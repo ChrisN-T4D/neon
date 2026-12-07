@@ -33,9 +33,26 @@ async function startMockPhoneGateway(expectedNeonToken) {
           return res.end(JSON.stringify({ error: 'unauthorized' }));
         }
         const msg = JSON.parse(raw || '{}');
+        if (msg.method === 'initialize') {
+          res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'mock-session' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+        }
+        // Like the real gateway, nothing else is accepted outside the session.
+        if (req.headers['mcp-session-id'] !== 'mock-session') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ jsonrpc: '2.0', id: 'server-error', error: { code: -32600, message: 'Bad Request: Missing session ID' } }));
+        }
+        if (msg.method !== 'tools/call') {
+          res.writeHead(202);
+          return res.end();
+        }
         calls.push(msg.params);
-        res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: '{"ok":true}' }] } })}\n\n`);
+      }
+      if (req.url === '/mcp' && req.method === 'DELETE') {
+        res.writeHead(200);
+        return res.end();
       }
       res.writeHead(404);
       res.end();
@@ -172,6 +189,14 @@ test('POST /phone/answer enforces ask_token, validates inputs, resolves ops appr
     assert.equal(body2.ok, true);
     assert.equal(body2.outcome, 'denied');
     assert.equal(app.approvals.get(req2.id).status, 'denied');
+
+    // 6. A failing watch in the running app reaches the phone
+    const added = await app.schedules.add({ kind: 'tcp', target: '127.0.0.1:1', name: 'Closed port' });
+    await app.schedules.runNow(added.id);
+    await app.schedules.runNow(added.id);
+    const notice = gw.calls.find((c) => c?.name === 'phone_notify' && /Closed port/.test(c.arguments.text));
+    assert.ok(notice, 'the watch alert should be pushed to the gateway');
+    assert.equal(notice.arguments.title, 'Neon: needs a look');
   } finally {
     await app.stop();
     gw.close();
