@@ -765,7 +765,7 @@ export function createPipeline({ dir, store, keyring, ports, now = () => Date.no
         if (choice === 'cancel') { if (job.worktree) await ports.worktree.discard(snapshot(job)); return finish(job, 'cancelled', 'Cancelled on the plan card.'); }
         if (choice === 'change') { job.counters.changes += 1; to(job, 'planning', `${OWNER} asked for changes`); return dispatch(job, 'plan', { role: 'orchestrator', task: { goal: job.plan.goal, brief: job.request.brief ?? null, previous: job.plan, note } }); }
         const files = [...new Set(job.steps.flatMap((s) => s.files))], commands = [...new Set([...job.steps.flatMap((s) => s.checks.filter((c) => c.type === 'command').map((c) => c.run)), ...job.plan.final_checks.map((c) => c.run)])];
-        // A production repo (Methods Market, Horde store) always gets its own ship card (2026-11-29).
+        // A production repo always gets its own ship card (2026-11-29).
         job.grant = { planHash: job.plan.hash, files, commands, ship: job.plan.ship, askBeforeShip: choice === 'approve_ask_ship' || cfgOf(job).shipDefault === 'ask' || !!ports.shipProfile?.(job)?.production, at: iso(),
           scope: job.plan.scope ?? scopeOf({ steps: job.steps }), programs: [...programsOfAll(commands)] }; // the envelope adjustments may use without asking
         job.grant.lift = []; job.grant.credentials = {}; // the permissions card (next) fills these

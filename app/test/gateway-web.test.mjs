@@ -45,7 +45,7 @@ test('web_search and web_fetch are labelled untrusted; Nextcloud is open by defa
   assert.match((await gw.call('web_fetch', { url: 'https://example.com/p' }, cloud)).text, /Untrusted web text[\s\S]*plain page/);
   await assert.rejects(() => gw.call('web_fetch', { url: 'http://192.168.1.194/' }, cloud), /private or local/);
   // Nextcloud folder privacy walls are removed: all folders are open by default until restricted in Settings > Connections
-  assert.match((await gw.call('nc_ls', { path: '/Documents' }, cloud)).text, /a\.txt/); assert.equal((await gw.call('nc_cat', { path: '/Unlucky/ch1.txt' }, cloud)).text, 'hello');
+  assert.match((await gw.call('nc_ls', { path: '/Documents' }, cloud)).text, /a\.txt/); assert.equal((await gw.call('nc_cat', { path: '/Novel/ch1.txt' }, cloud)).text, 'hello');
   for (const p of ['/Private/hw1/a.txt', '/private', '/Private/x.csv']) { const r = await gw.call('nc_cat', { path: p }, cloud); assert.equal(r.text, 'hello', p); assert.equal(r.ev, undefined, p); }
   await assert.rejects(() => gw.call('nc_cat', { path: '/Documents/../Private/a.txt' }, cloud), /without dot segments/);
   gw.setConnections([{ conn: 'nextcloud', type: 'read', who: 'local' }], 'owner');

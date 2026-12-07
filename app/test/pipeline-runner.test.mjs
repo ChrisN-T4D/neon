@@ -913,7 +913,7 @@ test('permissions: a credential whose token isn\'t saved blocks the start until 
   const { checkFence } = await import('../core/pipeline/fence.mjs');
   assert.deepEqual(checkFence('run_command', { device: 'host', command: 'railway status', credential: 'railway-mre' }, work.scope), { device: 'host', command: 'railway status', credential: 'railway-mre' });
   assert.throws(() => checkFence('run_command', { device: 'host', command: 'railway up', credential: 'railway-mre' }, work.scope), /approved only these commands with railway-mre: railway status/);
-  assert.throws(() => checkFence('run_command', { device: 'host', command: 'railway status', credential: 'horde-db' }, work.scope), /didn't approve credential horde-db \(it approved: railway-mre\)/);
+  assert.throws(() => checkFence('run_command', { device: 'host', command: 'railway status', credential: 'shop-db' }, work.scope), /didn't approve credential shop-db \(it approved: railway-mre\)/);
   w.checkQueue.push(0); await hand(w, id, work, 'submit_result', { summary: 'ok' });
   assert.equal(w.last('review').scope.credentials, null, 'only a run that edits may use a credential');
 });

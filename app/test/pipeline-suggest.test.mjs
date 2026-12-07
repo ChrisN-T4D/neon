@@ -81,14 +81,14 @@ test('it learns: what you start becomes a labelled example; your own label wins;
   w.setRecent([{ type: 'message', at: new Date(Date.now() - 60000).toISOString(), segment: 's', actor: { kind: 'user', id: 'owner' }, data: { role: 'user', text: 'deploy the editor' } }, { type: 'message', segment: 's', at: new Date().toISOString(), actor: { kind: 'agent', id: 'claude' }, data: { role: 'assistant', text: 'Deployed.' } }]);
   await w.router.noteFor('add a CSV export to the grades page');
   // the chat engine offered hand_off; the user taps Start
-  const id = w.chat.handoffCard({ lane: 'job', request: 'Add a CSV export of grades to the Methods Market grades page, with tests.', by: 'the claude chat engine' });
+  const id = w.chat.handoffCard({ lane: 'job', request: 'Add a CSV export of grades to the Web Shop grades page, with tests.', by: 'the claude chat engine' });
   const card = w.events.find((e) => e.data?.askId === id);
   assert.deepEqual([card.data.question, card.data.options], ['Start this as a job?', ['Start it', 'Not now']]);
   assert.match(card.data.details.join(' '), /What: Add a CSV export.*Suggested by the claude chat engine\. Neon opens an isolated worktree in Herdr and lets the builder run; you approve before anything merges or ships\./);
   assert.equal(w.control.list().length, 0, 'nothing started yet');
   await w.chat.answer(id, { choice: 'Start it' }, 'owner');
   await until(() => w.control.list().length === 1);
-  assert.equal(w.control.list()[0].request.text, 'Add a CSV export of grades to the Methods Market grades page, with tests.');
+  assert.equal(w.control.list()[0].request.text, 'Add a CSV export of grades to the Web Shop grades page, with tests.');
   await until(() => w.labels.get().fromOutcomes === 1);
   const learned = w.labels.get().items.find((i) => i.source === 'outcome');
   assert.deepEqual([learned.text, learned.label, learned.context.you], ['add a CSV export to the grades page', 'job', 'deploy the editor'], 'the user\'s own message, with what came before');
@@ -143,7 +143,7 @@ test('through HTTP: the chat engine is handed the note privately; hand_off is a 
   assert.ok((await tools('eng')).includes('hand_off')); assert.equal((await tools('doc')).includes('hand_off'), false, 'not in a document chat');
   const use = (tok, args) => call(tok, '/mcp/shell', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'hand_off', arguments: args } });
   assert.match((await use('eng', { lane: 'job', request: 'too short' })).body.result.content[0].text, /20 to 4000 characters/);
-  const ok = await use('eng', { lane: 'brainstorm', request: 'Think through how the dog door camera could tag which dog went out.' });
+  const ok = await use('eng', { lane: 'brainstorm', request: 'Think through how the bird feeder camera could tag which bird visited.' });
   assert.equal(ok.body.result.isError, false); assert.match(ok.body.result.content[0].text, /Only their tap on Start begins it/);
   assert.equal(w.control.list().length, 0, 'hand_off itself starts nothing');
   await call('ui-1', '/chat/send', { text: '/job add a CSV export of grades with tests' });

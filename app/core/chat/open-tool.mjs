@@ -15,7 +15,7 @@ export const TOOL = {
   description: 'Ask to open a screen for the user: Home (home), a document in the Writing module (write, or grade for the Grading view; with doc), the Job Board (code, optionally one card), the Coding page with the chat beside a terminal (coding), the full-page chat (chat, optionally with a handoff message), another registered project tab and chat (project, with project ID or name and optional message handoff draft), a web page beside the chat (web, with url; a dev preview is /dev/<id>/), one of Neon\'s design mockups, or a picture, video or 3D model, beside the chat (mockup, with name), a CadQuery part in the CAD viewer (cad, with name; CAD module) or the rental app (rental; Rental module). The user gets a 5-second prompt they can cancel.',
   inputSchema: { type: 'object', properties: {
     workspace: { type: 'string', enum: WORKSPACES },
-    project: { type: 'string', description: 'Project ID, name or alias (project), like "methods-market" or "Methods Market"' },
+    project: { type: 'string', description: 'Project ID, name or alias (project), like "web-shop" or "Web Shop"' },
     message: { type: 'string', description: 'Optional handoff prompt (up to 4000 chars) prefilled into the target project or main chat message box (project or chat)' },
     doc: { type: 'string', description: 'Path of a document in the Writing module, like Documents/report.docx (write or grade)' },
     card: { type: 'string', description: 'Board card as <projectId>/<cardId> (code)' },
@@ -32,7 +32,7 @@ export const PROJECT_TOOL = {
   inputSchema: { type: 'object', properties: {
     workspace: { type: 'string', enum: ['mockup', 'project', 'chat'] },
     name: { type: 'string', description: 'The mockup\'s name (mockup): lowercase letters, digits and dashes (the file is <name>.html), or a picture, video or model file name like walk.gif or robot.glb.' },
-    project: { type: 'string', description: 'Target project ID, name or alias (project), like "methods-market" or "Methods Market".' },
+    project: { type: 'string', description: 'Target project ID, name or alias (project), like "web-shop" or "Web Shop".' },
     message: { type: 'string', description: 'Optional handoff prompt (up to 4000 chars) prefilled into the destination chat box (project or chat).' },
     reason: { type: 'string', description: 'Short reason, under 120 characters' } }, required: ['workspace'] },
 };

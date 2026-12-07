@@ -15,7 +15,7 @@ import { createPipelineStore } from '../core/pipeline/config.mjs';
 import { createSessionServer } from '../core/server/server.mjs';
 
 const until = async (f, ms = 3000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await f()) return true; await new Promise((r) => setTimeout(r, 5)); } throw new Error('timed out'); };
-const BRIEF = { goal: 'A camera on the dog door that tags which dog went out', decided: ['Frigate does the detection'], open: ['Night vision?'], suggest: 'fix' };
+const BRIEF = { goal: 'A camera on the bird feeder that tags which bird visited', decided: ['Frigate does the detection'], open: ['Night vision?'], suggest: 'fix' };
 
 function world(t, { publish: pub = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-brainstorm-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -60,25 +60,25 @@ const count = (s, sub) => s.split(sub).length - 1;
 
 test('a thread on the thinker\'s read-only key; the conversation so far goes with each turn, once; one turn at a time; Stop; /chat ends it', async (t) => {
   const w = world(t);
-  w.setReply((rid, opts) => ({ text: /night vision/.test(opts.prompt) ? 'Night vision needs IR.' : 'Frigate could tag each dog.' }));
-  const id = await w.bs.start('ideas for the dog door camera', 'owner');
+  w.setReply((rid, opts) => ({ text: /night vision/.test(opts.prompt) ? 'Night vision needs IR.' : 'Frigate could tag each bird.' }));
+  const id = await w.bs.start('ideas for the bird feeder camera', 'owner');
   assert.equal(w.bs.active(), id);
-  assert.equal(w.msgs()[0], '/brainstorm ideas for the dog door camera');
+  assert.equal(w.msgs()[0], '/brainstorm ideas for the bird feeder camera');
   assert.match(w.msgs()[1], /^Brainstorming with Codex gpt-6-sol\. Everything you send goes to it until you end the thread with \/chat\..*\/panel asks the panel \(Claude Opus 5\.5, Strata\)/s);
   await w.idle();
   const r1 = w.runs[0];
   assert.deepEqual([r1.rid, r1.opts.model, r1.scope.purpose], ['codex', 'gpt-6-sol', 'think']);
   assert.ok(r1.scope.tools.includes('submit_brief') && r1.scope.tools.includes('read_file') && !r1.scope.tools.includes('write_file') && !r1.scope.tools.includes('run_command'), 'read-only, plus the brief');
-  assert.equal(count(r1.opts.prompt, 'ideas for the dog door camera'), 1);
+  assert.equal(count(r1.opts.prompt, 'ideas for the bird feeder camera'), 1);
   const started = w.of('run.started')[0];
   assert.deepEqual([started.data.role, started.data.engine, started.data.model, started.session], ['Thinker', 'codex', 'gpt-6-sol', 'main'], 'shown in the main chat, not the engine\'s own session');
-  assert.equal(w.msgs().at(-1), 'Frigate could tag each dog.');
+  assert.equal(w.msgs().at(-1), 'Frigate could tag each bird.');
   assert.equal(w.control.get(id).run, null, 'the turn is over: its key is gone'); assert.equal(r1.cleaned, true);
   assert.equal(w.keyring.resolve(r1.key), undefined);
 
   await w.bs.message('what about night vision?', 'owner'); await w.idle();
   const p2 = w.runs[1].opts.prompt;
-  assert.match(p2, /You: ideas for the dog door camera\n\nThinker: Frigate could tag each dog\.\n\n\[The user now says\]\nwhat about night vision\?$/);
+  assert.match(p2, /You: ideas for the bird feeder camera\n\nThinker: Frigate could tag each bird\.\n\n\[The user now says\]\nwhat about night vision\?$/);
   assert.equal(count(p2, 'night vision'), 1, 'the new message is not in the transcript part too');
 
   w.setReply(() => ({ hang: true }));
@@ -99,7 +99,7 @@ test('"build it" only when the decider agrees; the thinker writes the brief; the
   const w = world(t);
   w.setReply((rid, opts) => (/Call submit_brief/.test(opts.prompt) ? { text: 'Brief handed in.', brief: BRIEF } : { text: 'Sure.' }));
   w.setDecision((text) => ({ build: /build it/.test(text) }));
-  const id = await w.bs.start('dog door camera', 'owner'); await w.idle();
+  const id = await w.bs.start('bird feeder camera', 'owner'); await w.idle();
   await w.bs.message('we could do it with Frigate', 'owner'); await w.idle(); // "do it" is a hint; the decider says no
   assert.deepEqual(w.decided, ['we could do it with Frigate']);
   assert.equal(w.control.get(id).state, 'thinking'); assert.equal(w.runs.length, 2);
@@ -131,7 +131,7 @@ test('other models only when asked: a named model alone, /panel to every member,
   const w = world(t);
   w.setReply((rid) => ({ text: rid === 'claude-code' ? 'Claude would use a PoE camera.' : 'Thinker here.' }));
   w.setDecision((text) => ({ consult: /Claude/.test(text) ? 'claude' : null }));
-  const id = await w.bs.start('dog door camera', 'owner'); await w.idle();
+  const id = await w.bs.start('bird feeder camera', 'owner'); await w.idle();
   await w.bs.message('what does Claude think about this?', 'owner'); await w.idle();
   const c = w.runs.at(-1);
   assert.deepEqual([c.rid, c.opts.model, c.scope.purpose, c.scope.submit.length], ['claude-code', 'claude-opus-5-5', 'consult', 0]);
@@ -182,11 +182,11 @@ test('private thread: a local thread runs on Strata, cloud models are refused, n
 
 test('/save proposes the write-up as a vault note for review', async (t) => {
   const w = world(t);
-  await w.bs.start('dog door camera', 'owner'); await w.idle();
-  w.setReply((rid, opts) => ({ text: /vault/.test(opts.prompt) ? '# Dog door camera plan\n\n## Goal\nTag which dog went out.' : 'x' }));
+  await w.bs.start('bird feeder camera', 'owner'); await w.idle();
+  w.setReply((rid, opts) => ({ text: /vault/.test(opts.prompt) ? '# Bird feeder camera plan\n\n## Goal\nTag which bird visited.' : 'x' }));
   await w.bs.message('/save', 'owner'); await w.idle();
-  assert.deepEqual(w.proposed, [{ scope: 'global', title: 'Dog door camera plan', body: '## Goal\nTag which dog went out.', agent: 'neon-brainstorm', kind: 'decision' }]);
-  assert.equal(w.msgs().at(-1), 'Proposed "Dog door camera plan" for your vault. Review it in Settings > Memory.');
+  assert.deepEqual(w.proposed, [{ scope: 'global', title: 'Bird feeder camera plan', body: '## Goal\nTag which bird visited.', agent: 'neon-brainstorm', kind: 'decision' }]);
+  assert.equal(w.msgs().at(-1), 'Proposed "Bird feeder camera plan" for your vault. Review it in Settings > Memory.');
   assert.ok(!w.msgs().some((m) => m.includes('## Goal')), 'the note itself is not posted as a reply');
 });
 
@@ -202,7 +202,7 @@ test('through /chat/send: /brainstorm opens it, messages go to the thinker (neve
   const base = `http://127.0.0.1:${srv.address().port}`;
   const post = async (path, b) => { const r = await fetch(`${base}${path}`, { method: 'POST', headers: { authorization: 'Bearer ui-1', 'content-type': 'application/json' }, body: JSON.stringify(b ?? {}) }); return { status: r.status, body: await r.json() }; };
   assert.equal((await post('/chat/send', { text: '/brainstorm' })).status, 400);
-  const started = await post('/chat/send', { text: '/brainstorm dog door camera' });
+  const started = await post('/chat/send', { text: '/brainstorm bird feeder camera' });
   assert.deepEqual([started.status, started.body.handled], [202, 'brainstorm']);
   assert.equal((await post('/chat/send', { text: 'hello?' })).status, 409, 'the thinker is still answering');
   assert.deepEqual((await post('/chat/cancel')).body, { cancelled: true, brainstorm: true });

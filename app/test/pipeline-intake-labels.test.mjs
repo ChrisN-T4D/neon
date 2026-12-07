@@ -26,7 +26,7 @@ function log(t, n = 300) {
 }
 
 test('only the owner\'s own plain messages can be picked', () => {
-  assert.deepEqual(eligible(msg(1, '  check the dog door  ')), { at: msg(1, '').at, text: 'check the dog door' });
+  assert.deepEqual(eligible(msg(1, '  check the bird feeder  ')), { at: msg(1, '').at, text: 'check the bird feeder' });
   for (const e of [msg(1, 'x', { dataClass: 'student' }), msg(1, 'hello there', { dataClass: 'private' }), msg(1, 'hello there', { actor: { kind: 'user', id: 'board' } }), msg(1, '/fix the header'),
     msg(1, '[Scheduled] water'), msg(1, 'ok'), msg(1, 'x'.repeat(2001)), { ...msg(1, 'hi there'), data: { role: 'assistant', text: 'hi there' } }, msg(1, 'look', { data: { role: 'user', text: 'look', attachments: ['a'] } })])
     assert.equal(eligible(e), null, JSON.stringify(e).slice(0, 80));

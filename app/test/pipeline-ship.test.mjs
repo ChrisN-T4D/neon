@@ -165,14 +165,14 @@ test('neon: what it won\'t deploy by itself', async (t) => {
   assert.match((await w.shipper({ kind: 'neon' }).ship(await w.job('job-m4', { 'docs/only.md': 'd\n' }))).text, /^Shipped: merged into main; nothing in app\/ changed, so Neon needs no deploy\.$/);
 });
 
-const OWN = loadProfiles('own.json', { read: () => JSON.stringify({ '/home/owner/statassignments': { kind: 'land', push: true, production: true, label: 'Methods Market', note: 'A push to its tracked branch deploys Methods Market to production.' } }) });
+const OWN = loadProfiles('own.json', { read: () => JSON.stringify({ '/home/owner/webshop': { kind: 'land', push: true, production: true, label: 'Web Shop', note: 'A push to its tracked branch deploys Web Shop to production.' } }) });
 
 test('profiles and the card\'s ship line', () => {
   assert.equal(profileFor('/home/owner/neon').kind, 'neon'); assert.equal(profileFor('/home/owner/neon', OWN).kind, 'neon');
-  assert.equal(profileFor('/home/owner/statassignments', OWN).production, true);
+  assert.equal(profileFor('/home/owner/webshop', OWN).production, true);
   assert.deepEqual(profileFor('/home/owner/somewhere-new', OWN), { kind: 'land', push: true, label: 'somewhere-new' });
-  assert.match(describeShip({ repo: '/home/owner/statassignments', plan: { ship: {} } }, OWN), /then push if nothing else is waiting to be pushed\. Production: you get a ship card before it ships\. A push to its tracked branch deploys Methods Market/);
-  assert.match(describeShip({ repo: '/home/owner/statassignments', lane: 'fix' }, OWN), /Production: Apply and ship on this card is your go-ahead\./);
+  assert.match(describeShip({ repo: '/home/owner/webshop', plan: { ship: {} } }, OWN), /then push if nothing else is waiting to be pushed\. Production: you get a ship card before it ships\. A push to its tracked branch deploys Web Shop/);
+  assert.match(describeShip({ repo: '/home/owner/webshop', lane: 'fix' }, OWN), /Production: Apply and ship on this card is your go-ahead\./);
   assert.match(describeShip({ repo: '/home/owner/neon', plan: { ship: { push: false } } }), /^Merge into the checkout's branch when it's safe\. Then deploy Neon/);
 });
 
@@ -182,7 +182,7 @@ test('ship profiles come from a local file; one that cannot be used stops every 
   const bad = [() => { throw new Error('ENOENT'); }, () => 'not json', () => '[]', () => '{"relative/path":{"kind":"land"}}', () => '{"/a":{}}', () => '{"/a":{"kind":"compose"}}'];
   for (const read of bad) {
     const p = loadProfiles('own.json', { read, ...quiet });
-    for (const repo of ['/home/owner/statassignments', '/home/owner/neon']) {
+    for (const repo of ['/home/owner/webshop', '/home/owner/neon']) {
       const x = profileFor(repo, p); assert.deepEqual([x.push ?? false, x.production], [false, true], `${repo} with ${read}`);
     }
   }
@@ -192,7 +192,7 @@ test('ship profiles come from a local file; one that cannot be used stops every 
 
 test('the runner: production gets a ship card, Merge only stops after the merge, a throw blocks with a retry, Neon\'s restart is reported by the Neon that comes back', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pipeline-ship-runner-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const PLAN = { goal: 'g', repo: '/home/owner/statassignments', ship: { profile: 'mm' }, steps: [{ id: 's1', kind: 'docs', title: 'Doc', spec: 's', files: ['README.md'], checks: [{ type: 'nonempty' }] }] };
+  const PLAN = { goal: 'g', repo: '/home/owner/webshop', ship: { profile: 'mm' }, steps: [{ id: 's1', kind: 'docs', title: 'Doc', spec: 's', files: ['README.md'], checks: [{ type: 'nonempty' }] }] };
   const shipped = [], restarts = [], cardData = []; let verify = { ok: true }, throwOnce = false;
   const mk = () => { const keyring = createKeyring(); let n = 0; return createPipeline({ dir: join(dir, 'jobs'), store: createPipelineStore({ file: join(dir, 'p.json') }), keyring, newId: (k) => `${k}-${Date.now().toString(36)}${++n}`, ports: {
     run: async ({ key }) => { const scope = keyring.resolve(key).pipeline; setImmediate(async () => { if (scope.purpose === 'work') await p.submit(scope, 'submit_result', { summary: 'done' }); if (scope.purpose === 'accept') await p.submit(scope, 'submit_acceptance', { accept: true, reasons: 'ok' }); }); return { done: new Promise(() => {}) }; },
@@ -205,11 +205,11 @@ test('the runner: production gets a ship card, Merge only stops after the merge,
   let p = mk();
   const settle = async (id) => { for (let i = 0; i < 20; i++) { await p.settled(id); await new Promise((r) => setTimeout(r, 5)); } };
   const run = async (plan) => { const id = await p.start({ lane: 'job', request: { text: 'x' }, plan }); await settle(id); await p.answer(id, p.get(id).card.id, 'approve'); await settle(id); if (p.get(id).state === 'awaiting_permissions_card') { await p.answer(id, p.get(id).card.id, 'approve'); await settle(id); } return id; };
-  // Methods Market: a ship card even though the owner chose plain Approve; it says what shipping does; Merge only merges.
+  // Web Shop: a ship card even though the owner chose plain Approve; it says what shipping does; Merge only merges.
   const id = await run(PLAN);
   assert.equal(p.get(id).state, 'awaiting_ship_card');
   assert.match(cardData.find(([k]) => k === 'plan')[1].shipText, /Production: you get a ship card before it ships/);
-  assert.match(cardData.at(-1)[1].shipText, /A push to its tracked branch deploys Methods Market/);
+  assert.match(cardData.at(-1)[1].shipText, /A push to its tracked branch deploys Web Shop/);
   await p.answer(id, p.get(id).card.id, 'skip_ship'); await settle(id);
   assert.deepEqual([p.get(id).state, p.get(id).outcome.text, shipped.at(-1)], ['done', 'Applied: merged.', [id, true]]);
   // a throw before anything changed: blocked, and Retry ships

@@ -14,7 +14,7 @@ import { setExtraRules, isStudentPath } from '../core/policy/policy.mjs';
 import { applySecretMarks } from './user-marks.mjs';
 
 const TEACH = { id: 'teaching', name: 'Teaching', aliases: ['courses'], home: { device: 'host', path: '/home/owner/teaching' } };
-const MM = { id: 'methods-market', name: 'Methods Market', aliases: ['mm', 'statassignments'], home: { device: 'host', path: '/home/owner/statassignments' } };
+const MM = { id: 'web-shop', name: 'Web Shop', aliases: ['mm', 'webshop'], home: { device: 'host', path: '/home/owner/webshop' } };
 const GRADE = { id: 'grading', name: 'Grading', aliases: ['grader'], local: true, home: { device: 'host', path: '/home/owner/grader-engine' } };
 const GRADE2 = { id: 'grading-notes', name: 'Grading Notes', local: true, home: { device: 'host', path: '/home/owner/grading-notes' } };
 const OLD = { id: 'old-thing', name: 'Old Thing', status: 'archive', home: { device: 'host', path: '/home/owner/old-thing' } };
@@ -93,7 +93,7 @@ async function boot(t) {
       main: ENG_CLOUD,
       mainLocal: ENG_LOCAL,
       teach: { ...ENG_CLOUD, projectSession: 'proj-teaching' },
-      mm: { ...ENG_CLOUD, projectSession: 'proj-methods-market' },
+      mm: { ...ENG_CLOUD, projectSession: 'proj-web-shop' },
       grade: { ...ENG_LOCAL, projectSession: 'proj-grading' },
       doc: { ...ENG_CLOUD, docSession: 'doc:x' },
     },
@@ -120,22 +120,22 @@ test('a project chat can switch to another project by name or alias and carry a 
   const s = await boot(t);
   const r = await s.call('teach', 'open_workspace', {
     workspace: 'project',
-    project: 'Methods Market',
+    project: 'Web Shop',
     message: 'Canvas v10 is set. Un-gate SPSS next.',
-    reason: 'Pick up SPSS work in Methods Market',
+    reason: 'Pick up checkout work in Web Shop',
   });
   assert.equal(r.isError, false, r.content[0].text);
-  assert.match(r.content[0].text, /Methods Market/);
+  assert.match(r.content[0].text, /Web Shop/);
   assert.match(r.content[0].text, /handoff note prefilled/);
 
   const evs = (await s.tail('proj-teaching')).filter((e) => e.type === 'workspace.open');
   assert.equal(evs.length, 1);
   assert.equal(evs[0].data.workspace, 'project');
-  assert.equal(evs[0].data.project, 'methods-market');
-  assert.equal(evs[0].data.link, '#/projects?p=methods-market');
-  assert.equal(evs[0].data.label, 'Methods Market');
+  assert.equal(evs[0].data.project, 'web-shop');
+  assert.equal(evs[0].data.link, '#/projects?p=web-shop');
+  assert.equal(evs[0].data.label, 'Web Shop');
   assert.equal(evs[0].data.draft, 'Canvas v10 is set. Un-gate SPSS next.');
-  assert.equal(evs[0].data.reason, 'Pick up SPSS work in Methods Market');
+  assert.equal(evs[0].data.reason, 'Pick up checkout work in Web Shop');
   assert.equal((await s.tail('main')).filter((e) => e.type === 'workspace.open').length, 0, 'lands in the source project session, not main');
 });
 
@@ -145,7 +145,7 @@ test('main chat can open a project with a handoff draft, and a project chat can 
   assert.equal(toProj.isError, false, toProj.content[0].text);
   const mainEvs = (await s.tail('main')).filter((e) => e.type === 'workspace.open');
   assert.equal(mainEvs.length, 1);
-  assert.equal(mainEvs[0].data.project, 'methods-market');
+  assert.equal(mainEvs[0].data.project, 'web-shop');
   assert.equal(mainEvs[0].data.draft, 'Check branch rm/semester-timeline.');
 
   const toMain = await s.call('teach', 'open_workspace', { workspace: 'chat', message: 'Cross-project summary ready.' });
@@ -166,7 +166,7 @@ test('open_workspace validates project target: refuses same project, archived pr
 
   const unknown = await s.call('teach', 'open_workspace', { workspace: 'project', project: 'nope-project' });
   assert.equal(unknown.isError, true);
-  assert.match(unknown.content[0].text, /Methods Market \(methods-market\)/);
+  assert.match(unknown.content[0].text, /Web Shop \(web-shop\)/);
   assert.match(unknown.content[0].text, /project_create/);
 
   const tooLong = await s.call('teach', 'open_workspace', { workspace: 'project', project: 'mm', message: 'x'.repeat(4001) });
@@ -178,7 +178,7 @@ test('open_workspace validates project target: refuses same project, archived pr
 
 test('student-data privacy wall: a local/student conversation cannot carry a handoff message to a cloud project or main chat, but can switch without a message or hand off to another local project', async (t) => {
   const s = await boot(t);
-  const blockedCloud = await s.call('grade', 'open_workspace', { workspace: 'project', project: 'methods-market', message: 'Student Alice scored 82.' });
+  const blockedCloud = await s.call('grade', 'open_workspace', { workspace: 'project', project: 'web-shop', message: 'Student Alice scored 82.' });
   assert.equal(blockedCloud.isError, true);
   assert.match(blockedCloud.content[0].text, /conversation is private/i);
 
@@ -186,10 +186,10 @@ test('student-data privacy wall: a local/student conversation cannot carry a han
   assert.equal(blockedMain.isError, true);
   assert.match(blockedMain.content[0].text, /conversation is private/i);
 
-  const blockedMainLocal = await s.call('mainLocal', 'open_workspace', { workspace: 'project', project: 'methods-market', message: 'Private note' });
+  const blockedMainLocal = await s.call('mainLocal', 'open_workspace', { workspace: 'project', project: 'web-shop', message: 'Private note' });
   assert.equal(blockedMainLocal.isError, true);
 
-  const okNoMsg = await s.call('grade', 'open_workspace', { workspace: 'project', project: 'methods-market' });
+  const okNoMsg = await s.call('grade', 'open_workspace', { workspace: 'project', project: 'web-shop' });
   assert.equal(okNoMsg.isError, false, okNoMsg.content[0].text);
 
   const okLocalToLocal = await s.call('grade', 'open_workspace', { workspace: 'project', project: 'grading-notes', message: 'Rubric check for Section 2.' });
@@ -205,7 +205,7 @@ test('project_list lists registered projects read-only', async (t) => {
   const s = await boot(t);
   const r = await s.call('teach', 'project_list', {});
   assert.equal(r.isError, false, r.content[0].text);
-  assert.match(r.content[0].text, /Methods Market \(id: methods-market/);
+  assert.match(r.content[0].text, /Web Shop \(id: web-shop/);
   assert.match(r.content[0].text, /Grading \(id: grading, active, local-only\)/);
   assert.doesNotMatch(r.content[0].text, /old-thing/);
 
@@ -258,7 +258,7 @@ test('project_create enforces walls: opt-in secret paths, home clashes, doc chat
   const secret = await s.call('teach', 'project_create', { name: 'SSH', home: '/home/owner/.ssh' });
   assert.equal(secret.isError, true); assert.match(secret.content[0].text, /secrets wall/);
 
-  const clash = await s.call('teach', 'project_create', { name: 'Dup', home: '/home/owner/statassignments' });
+  const clash = await s.call('teach', 'project_create', { name: 'Dup', home: '/home/owner/webshop' });
   assert.equal(clash.isError, true); assert.match(clash.content[0].text, /already the home of project/);
 
   const outsideCreate = await s.call('teach', 'project_create', { name: 'Etc', home: '/tmp/nope', create_dir: true });

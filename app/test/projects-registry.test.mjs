@@ -12,7 +12,7 @@ const SEED = { v: 1, projects: [
   { id: 'lab-ops', name: 'Lab ops', aliases: ['lab'], home: { device: 'host', path: '/home/owner/lab-build' }, otherRepos: [{ device: 'host', path: '/home/owner/apps/ai-agent-board', note: 'the live Board' }] },
   { id: 'neon', name: 'Neon', status: 'active', home: { device: 'host', path: '/home/owner/neon' }, otherRepos: [{ device: 'host', path: '/home/owner/assistant-workbench' }] },
   { id: 'old-shell', name: 'Old shell', aliases: ['neon workbench'], status: 'archive', home: { device: 'host', path: '/home/owner/old-shell' } },
-  { id: 'audiobook', name: 'Audiobook', status: 'dormant', home: { device: 'gpubox', path: '/home/owner/orpheus' } }
+  { id: 'audiobook', name: 'Audiobook', status: 'dormant', home: { device: 'gpubox', path: '/home/owner/narrator' } }
 ] };
 
 const NOW = () => Date.parse('2026-11-30T12:00:00Z');
@@ -124,8 +124,8 @@ test('byPath resolves homes, folders, other repos; rejects prefix-only matches; 
     assert.equal(reg.byPath('/home/owner/rental-docs').id, 'rental');
     assert.equal(reg.byPath('/home/owner/apps/ai-agent-board/src').id, 'lab-ops');
     assert.equal(reg.byPath('/home/owner/class-toolsX'), null);
-    assert.equal(reg.byPath('/home/owner/orpheus', 'host'), null);
-    assert.equal(reg.byPath('/home/owner/orpheus', 'gpubox').id, 'audiobook');
+    assert.equal(reg.byPath('/home/owner/narrator', 'host'), null);
+    assert.equal(reg.byPath('/home/owner/narrator', 'gpubox').id, 'audiobook');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
