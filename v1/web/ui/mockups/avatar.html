@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neon avatar mockups</title>
+<style>
+:root{--bg:#0f1318;--panel:#171d25;--line:#26303c;--ink:#e8edf3;--dim:#8a97a6;--amber:#f0b24a;--green:#58c98a;--blue:#6ab0ff;--you:#233246}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;padding:24px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:32px 0 4px;color:var(--blue)}p.note{color:var(--dim);margin:0 0 12px;max-width:70ch}
+.row{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:300px;flex:1 1 380px;max-width:560px}
+.av{width:56px;height:56px;border-radius:50%;object-fit:cover;background:#0b0e12;border:2px solid var(--line);flex:none}
+.av.sm{width:34px;height:34px}.av.lg{width:96px;height:96px}
+.msg{display:flex;gap:10px;margin:12px 0;align-items:flex-start}
+.bubble{background:#1d2631;border:1px solid var(--line);border-radius:4px 14px 14px 14px;padding:9px 12px;max-width:85%}
+.you{justify-content:flex-end}.you .bubble{background:var(--you);border-radius:14px 4px 14px 14px}
+.act{color:var(--dim);font-size:13px;display:flex;gap:8px;align-items:center}
+.dots i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dim);margin-right:3px;animation:b 1.2s infinite}.dots i:nth-child(2){animation-delay:.2s}.dots i:nth-child(3){animation-delay:.4s}
+@keyframes b{0%,80%,100%{opacity:.25}40%{opacity:1}}
+.pill{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.ok{color:var(--green)}.warn{color:var(--amber)}
+.hero{display:flex;gap:16px;align-items:center;margin-bottom:12px}
+.glow{box-shadow:0 0 0 3px rgba(240,178,74,.25),0 0 28px rgba(240,178,74,.35)}
+.item{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:10px;padding:9px 12px;margin:8px 0;background:#141a21}
+.item b{font-weight:600}.item small{display:block;color:var(--dim)}
+.btn{margin-left:auto;border:1px solid var(--line);background:#1d2631;color:var(--ink);border-radius:8px;padding:4px 10px;font-size:12px}
+.x{color:var(--dim);margin-left:6px;cursor:pointer;font-size:16px}
+.strip{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:6px}
+.strip .who b{display:block}.strip .who span{color:var(--dim);font-size:13px}
+.states{display:grid;grid-template-columns:repeat(auto-fill,minmax(90px,1fr));gap:12px;text-align:center}
+.states div{font-size:12px;color:var(--dim)}
+.phone{width:320px;border:8px solid #2a323d;border-radius:34px;background:var(--panel);padding:12px;margin:0 auto}
+.swipe{position:relative;overflow:hidden;border-radius:10px;margin:8px 0}
+.swipe .bg{position:absolute;inset:0;background:#3a2326;color:#ffb3b3;display:flex;align-items:center;justify-content:flex-end;padding-right:14px;font-size:13px}
+.swipe .item{position:relative;margin:0;transform:translateX(-64px);border-left-color:var(--amber)}
+.bar{display:flex;gap:8px;margin-top:10px;align-items:center}
+.bar .box{flex:1;border:1px solid var(--line);border-radius:99px;padding:8px 12px;color:var(--dim);background:#10151b}
+.fab{position:relative}.fab .nsprite{--k:.23}
+
+/* Sprite poses: 10 frames of 192x208 in a strip, same crop and steps(10) animation as the app (.nsprite in app.css). --k scales it. */
+.nsprite{--k:.27;display:inline-block;flex:none;vertical-align:middle;width:calc(192px*var(--k));height:calc(208px*var(--k));background:url(../neon/idle.png?v=nova2) 0 0/calc(1920px*var(--k)) calc(208px*var(--k)) no-repeat}
+.nsprite.sm{--k:.17}.nsprite.lg{--k:.46}
+.nsprite[data-state=thinking]{background-image:url(../neon/thinking.png?v=nova2)}.nsprite[data-state=working]{background-image:url(../neon/working.png?v=nova2)}
+.nsprite[data-state=writing]{background-image:url(../neon/writing.png?v=nova2)}.nsprite[data-state=speaking]{background-image:url(../neon/speaking.png?v=nova2)}
+.nsprite[data-state=listening]{background-image:url(../neon/listening.png?v=nova2)}.nsprite[data-state=error]{background-image:url(../neon/thinking.png?v=nova2)}
+.nsprite[data-state=greet]{background-image:url(../neon/greet.png?v=nova2)}.nsprite[data-state=done]{background-image:url(../neon/done.png?v=nova2)}
+@media (prefers-reduced-motion:no-preference){.nsprite{animation:nsp 1.33s steps(10) infinite}
+.nsprite[data-state=working],.nsprite[data-state=writing],.nsprite[data-state=speaking],.nsprite[data-state=listening],.nsprite[data-state=error]{animation-duration:1s}
+.nsprite[data-state=greet],.nsprite[data-state=done]{animation-duration:.9s}}
+@keyframes nsp{to{background-position-x:calc(-1920px*var(--k))}}
+.nsprite.glow{box-shadow:none;filter:drop-shadow(0 4px 14px rgba(240,178,74,.65))}
+.states .nsprite{display:block;margin:0 auto 4px}
+/* Face crop for chat avatars: shows a square --fs px of the 192x208 frame, starting at (--fx,--fy), in a 34px circle. Tune these three numbers. */
+.nsprite.face{--fs:136;--fx:17;--fy:-8;--k:calc(34 / var(--fs));width:calc(var(--fs)*1px*var(--k));height:calc(var(--fs)*1px*var(--k));border-radius:50%;box-shadow:0 0 0 2px var(--line);background-color:#0b0e12;background-position:calc(var(--fx)*-1px*var(--k)) calc(var(--fy)*-1px*var(--k))}
+@media (prefers-reduced-motion:no-preference){.nsprite.face{animation-name:nspf}}
+@keyframes nspf{from{background-position-x:calc(var(--fx)*-1px*var(--k))}to{background-position-x:calc((var(--fx) + 1920)*-1px*var(--k))}}
+</style></head><body>
+<h1>Neon avatar: where it could live</h1>
+<p class="note">Mockups using your real poses from <code>shell/web/neon/</code>. Static pages: nothing here changes the app. Pose names appear under each use.</p>
+
+<h2>1. Chat: the avatar is the one replying</h2>
+<p class="note">Each reply carries the avatar, and the pose follows what Neon is doing. Tool calls read as actions, not log lines.</p>
+<div class="row">
+<div class="card">
+  <div class="msg you"><div class="bubble">Can you check whether neon is up?</div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="thinking"></span><div class="bubble"><span class="act">thinking <span class="dots"><i></i><i></i><i></i></span></span></div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="working"></span><div class="bubble"><span class="act">checking neon <span class="pill">device_status</span></span></div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="speaking"></span><div class="bubble">I checked: neon is up, and the local model broker answers. <span class="ok">All three probes passed.</span></div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="writing"></span><div class="bubble"><span class="act">drafting the card <span class="pill">board_create_card</span></span></div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="done"></span><div class="bubble">Card created and started. <span class="pill">poses: thinking, working, speaking, writing, done</span></div></div>
+</div>
+<div class="card">
+  <div class="msg"><span class="nsprite sm face" data-state="listening"></span><div class="bubble"><span class="act">listening... <span class="dots"><i></i><i></i><i></i></span></span></div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="error"></span><div class="bubble"><span class="warn">That didn't go through.</span> The phone is not connected. I can retry or use the push route.</div></div>
+  <div class="msg"><span class="nsprite sm face" data-state="idle"></span><div class="bubble">Waiting for you. <span class="pill">approval card shows here, avatar holds the pose</span></div></div>
+  <p class="note">Why: the pose replaces words like "working". You see state before you read.</p>
+</div>
+</div>
+
+<h2>2. Home: the greeting is spoken by the avatar</h2>
+<p class="note">Large pose beside a one-line greeting. The "needs you" items read as things it is bringing you. The page glow follows the pose (amber for attention).</p>
+<div class="row"><div class="card">
+  <div class="hero"><span class="nsprite lg glow" data-state="greet"></span><div><b style="font-size:18px">Good evening.</b><br><span style="color:var(--dim)">You were last here 16 minutes ago. Two things need you.</span></div></div>
+  <div class="item"><div><b>Claude Code is waiting for you</b><small>session, workbench</small></div><span class="btn">Open</span><span class="x" title="Dismiss">&times;</span></div>
+  <div class="item"><div><b>5 memory notes waiting for approval</b><small>memory</small></div><span class="btn">Review</span></div>
+  <p class="note" style="margin-top:10px">Pose when calm: <b>idle</b>. When something is failing: <b>error</b>. When all clear: <b>done</b>.</p>
+</div></div>
+
+<h2>3. Header: an always-on presence strip</h2>
+<p class="note">A small avatar and a one-line status at the top of every screen. Tap it to talk. This is the cheapest way to make the avatar feel present everywhere.</p>
+<div class="row"><div class="card">
+  <div class="strip"><span class="nsprite" data-state="working"></span><div class="who"><b>Neon</b><span>Working: Claude is on the Home dismiss card</span></div><span class="pill" style="margin-left:auto">2 sessions</span></div>
+  <div class="strip"><span class="nsprite" data-state="idle"></span><div class="who"><b>Neon</b><span>Idle. Nothing needs you.</span></div></div>
+  <div class="strip" style="border:0"><span class="nsprite glow" data-state="error"></span><div class="who"><b>Neon</b><span class="warn">Phone link dropped. Reconnecting.</span></div></div>
+</div></div>
+
+<h2>4. The nine poses as states</h2>
+<div class="row"><div class="card" style="max-width:none"><div class="states">
+<div><span class="nsprite" data-state="idle"></span>idle</div><div><span class="nsprite" data-state="greet"></span>greet</div><div><span class="nsprite" data-state="listening"></span>listening</div>
+<div><span class="nsprite" data-state="thinking"></span>thinking</div><div><span class="nsprite" data-state="working"></span>working</div><div><span class="nsprite" data-state="writing"></span>writing</div>
+<div><span class="nsprite" data-state="speaking"></span>speaking</div><div><span class="nsprite" data-state="done"></span>done</div><div><span class="nsprite" data-state="error"></span>error</div>
+</div></div></div>
+
+<h2>5. Phone: avatar bar and swipe to dismiss</h2>
+<p class="note">Avatar sits in the bottom bar next to the input, with the status as its caption. Rows swipe sideways to dismiss.</p>
+<div class="phone">
+  <div class="strip"><span class="nsprite sm" data-state="greet"></span><div class="who"><b>Good evening</b><span>Two things need you</span></div></div>
+  <div class="swipe"><div class="bg">Dismiss</div><div class="item"><div><b>Claude Code is waiting</b><small>session</small></div></div></div>
+  <div class="item"><div><b>Codex finished a card</b><small>board</small></div><span class="btn">Open</span></div>
+  <div class="bar"><span class="fab"><span class="nsprite" data-state="listening"></span></span><div class="box">Talk to Neon...</div></div>
+</div>
+</body></html>

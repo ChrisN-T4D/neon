@@ -1,0 +1,40 @@
+.plans-view{height:calc(100vh - var(--top-h));overflow:auto;padding:20px clamp(14px,3vw,36px);box-sizing:border-box;background:var(--bg)}
+.plans-head,.plans-goal-head,.plans-objective-head,.plans-card,.plans-pick{display:flex;align-items:center;gap:12px}
+.plans-head{justify-content:space-between;max-width:1050px;margin:0 auto 20px;align-items:flex-start}
+.plans-head h1{font-size:1.7rem;margin:8px 0 4px}
+.plans-head p,.plans-goal-head p{margin:0;color:var(--muted)}
+.plans-back{font-size:.85rem;color:var(--accent)}
+.plans-content{max-width:1050px;margin:auto;display:grid;gap:16px;padding-bottom:30px}
+.plans-goal{padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.plans-goal-head{justify-content:space-between;align-items:flex-start}
+.plans-goal-head h2{font-size:1.15rem;margin:0 0 4px}
+.plans-count,.plans-horizon{color:var(--muted);font-size:.78rem;white-space:nowrap}
+.plans-horizon{display:block;margin-top:7px}
+.plans-objective{margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:9px;background:var(--panel2)}
+.plans-objective-head{align-items:flex-start}
+.plans-objective-head h3{font-size:.95rem;margin:0 0 2px}
+.plans-objective-head small,.plans-card small{color:var(--muted)}
+.plans-check{font-size:1.3rem;line-height:1;color:var(--accent);width:22px;text-align:center}
+.plans-objective.done .plans-check{color:var(--ok)}
+.plans-card{flex-wrap:wrap;padding:8px 0 8px 34px;border-bottom:1px solid var(--line);font-size:.84rem}
+.plans-card-title{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.plans-card-state{font-size:.75rem;border-radius:99px;padding:2px 7px;background:var(--accent-soft);color:var(--accent)}
+.plans-card-state.done{background:var(--ok-soft);color:var(--ok)}
+.plans-card-state.review{background:var(--agent-soft);color:var(--agent)}
+.plans-card .btn{margin-left:auto}
+.plans-card-progress{font-size:.75rem;border-radius:99px;padding:2px 7px;background:var(--panel);border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.plans-card-progress.all{background:var(--ok-soft);border-color:transparent;color:var(--ok)}
+.plans-children{margin-left:34px;border-left:2px solid var(--line)}
+.plans-children .plans-card{padding-left:12px;font-size:.8rem}
+.plans-add-child{padding:6px 0 0 34px;font-size:.8rem}
+.plans-add-child summary{cursor:pointer;color:var(--accent)}
+.plans-add-child .plans-pick{padding-left:0}
+.plans-pick{padding:10px 0 0 34px;flex-wrap:wrap}
+.plans-pick input{min-width:180px;flex:1;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);padding:7px}
+.plans-pick select{max-width:100%;min-width:220px;flex:1;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);padding:7px}
+.plans-notice{color:var(--muted);margin:8px 0;font-size:.86rem}
+.plans-notice.error{color:var(--bad)}
+.plans-unlinked{border:1px solid var(--line);border-radius:9px;padding:12px 16px;background:var(--panel)}
+.plans-unlinked summary{cursor:pointer;font-weight:600}
+.plans-unlinked a{display:block;margin:8px 0 0 12px;font-size:.85rem}
+@media(max-width:720px){.plans-view{height:calc(100dvh - var(--top-h) - var(--bar-h) - var(--sab));padding:12px}.plans-head{margin-bottom:12px}.plans-head h1{font-size:1.35rem}.plans-goal-head{display:block}.plans-count{display:block;margin-top:7px}.plans-card{padding-left:0}.plans-pick{padding-left:0}.plans-children{margin-left:12px}.plans-children .plans-card{padding-left:8px}.plans-add-child{padding-left:12px}}

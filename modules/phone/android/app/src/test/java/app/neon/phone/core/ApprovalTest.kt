@@ -64,30 +64,31 @@ class ApprovalTest {
 
     // ---- what the buttons are and do
 
-    @Test fun buttonsFollowTheMode() {
-        assertEquals(listOf(ApprovalButton.APPROVE, ApprovalButton.DENY), Approvals.buttons(ApprovalMode.QUICK))
-        assertEquals(listOf(ApprovalButton.OPEN, ApprovalButton.DENY), Approvals.buttons(ApprovalMode.DETAILS))
-        assertFalse("a details notification never carries Approve", ApprovalButton.APPROVE in Approvals.buttons(ApprovalMode.DETAILS))
-        assertEquals(listOf("Approve", "Deny"), Approvals.buttons(ApprovalMode.QUICK).map { Approvals.label(it) }); assertEquals("Open details", Approvals.label(ApprovalButton.OPEN))
+    @Test fun buttonsShowApproveDenyAndMoreDetails() {
+        for (mode in ApprovalMode.entries) {
+            assertEquals(listOf(ApprovalButton.APPROVE, ApprovalButton.DENY, ApprovalButton.OPEN), Approvals.buttons(mode))
+            assertEquals(listOf("Approve", "Deny", "More details"), Approvals.buttons(mode).map { Approvals.label(it) })
+        }
     }
 
-    @Test fun aQuickApproveGoesStraightOutOnAnUnlockedPhone() {
-        assertEquals(Tap.Send("Approve"), Approvals.resolveTap(ApprovalButton.APPROVE, ApprovalMode.QUICK, locked = false, expired = false))
-        assertEquals(Tap.Send("Deny"), Approvals.resolveTap(ApprovalButton.DENY, ApprovalMode.QUICK, locked = false, expired = false))
+    @Test fun approveAndDenyGoStraightOutOnAnUnlockedPhone() {
+        for (mode in ApprovalMode.entries) {
+            assertEquals(Tap.Send("Approve"), Approvals.resolveTap(ApprovalButton.APPROVE, mode, locked = false, expired = false))
+            assertEquals(Tap.Send("Deny"), Approvals.resolveTap(ApprovalButton.DENY, mode, locked = false, expired = false))
+        }
     }
 
     @Test fun approveNeedsAnUnlockedPhoneButDenyDoesNot() {
-        assertEquals(Tap.NeedUnlock, Approvals.resolveTap(ApprovalButton.APPROVE, ApprovalMode.QUICK, locked = true, expired = false))
-        assertEquals(Tap.Send("Deny"), Approvals.resolveTap(ApprovalButton.DENY, ApprovalMode.QUICK, locked = true, expired = false))
-        assertEquals(Tap.Send("Deny"), Approvals.resolveTap(ApprovalButton.DENY, ApprovalMode.DETAILS, locked = true, expired = false))
+        for (mode in ApprovalMode.entries) {
+            assertEquals(Tap.NeedUnlock, Approvals.resolveTap(ApprovalButton.APPROVE, mode, locked = true, expired = false))
+            assertEquals(Tap.Send("Deny"), Approvals.resolveTap(ApprovalButton.DENY, mode, locked = true, expired = false))
+        }
     }
 
-    @Test fun aDetailsCardNeverApprovesFromANotification() {
-        for (locked in listOf(false, true)) {
-            assertEquals(Tap.OpenCard, Approvals.resolveTap(ApprovalButton.OPEN, ApprovalMode.DETAILS, locked, expired = false))
-            assertEquals("a stray Approve only opens the card", Tap.OpenCard, Approvals.resolveTap(ApprovalButton.APPROVE, ApprovalMode.DETAILS, locked, expired = false))
+    @Test fun moreDetailsOpensTheCard() {
+        for (mode in ApprovalMode.entries) for (locked in listOf(false, true)) {
+            assertEquals(Tap.OpenCard, Approvals.resolveTap(ApprovalButton.OPEN, mode, locked, expired = false))
         }
-        assertEquals(Tap.Send("Deny"), Approvals.resolveTap(ApprovalButton.DENY, ApprovalMode.DETAILS, locked = false, expired = false))
     }
 
     @Test fun anExpiredCardDoesNothingWhateverIsTapped() {

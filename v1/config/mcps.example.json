@@ -1,0 +1,48 @@
+{
+  "servers": {
+    "memory_read": {
+      "label": "Memory Search (qmd)",
+      "transport": "http",
+      "url": "http://127.0.0.1:8995/mcp",
+      "description": "Read-only semantic & keyword search over unified vault"
+    },
+    "memory_write": {
+      "label": "Memory Proposals (memq)",
+      "transport": "http",
+      "url": "http://127.0.0.1:8951/mcp",
+      "tokenName": "memory-mcp",
+      "description": "Propose durable notes into unified memq vault"
+    },
+    "neon_core": {
+      "label": "Neon Core Tools",
+      "transport": "builtin_http",
+      "path": "/mcp/core",
+      "description": "conversation_history and local_worker (local grunt delegation)"
+    },
+    "pc_node": {
+      "label": "Paired PC Node",
+      "transport": "builtin_http",
+      "path": "/mcp/devices?profile=pc_node",
+      "description": "Files, PowerShell/shell, and app launcher on paired PC"
+    },
+    "cadquery": {
+      "label": "CadQuery (Paired PC)",
+      "transport": "builtin_http",
+      "path": "/mcp/devices?profile=cadquery",
+      "description": "Write and build CadQuery 3D parts on paired PC"
+    },
+    "phone": {
+      "label": "Phone Gateway",
+      "transport": "http",
+      "url": "http://127.0.0.1:11410/mcp",
+      "tokenName": "phone-neon",
+      "description": "Android phone actions and status"
+    },
+    "ops": {
+      "label": "Ops (credential broker)",
+      "transport": "builtin_http",
+      "path": "/mcp/ops",
+      "description": "Run allow-listed commands with stored credentials (Railway, GitHub...) without holding the secret; changes wait for a one-tap Approve"
+    }
+  }
+}

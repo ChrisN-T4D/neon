@@ -1,0 +1,39 @@
+{
+  "engines": {
+    "claude": {
+      "id": "claude",
+      "label": "Claude Code",
+      "driver": "claude",
+      "bin": "claude",
+      "tier": "frontier",
+      "enabled": true,
+      "autoApprove": true,
+      "contextCap": 125000,
+      "notes": "Primary deep reasoning & architecture CLI"
+    },
+    "agy": {
+      "id": "agy",
+      "label": "Antigravity",
+      "driver": "agy",
+      "bin": "agy",
+      "tier": "frontier",
+      "enabled": true,
+      "autoApprove": true,
+      "contextCap": 125000,
+      "notes": "Secondary frontier CLI & quota offload"
+    },
+    "opencode": {
+      "id": "opencode",
+      "label": "OpenCode (Local)",
+      "driver": "opencode",
+      "bin": "opencode",
+      "tier": "local",
+      "enabled": true,
+      "autoApprove": true,
+      "contextCap": 48000,
+      "model": "local/qwen3:8b",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "notes": "Local OpenAI-compatible model runner (Ollama / llama.cpp / llama-swap)"
+    }
+  }
+}

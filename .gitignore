@@ -33,3 +33,15 @@ modules/phone/android/local.properties
 /docs/SIDE-BY-SIDE.md
 /docs/SIDE-PARITY.md
 /docs/WORKSPACE-ACCESS.md
+
+# Local agent/editor worktrees and backups
+/.claude/
+/v1.bak-*/
+/docker/Dockerfile.board-gate-fix
+
+# 3D avatar WIP (local only until ready)
+/app/web/neon/*.glb
+/app/web/neon-avatar.js
+/app/web/neon-3d-review.js
+/app/web/mockups/neon-3d-review.html
+/app/web/mockups/neon-animation.html

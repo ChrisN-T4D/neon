@@ -1,0 +1,56 @@
+{
+  "pages": {
+    "chat": {
+      "label": "Chat",
+      "defaultMode": "plan_first",
+      "defaultEngine": "auto",
+      "mcps": [
+        "memory_read",
+        "memory_write",
+        "neon_core",
+        "phone",
+        "ops"
+      ]
+    },
+    "voice": {
+      "label": "Voice Assistant",
+      "defaultMode": "direct_action",
+      "defaultEngine": "local",
+      "mcps": [
+        "memory_read",
+        "memory_write",
+        "neon_core",
+        "phone"
+      ]
+    },
+    "projects": {
+      "label": "Projects",
+      "defaultMode": "plan_first",
+      "defaultEngine": "auto",
+      "mcps": [
+        "memory_read",
+        "memory_write",
+        "neon_core",
+        "ops"
+      ]
+    },
+    "writing": {
+      "label": "Writing & Grading",
+      "defaultMode": "plan_first",
+      "defaultEngine": "local",
+      "localOnly": true,
+      "mcps": [
+        "memory_read",
+        "memory_write"
+      ]
+    },
+    "money": {
+      "label": "Money Matters",
+      "defaultMode": "direct_action",
+      "defaultEngine": "auto",
+      "mcps": [
+        "memory_read"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+# Instance data (tokens, sessions, soul, schedules, paired devices, checklists, jobs)
+data/
+
+# Machine-specific instance configs (commit *.example.json templates instead)
+config/neon.json
+config/engines.json
+config/mcps.json
+config/pages.json
+config/projects.json
+config/credentials.json

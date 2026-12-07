@@ -1,0 +1,316 @@
+/**
+ * Built-in Streamable HTTP JSON-RPC 2.0 MCP server mounted at POST /mcp/core.
+ * Exposes:
+ *  - conversation_history: full-fidelity search/pagination over this session's JSONL log
+ *  - local_worker: offload grunt work (summaries, grep/triage, boilerplate, single-file edits)
+ *                  to the configured local model via OpenCode CLI or direct OpenAI-compatible HTTP
+ *  - project_plan: read/propose/update the active project's first-class Plan card (on Projects scopes)
+ */
+export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, plans = null }) {
+  const localLabel = localModel.label || 'Local Worker';
+  const baseTools = [
+    {
+      name: 'conversation_history',
+      description: 'Search or paginate earlier messages in this conversation across segment rollovers.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional case-insensitive substring to filter messages' },
+          fromSeq: { type: 'integer', description: 'Optional minimum event sequence number' },
+          offset: { type: 'integer', description: 'Pagination offset (default 0)' },
+          maxChars: { type: 'integer', description: 'Max characters to return (1000..24000, default 8000)' },
+        },
+      },
+    },
+  ];
+
+  const projectPlanTool = {
+    name: 'project_plan',
+    description:
+      'Read, propose, update, or archive the active project\'s Plan card in the Projects UI. ' +
+      'Call action="propose" whenever proposing a plan in Plan-First mode, action="update_step" ' +
+      'as you work through steps, and action="set_status" to mark building/done.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['get', 'propose', 'update_step', 'set_status', 'archive'],
+          description: 'Plan operation to perform',
+        },
+        title: { type: 'string', description: 'Short plan title (required for propose)' },
+        summary: { type: 'string', description: 'Concise 1-3 sentence plan summary' },
+        steps: {
+          type: 'array',
+          description: 'Ordered list of concrete steps (strings or { text, status } objects)',
+          items: {
+            oneOf: [
+              { type: 'string' },
+              {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  text: { type: 'string' },
+                  status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'skipped'] },
+                },
+                required: ['text'],
+              },
+            ],
+          },
+        },
+        openQuestions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional open questions or decisions waiting on the user',
+        },
+        status: {
+          type: 'string',
+          enum: ['draft', 'approved', 'building', 'done'],
+          description: 'Plan status (propose defaults to "draft")',
+        },
+        stepNumber: {
+          type: 'integer',
+          description: '1-based step number to update (for action="update_step")',
+        },
+        stepId: {
+          type: 'string',
+          description: 'Optional step id to update (for action="update_step")',
+        },
+        stepStatus: {
+          type: 'string',
+          enum: ['pending', 'in_progress', 'done', 'skipped'],
+          description: 'New step status (for action="update_step")',
+        },
+        done: {
+          type: 'boolean',
+          description: 'Shorthand boolean for step completion (for action="update_step")',
+        },
+        stepText: {
+          type: 'string',
+          description: 'Optional updated wording for a step',
+        },
+      },
+      required: ['action'],
+    },
+  };
+
+  const localWorkerTool = {
+    name: 'local_worker',
+    description:
+      'Delegate mechanical grunt work to the local model (via OpenCode CLI or direct local OpenAI endpoint) ' +
+      'to save frontier subscription quota. Great for summarizing files, searching/triaging logs, ' +
+      'generating boilerplate, or performing well-scoped single-file edits.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Clear, self-contained task description for the local worker' },
+        cwd: { type: 'string', description: 'Optional working directory (uses OpenCode CLI when provided)' },
+        mode: {
+          type: 'string',
+          enum: ['auto', 'opencode', 'fast_text'],
+          description: 'auto (default): uses opencode when cwd is provided, fast_text otherwise',
+        },
+      },
+      required: ['task'],
+    },
+  };
+
+  async function runFastText(task) {
+    const baseUrl = (localModel.baseUrl || 'http://127.0.0.1:11434/v1').replace(/\/$/, '');
+    const model = localModel.model || 'default';
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 90_000);
+    try {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            { role: 'system', content: 'You are a concise, accurate local worker executing a delegated subtask. Return direct results without fluff.' },
+            { role: 'user', content: task },
+          ],
+          temperature: 0.2,
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`local model HTTP ${res.status}`);
+      const data = await res.json();
+      return data?.choices?.[0]?.message?.content || '(empty response)';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function runOpenCodeWorker(task, cwd, emitProgress) {
+    const runner = registry.createRunner('opencode');
+    const run = runner.start({
+      prompt: task,
+      cwd: cwd || process.cwd(),
+      systemPrompt: 'Execute this delegated subtask accurately inside the current repo. Do NOT create sibling repos or external worktrees. Return a concise summary of what you found or changed.',
+      mcpConfig: {},
+    });
+    let text = '';
+    const tools = [];
+    for await (const ev of run.events) {
+      if (ev.type === 'text_delta') text += ev.text;
+      if (ev.type === 'tool_use') {
+        tools.push(ev.name);
+        if (emitProgress) emitProgress({ type: 'tool_use', name: `${localLabel} · ${ev.name}` });
+      }
+      if (ev.type === 'thinking_delta' && emitProgress) {
+        emitProgress({ type: 'thinking_delta', text: `[${localLabel}] ${ev.text}` });
+      }
+      if (ev.type === 'error') text += `\n[error: ${ev.message}]`;
+    }
+    const header = tools.length ? `[local_worker via opencode | tools: ${tools.slice(0, 12).join(', ')}]\n` : '[local_worker via opencode]\n';
+    return header + (text.trim() || '(no output)');
+  }
+
+  return async function handleCoreMcp(req, res, urlObj) {
+    const scope = urlObj.searchParams.get('scope') || 'main';
+    const tier = urlObj.searchParams.get('tier') || 'frontier';
+
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));
+      return;
+    }
+
+    const { id = null, method, params = {} } = body;
+    const reply = (result) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    };
+    const fail = (code, message) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }));
+    };
+
+    if (method === 'initialize') {
+      return reply({
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'neon-core', version: '1.0.0' },
+      });
+    }
+
+    if (method === 'notifications/initialized' || method === 'ping') {
+      return reply({});
+    }
+
+    const projectIdFromScope = scope.startsWith('proj-') ? scope.slice(5) : null;
+
+    if (method === 'tools/list') {
+      const tools = [...baseTools];
+      if (plans && projectIdFromScope) tools.push(projectPlanTool);
+      if (tier !== 'local') tools.push(localWorkerTool);
+      return reply({ tools });
+    }
+
+    if (method === 'tools/call') {
+      const name = params.name;
+      const args = params.arguments || {};
+
+      try {
+        if (name === 'conversation_history') {
+          const mgr = sessionHub.get(scope);
+          const out = mgr.queryHistory({
+            query: args.query,
+            fromSeq: args.fromSeq,
+            offset: args.offset,
+            maxChars: args.maxChars,
+          });
+          return reply({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] });
+        }
+
+        if (name === 'project_plan') {
+          if (!plans) return fail(-32601, 'Plan store is not enabled');
+          const pid = args.projectId || projectIdFromScope;
+          if (!pid) return fail(-32602, 'project_plan is only available inside a project scope');
+          const action = String(args.action || 'get');
+          const mgr = sessionHub.sessions.get(scope);
+          const actor = mgr?.activeRun?.engineId || 'agent';
+
+          if (action === 'get') {
+            const doc = plans.get(pid);
+            return reply({ content: [{ type: 'text', text: JSON.stringify(doc, null, 2) }] });
+          }
+          if (action === 'propose') {
+            if (!args.title) return fail(-32602, 'title is required for action="propose"');
+            const plan = plans.set(pid, {
+              title: args.title,
+              summary: args.summary || '',
+              steps: Array.isArray(args.steps) ? args.steps : [],
+              openQuestions: Array.isArray(args.openQuestions) ? args.openQuestions : [],
+              status: args.status || 'draft',
+              updatedBy: actor,
+            });
+            return reply({ content: [{ type: 'text', text: JSON.stringify({ ok: true, plan }, null, 2) }] });
+          }
+          if (action === 'update_step') {
+            const plan = plans.updateStep(pid, {
+              stepId: args.stepId || null,
+              stepNumber: args.stepNumber ?? null,
+              index: args.stepIndex ?? null,
+              status: args.stepStatus || (['pending', 'in_progress', 'done', 'skipped'].includes(args.status) ? args.status : null),
+              done: typeof args.done === 'boolean' ? args.done : null,
+              text: args.stepText ?? null,
+              updatedBy: actor,
+            });
+            return reply({ content: [{ type: 'text', text: JSON.stringify({ ok: true, plan }, null, 2) }] });
+          }
+          if (action === 'set_status') {
+            if (!args.status) return fail(-32602, 'status is required for action="set_status"');
+            const plan = plans.setStatus(pid, args.status, actor);
+            return reply({ content: [{ type: 'text', text: JSON.stringify({ ok: true, plan }, null, 2) }] });
+          }
+          if (action === 'archive') {
+            const doc = plans.archive(pid);
+            return reply({ content: [{ type: 'text', text: JSON.stringify({ ok: true, archived: doc.archive.length }, null, 2) }] });
+          }
+          return fail(-32602, `Unknown project_plan action: ${action}`);
+        }
+
+        if (name === 'local_worker') {
+          if (!args.task) return fail(-32602, 'task is required');
+          const mode = args.mode || 'auto';
+          const useOpenCode = mode === 'opencode' || (mode === 'auto' && Boolean(args.cwd));
+          const mgr = sessionHub.sessions.get(scope);
+          const taskLabel = String(args.task).replace(/\s+/g, ' ').trim().slice(0, 80);
+          const emitProgress = (ev) => {
+            if (!mgr) return;
+            mgr.emit('stream', { ...ev, scopeId: scope, engineId: 'opencode' });
+          };
+
+          emitProgress({ type: 'tool_use', name: `${localLabel} → ${taskLabel}` });
+          try {
+            const output = useOpenCode
+              ? await runOpenCodeWorker(args.task, args.cwd, emitProgress)
+              : await runFastText(args.task);
+            emitProgress({ type: 'tool_result', id: localLabel, isError: false, output: output.slice(0, 200) });
+            return reply({ content: [{ type: 'text', text: output }] });
+          } catch (err) {
+            emitProgress({ type: 'tool_result', id: localLabel, isError: true, output: err.message });
+            throw err;
+          }
+        }
+
+        return fail(-32601, `Unknown tool: ${name}`);
+      } catch (err) {
+        return reply({
+          isError: true,
+          content: [{ type: 'text', text: `Tool error: ${err.message}` }],
+        });
+      }
+    }
+
+    return fail(-32601, `Unknown method: ${method}`);
+  };
+}

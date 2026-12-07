@@ -1,0 +1,59 @@
+{
+  "port": 8900,
+  "host": "0.0.0.0",
+  "owner": {
+    "user": "owner",
+    "name": "Owner"
+  },
+  "auth": {
+    "enabled": false,
+    "issuer": "https://auth.example.com",
+    "internalIssuer": "",
+    "clientId": "neon",
+    "clientSecretFile": "",
+    "redirectUri": "https://neon.example.com/auth/callback",
+    "allowed": ["owner"],
+    "secureCookie": true,
+    "ttlHours": 12
+  },
+  "localModel": {
+    "label": "Local Model",
+    "baseUrl": "http://127.0.0.1:11434/v1",
+    "model": "qwen3:8b",
+    "briefModel": "qwen3:8b"
+  },
+  "memory": {
+    "memqUrl": "http://127.0.0.1:8951",
+    "qmdUrl": "http://127.0.0.1:8995/mcp",
+    "mcpTokenFile": "",
+    "curatorTokenFile": ""
+  },
+  "devices": {
+    "cad": {
+      "device": "my-pc",
+      "dir": "C:\\Users\\me\\cad"
+    }
+  },
+  "phone": {
+    "gatewayUrl": "http://127.0.0.1:11410",
+    "askTokenFile": "",
+    "adminTokenFile": "",
+    "neonTokenFile": ""
+  },
+  "writing": {
+    "url": "http://127.0.0.1:8790",
+    "graderUrl": "http://127.0.0.1:8096",
+    "tokenFile": ""
+  },
+  "money": {
+    "url": "",
+    "glanceUrl": ""
+  },
+  "maintenanceUrl": "",
+  "defaults": {
+    "chatMode": "plan_first",
+    "voiceMode": "direct_action",
+    "frontierPreference": ["claude", "agy"],
+    "localEngine": "opencode"
+  }
+}

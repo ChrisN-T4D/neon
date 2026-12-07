@@ -1,0 +1,16 @@
+/* Admin elevation (web/elevation.js). Its own file because the page's Content-Security-Policy is style-src 'self': an injected <style> would be blocked. */
+.top .btn.elev-btn.on{background:var(--agent-soft);color:var(--agent);border-color:var(--agent)}
+dialog#elev-dialog{max-width:min(560px,94vw);width:100%;border:1px solid var(--agent);border-radius:12px;background:var(--panel);color:var(--fg);padding:0;box-shadow:0 20px 60px rgba(10,15,30,.4)}
+dialog#elev-dialog::backdrop{background:rgba(10,14,28,.55)}
+#elev-dialog .elev{padding:16px 18px;display:flex;flex-direction:column;gap:12px;font:.88rem/1.45 var(--sans)}
+#elev-dialog .elev h2{margin:0;font-size:1.05rem}
+#elev-dialog .on-box{background:var(--agent-soft);border:1px solid var(--agent);border-radius:9px;padding:9px 12px}
+#elev-dialog .opt{display:flex;gap:9px;align-items:flex-start;border:1px solid var(--line);border-radius:9px;padding:8px 10px;cursor:pointer}
+#elev-dialog .opt input{margin-top:3px;flex:none}
+#elev-dialog .opt b{display:block}
+#elev-dialog .opt span{color:var(--muted);font-size:.82rem}
+#elev-dialog .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#elev-dialog .fine{color:var(--muted);font-size:.8rem;margin:0}
+#elev-dialog input[type=datetime-local],#elev-dialog input[type=password],#elev-dialog input[type=text],#elev-dialog select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);color:var(--fg)}
+#elev-dialog input[type=text]{flex:1;min-width:12rem}
+#elev-dialog .err{color:var(--bad);margin:0}

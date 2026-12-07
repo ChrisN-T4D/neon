@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { homedir, platform } from 'node:os';
 
-export const VERSION = '0.9.15';
+export const VERSION = '1.0.0';
 export const WIN = platform() === 'win32';
 export const HOME = homedir();
 export const MAX_OUT = 120000, MAX_READ = 200000;

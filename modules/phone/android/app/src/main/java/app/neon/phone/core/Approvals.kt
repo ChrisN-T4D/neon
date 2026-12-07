@@ -2,8 +2,7 @@ package app.neon.phone.core
 
 /**
  * The shell's approval cards on the phone (docs/PROTOCOL.md, "Approval cards on the phone"). Pure rules, no Android types, so they are unit tested.
- * The shell decides what a notification may do; the app follows its `mode` and never invents an answer: a quick card's notification has Approve and
- * Deny, a details card's has Open details and Deny, and Approve for a details card is only on the card the notification opens.
+ * Every approval notification offers Approve, Deny, and More details (opening the full card). Approve requires an unlocked phone.
  */
 enum class ApprovalMode { QUICK, DETAILS }
 
@@ -42,22 +41,18 @@ object Approvals {
 
     fun clampExpiry(ms: Long): Long = ms.coerceIn(MIN_EXPIRY_MS, MAX_EXPIRY_MS)
 
-    /** The buttons a notification carries, in order. */
-    fun buttons(mode: ApprovalMode): List<ApprovalButton> = when (mode) {
-        ApprovalMode.QUICK -> listOf(ApprovalButton.APPROVE, ApprovalButton.DENY)
-        ApprovalMode.DETAILS -> listOf(ApprovalButton.OPEN, ApprovalButton.DENY)
-    }
+    /** The buttons a notification carries, in order: Approve, Deny, More details. */
+    fun buttons(mode: ApprovalMode): List<ApprovalButton> = listOf(ApprovalButton.APPROVE, ApprovalButton.DENY, ApprovalButton.OPEN)
 
-    fun label(b: ApprovalButton) = when (b) { ApprovalButton.APPROVE -> "Approve"; ApprovalButton.DENY -> "Deny"; ApprovalButton.OPEN -> "Open details" }
+    fun label(b: ApprovalButton) = when (b) { ApprovalButton.APPROVE -> "Approve"; ApprovalButton.DENY -> "Deny"; ApprovalButton.OPEN -> "More details" }
 
     /**
-     * A tap on a notification button. Deny always goes straight out. Approve goes out only for a quick card on an unlocked phone; a details
-     * card never approves from a notification (its Approve button does not exist, and a stray Approve opens the card instead).
+     * A tap on a notification button. Deny always goes straight out. Approve goes out on an unlocked phone. More details opens the full card.
      */
     fun resolveTap(button: ApprovalButton, mode: ApprovalMode, locked: Boolean, expired: Boolean): Tap = when {
         expired -> Tap.Expired
         button == ApprovalButton.DENY -> Tap.Send(DENY)
-        button == ApprovalButton.APPROVE && mode == ApprovalMode.QUICK -> if (locked) Tap.NeedUnlock else Tap.Send(APPROVE)
+        button == ApprovalButton.APPROVE -> if (locked) Tap.NeedUnlock else Tap.Send(APPROVE)
         else -> Tap.OpenCard
     }
 

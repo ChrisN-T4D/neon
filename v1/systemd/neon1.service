@@ -1,0 +1,14 @@
+[Unit]
+Description=Neon 1.0 (Lean Host-Native Core)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/neon/v1
+ExecStart=/usr/bin/node %h/neon/v1/bin/neon1.mjs start
+Restart=on-failure
+RestartSec=3
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

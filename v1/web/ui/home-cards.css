@@ -1,0 +1,40 @@
+/* The library cards (Money, Plans and goals) and the layout editor's place picker. */
+.k-money{--h:var(--h-up)}
+.k-goals{--h:var(--h-run)}
+
+/* Money */
+.k-money .mhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:2px 0 8px}
+.k-money .mhead small{color:var(--muted);font-size:.78rem}
+.k-money .mhead small.stale{color:var(--bad)}
+.k-money .mrow{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:4px 0;font-size:.9rem}
+.k-money .mrow b{font-variant-numeric:tabular-nums}
+.k-money .mrow small{color:var(--muted);font-weight:400}
+.k-money .amt{font-variant-numeric:tabular-nums;white-space:nowrap}
+.k-money .mpace{margin:4px 0 8px}
+.k-money .mpace>small{display:block;color:var(--muted);font-size:.78rem;margin-top:3px}
+.k-money .mpace.warn>small{color:var(--bad)}
+.k-money .mbar{position:relative;height:8px;border-radius:5px;background:color-mix(in srgb,var(--fg) 12%,transparent);overflow:visible}
+.k-money .mbar i{display:block;height:100%;border-radius:5px;background:var(--h)}
+.k-money .mpace.warn .mbar i{background:var(--bad)}
+.k-money .mbar .today{position:absolute;top:-3px;width:2px;height:14px;background:var(--fg);opacity:.6;transform:translateX(-1px)}
+.k-money .foot a{color:var(--muted)}
+
+/* Plans and goals: each goal is a .dgroup (the Needs-you group look) */
+.k-goals .goal .why{margin:2px 0 6px;color:var(--muted);font-size:.82rem}
+.k-goals .gbar{height:6px;border-radius:4px;margin:2px 0 6px;background:color-mix(in srgb,var(--fg) 12%,transparent);overflow:hidden}
+.k-goals .gbar i{display:block;height:100%;background:var(--h);transition:width .4s}
+.k-goals .item s{color:var(--muted)}
+@media (prefers-reduced-motion:reduce){.k-goals .gbar i{transition:none}}
+
+/* Settings > Home layout: the picker under the preview */
+.layout-slot.is-picking{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 30%,transparent)}
+.layout-picker{width:min(100%,620px);box-sizing:border-box;margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel);display:grid;gap:6px}
+.layout-picker h4{margin:0 0 2px;font-size:.88rem}
+.layout-option{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:transparent;color:var(--fg);font:inherit;cursor:pointer}
+.layout-option b{font-size:.86rem}
+.layout-option small{grid-column:1;color:var(--muted);font-size:.76rem}
+.layout-option em{grid-column:2;grid-row:1 / span 2;align-self:center;font-style:normal;color:var(--muted);font-size:.74rem;white-space:nowrap}
+.layout-option:hover:not([disabled]),.layout-option:focus-visible{border-color:var(--accent)}
+.layout-option.is-current{opacity:.6;cursor:default}
+.layout-picker-acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:2px}
+@media(max-width:560px){.layout-option{grid-template-columns:1fr}.layout-option em{grid-column:1;grid-row:auto}}

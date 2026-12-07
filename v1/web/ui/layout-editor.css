@@ -1,0 +1,39 @@
+/* Home layout wireframe: the areas match the wide Home desk. */
+.layout-editor{margin:0 0 16px;padding:0}
+.layout-editor summary{cursor:pointer;font-weight:600;font-size:.9rem;color:var(--muted);padding:6px 0}
+.layout-hint{margin:6px 0 10px;color:var(--muted);font-size:.82rem}
+.layout-preview{display:grid;width:min(100%,620px);box-sizing:border-box;padding:12px;gap:8px;grid-template-columns:minmax(0,1fr) minmax(100px,.7fr) minmax(0,1fr);grid-template-rows:96px 96px 52px;grid-template-areas:"need center today" "done center run" "lab lab lab";border:1px solid var(--line);border-radius:16px;background:var(--panel2)}
+.layout-slot{display:flex;min-width:0;align-items:center;justify-content:space-between;gap:6px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.layout-slot[data-area=need]{grid-area:need}.layout-slot[data-area=today]{grid-area:today}.layout-slot[data-area=done]{grid-area:done}.layout-slot[data-area=run]{grid-area:run}.layout-slot[data-area=lab]{grid-area:lab}
+.layout-slot.is-empty{border-style:dashed;background:transparent}
+.layout-slot-label{overflow:hidden;text-overflow:ellipsis;font-size:.82rem;font-weight:600}
+.layout-slot.is-empty .layout-slot-label{color:var(--muted)}
+.layout-slot-action{flex:none;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--fg);padding:5px 7px;font:inherit;font-size:.72rem;cursor:pointer}
+.layout-slot-action:hover,.layout-slot-action:focus-visible{border-color:var(--accent);color:var(--accent)}
+.layout-center{grid-area:center;justify-content:center;border-style:dashed;color:var(--muted);font-size:.9rem}
+.layout-reset{margin-top:10px}
+@media(max-width:560px){.layout-preview{grid-template-columns:minmax(0,1fr) 56px minmax(0,1fr);grid-template-rows:86px 86px 50px;gap:5px;padding:6px}.layout-slot{flex-direction:column;align-items:flex-start;justify-content:center;padding:5px}.layout-slot[data-area=lab]{flex-direction:row;align-items:center;justify-content:space-between}.layout-slot-label{font-size:.7rem}.layout-slot-action{font-size:.66rem;padding:3px 5px}.layout-center{align-items:center;font-size:.7rem}}
+
+/* Home layout editor */
+.layout-editor{padding:12px 16px 20px;display:grid;gap:10px;max-height:78vh;overflow:auto}
+.layout-editor h3{margin:0;font:700 1rem var(--sans)}
+.layout-editor .layout-hint{margin:0;line-height:1.45}
+.layout-devices{display:flex;flex-wrap:wrap;align-items:stretch;gap:6px;max-width:800px}
+.layout-devices>b{align-self:center;margin-right:5px;font-size:.85rem}
+.layout-device{display:grid;gap:3px;flex:1 1 220px;text-align:left;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--fg);font:inherit;cursor:pointer}
+.layout-device.is-selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.layout-device small{color:var(--muted);font-size:.72rem;line-height:1.3}
+.layout-device:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.layout-preview{width:100%;max-width:800px}
+.layout-slot{gap:10px}
+.layout-slot.is-picking{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.layout-slot-action:focus-visible,.layout-option:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.layout-picker{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;max-width:800px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+.layout-picker h4{grid-column:1/-1;margin:0 0 4px;font-size:.9rem}
+.layout-option{display:grid;gap:4px;text-align:left;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--fg);font:inherit;cursor:pointer}
+.layout-option:hover:not(:disabled){border-color:var(--accent)}
+.layout-option.is-current{border-color:var(--accent);opacity:.75;cursor:default}
+.layout-option small,.layout-option em{color:var(--muted);font-size:.75rem;font-style:normal;line-height:1.35}
+.layout-picker-acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}
+.layout-reset{justify-self:start;margin-top:0}
+@media(max-width:560px){.layout-editor{padding:10px 12px 16px}.layout-picker{grid-template-columns:1fr}.layout-preview{min-width:0}}

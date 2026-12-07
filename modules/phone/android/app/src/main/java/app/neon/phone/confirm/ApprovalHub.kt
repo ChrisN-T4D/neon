@@ -74,7 +74,7 @@ object ApprovalHub {
         val id = Approvals.notifId(card.askId)
         val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(app.neon.phone.R.drawable.ic_notif_alert)
-            .setContentTitle(card.question).setContentText(card.reason ?: if (card.mode == ApprovalMode.QUICK) "Neon asks for your OK" else "Open to read the details")
+            .setContentTitle(card.question).setContentText(card.reason ?: "Neon asks for your OK")
             .setStyle(NotificationCompat.BigTextStyle().bigText(Approvals.bodyText(card).ifEmpty { card.question }))
             .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setContentIntent(openCard(ctx, card.askId)).setAutoCancel(true).setOnlyAlertOnce(true)

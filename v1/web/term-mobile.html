@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Neon Terminal</title>
+<style>
+  :root {
+    --bg: #0e1118;
+    --panel: #161a24;
+    --border: #2c3345;
+    --accent: #7d9bff;
+    --text: #e7eaf2;
+    --muted: #8b93a7;
+    --danger: #ff6b6b;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+
+  /* Top slim bar */
+  .topbar {
+    height: 36px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .topbar .project {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 120px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(125, 155, 255, 0.12);
+    color: var(--accent);
+    border: 1px solid rgba(125, 155, 255, 0.25);
+  }
+
+  .spacer { flex: 1; }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: background .15s, border-color .15s;
+  }
+
+  .btn:hover { background: #1d2330; border-color: var(--accent); }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .btn.danger { color: var(--danger); border-color: rgba(255, 107, 107, 0.3); }
+  .btn.danger:hover { background: rgba(255, 107, 107, 0.1); }
+
+  /* Quick chips row */
+  .chips-row {
+    display: flex;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .15s, border-color .15s;
+  }
+
+  .chip:hover { background: #1d2330; border-color: var(--accent); }
+  .chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Extra keys strip */
+  .keys-row {
+    display: flex;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    flex-shrink: 0;
+    min-height: 36px;
+  }
+
+  .key-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background .15s, border-color .15s;
+  }
+
+  .key-pill:hover { background: #1d2330; border-color: var(--accent); }
+  .key-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Main iframe */
+  .main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #ttyd-frame {
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: var(--bg);
+  }
+
+  /* Command input bar */
+  .cmd-bar {
+    display: flex;
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  #cmd-input {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+
+  #cmd-input:focus { outline: none; border-color: var(--accent); }
+
+  .send-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    cursor: pointer;
+    transition: background .15s;
+  }
+
+  .send-btn:hover { background: #6a87e0; }
+  .send-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Font size control */
+  .font-size { font-size: 13px; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <span class="project" id="project-name"></span>
+    <span class="badge"><span>tmux</span></span>
+    <button class="btn font-size" id="font-decrease" aria-label="Decrease font size">A-</button>
+    <button class="btn font-size" id="font-increase" aria-label="Increase font size">A+</button>
+    <button class="btn" id="reload-btn" aria-label="Reload terminal">Reload</button>
+    <button class="btn danger" id="clear-btn" aria-label="Clear terminal">Clear</button>
+  </div>
+
+  <div class="chips-row" role="list">
+    <button class="chip" data-cmd="git status">git status</button>
+    <button class="chip" data-cmd="git diff --stat">git diff --stat</button>
+    <button class="chip" data-cmd="git log -5 --oneline">git log -5 --oneline</button>
+    <button class="chip" data-cmd="ls -la">ls -la</button>
+    <button class="chip" data-cmd="claude">claude</button>
+    <button class="chip" data-cmd="agy">agy</button>
+    <button class="chip" data-cmd="opencode">opencode</button>
+  </div>
+
+  <div class="keys-row" role="list">
+    <button class="key-pill" data-key="C-c">Ctrl+C</button>
+    <button class="key-pill" data-key="Escape">Esc</button>
+    <button class="key-pill" data-key="Tab">Tab</button>
+    <button class="key-pill" data-key="Up">↑</button>
+    <button class="key-pill" data-key="Down">↓</button>
+    <button class="key-pill" data-key="Left">←</button>
+    <button class="key-pill" data-key="Right">→</button>
+    <button class="key-pill" data-key="C-d">Ctrl+D</button>
+    <button class="key-pill" data-key="C-l">Ctrl+L</button>
+    <button class="key-pill" data-key="PPage">PgUp</button>
+    <button class="key-pill" data-key="NPage">PgDn</button>
+  </div>
+
+  <div class="main">
+    <iframe id="ttyd-frame" src="/term/main/raw/" sandbox="allow-same-origin allow-scripts"></iframe>
+  </div>
+
+  <form class="cmd-bar" id="cmd-form">
+    <input id="cmd-input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Swipe-type or dictate command…" />
+    <button class="send-btn" type="submit">Send ↵</button>
+  </form>
+
+<script>
+  const projectId = location.pathname.split('/')[2] || 'main';
+  document.getElementById('project-name').textContent = projectId;
+
+  const frame = document.getElementById('ttyd-frame');
+  frame.src = `/term/${encodeURIComponent(projectId)}/raw/`;
+
+  let fontScale = 1;
+
+  function sendKeys(payload) {
+    fetch(`/api/terminal/${encodeURIComponent(projectId)}/keys`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(err => console.error('sendKeys failed:', err));
+  }
+
+  document.getElementById('font-decrease').addEventListener('click', () => {
+    fontScale = Math.max(0.8, fontScale - 0.1);
+    frame.style.transform = `scale(${fontScale})`;
+    frame.style.transformOrigin = 'top left';
+  });
+
+  document.getElementById('font-increase').addEventListener('click', () => {
+    fontScale = Math.min(1.5, fontScale + 0.1);
+    frame.style.transform = `scale(${fontScale})`;
+    frame.style.transformOrigin = 'top left';
+  });
+
+  document.getElementById('reload-btn').addEventListener('click', () => {
+    frame.src = `/term/${encodeURIComponent(projectId)}/raw/`;
+  });
+
+  document.getElementById('clear-btn').addEventListener('click', () => {
+    sendKeys({ key: 'C-l' });
+  });
+
+  document.querySelectorAll('.chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      sendKeys({ text: chip.dataset.cmd, enter: true });
+    });
+  });
+
+  document.querySelectorAll('.key-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      sendKeys({ key: pill.dataset.key });
+    });
+  });
+
+  const form = document.getElementById('cmd-form');
+  const input = document.getElementById('cmd-input');
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = input.value.trim();
+    if (!val) return;
+    sendKeys({ text: val, enter: true });
+    input.value = '';
+  });
+</script>
+</body>
+</html>

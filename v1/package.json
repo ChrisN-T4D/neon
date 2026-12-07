@@ -1,0 +1,17 @@
+{
+  "name": "neon-v1",
+  "version": "1.0.0",
+  "description": "Neon 1.0 — lean host-native multi-CLI personal AI & project workbench",
+  "type": "module",
+  "bin": {
+    "neon1": "./bin/neon1.mjs"
+  },
+  "scripts": {
+    "start": "node bin/neon1.mjs start",
+    "scan": "node bin/neon1.mjs engines scan",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

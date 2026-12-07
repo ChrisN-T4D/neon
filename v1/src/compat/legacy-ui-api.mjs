@@ -1,0 +1,825 @@
+import os from 'node:os';
+import { getGitState, formatProjectStatePrompt } from '../projects/state.mjs';
+import { collectLabStatus } from '../lab/status.mjs';
+import { createQuotaCollector } from '../lab/quotas.mjs';
+
+function partOfDay() {
+  const h = new Date().getHours();
+  if (h < 12) return 'morning';
+  if (h < 17) return 'afternoon';
+  return 'evening';
+}
+
+function mapStoredEvent(ev, ownerUser = 'owner') {
+  const base = {
+    seq: ev.seq,
+    at: ev.ts || new Date().toISOString(),
+    actor: { id: ev.engine || (ev.type === 'user' ? ownerUser : 'neon') },
+  };
+  if (ev.type === 'user') {
+    return { ...base, type: 'message', data: { role: 'user', text: ev.text || '' } };
+  }
+  if (ev.type === 'assistant') {
+    return {
+      ...base,
+      type: 'message',
+      data: {
+        role: 'assistant',
+        text: ev.text || '',
+        ...(Array.isArray(ev.blocks) && ev.blocks.length ? { blocks: ev.blocks } : {}),
+        ...(Array.isArray(ev.tools) && ev.tools.length ? { tools: ev.tools } : {}),
+      },
+    };
+  }
+  if (ev.type === 'segment_rollover') {
+    return {
+      ...base,
+      type: 'session.segment',
+      data: { action: 'start', brief: ev.briefText ? { text: ev.briefText, openQuestions: [] } : null },
+    };
+  }
+  return { ...base, type: 'message', data: { role: 'assistant', text: ev.text || '' } };
+}
+
+function mapJobToLegacy(j) {
+  const stateMap = {
+    running: 'executing',
+    completed: 'done',
+    merged: 'done',
+    discarded: 'cancelled',
+    cancelled: 'cancelled',
+    failed: 'failed',
+  };
+  const stepState = j.status === 'running' ? 'running' : j.status === 'failed' ? 'failed' : 'passed';
+  return {
+    id: j.id,
+    projectId: j.projectId,
+    repo: j.projectId,
+    lane: 'job',
+    state: stateMap[j.status] || j.status,
+    backend: 'neon1-branch',
+    branch: j.branch,
+    baseBranch: j.baseBranch,
+    inPlace: Boolean(j.inPlace),
+    engineId: j.engineId,
+    rawStatus: j.status,
+    request: { text: j.title || j.prompt },
+    reportSummary: j.summary || j.currentStep || '',
+    steps: [
+      { title: `${j.engineId} on ${j.branch}: ${j.currentStep || j.status}`, state: stepState },
+    ],
+    outcome: j.summary ? { text: j.summary } : null,
+    updatedAt: j.finishedAt || j.startedAt || new Date().toISOString(),
+  };
+}
+
+export function createLegacyUiAdapter({
+  cfg,
+  registry,
+  router,
+  mcpResolver,
+  memoryClient,
+  projectRegistry,
+  checklists,
+  plans = null,
+  jobs,
+  nodeHub,
+  serviceProxy,
+  soulHome,
+  schedules = null,
+  getWiredSession,
+  sendJson,
+  readJsonBody,
+}) {
+  const ownerUser = cfg.neon.owner?.user || os.userInfo().username || 'owner';
+  const ownerName = cfg.neon.owner?.name || ownerUser;
+  const hostName = os.hostname();
+  const localLabel = cfg.neon.localModel?.label || 'Local Model';
+  const quotaCollector = createQuotaCollector();
+  const pausedBuiltins = new Set();
+
+  // Per-session SSE client sets for `/sessions/:id/stream`
+  const sessionStreams = new Map(); // scopeId -> Set<res>
+  const hookedScopes = new Set();
+  const readCursors = new Map(); // scopeId -> seq
+  const jobLastState = new Map(); // jobId -> { status, step }
+  const streamSeqState = new Map(); // scopeId -> { base, sub }
+  const toolNamesByScope = new Map(); // scopeId -> Map<toolUseId, toolName>
+  let savedPick = { runner: 'auto', explicit: false };
+
+  function nextStreamSeq(scopeId, baseSeq) {
+    const base = Math.floor(Number(baseSeq) || 0);
+    let cur = streamSeqState.get(scopeId);
+    if (!cur || cur.base !== base) {
+      cur = { base, sub: 0 };
+      streamSeqState.set(scopeId, cur);
+    }
+    cur.sub = Math.min(999999, cur.sub + 1);
+    return base + cur.sub / 1_000_000;
+  }
+
+  // Bridge async Branch Job lifecycle directly into Project Chat's event log & live SSE stream!
+  jobs.on('job', (job) => {
+    const scopeId = `proj-${job.projectId}`;
+    const prev = jobLastState.get(job.id);
+    const next = { status: job.status, step: job.currentStep };
+    jobLastState.set(job.id, next);
+
+    const mgr = ensureHooked(scopeId);
+    const now = new Date().toISOString();
+
+    // Status transition -> append durable message into proj-<id> chat log so both user & next turn see it
+    if (!prev && job.status === 'running') {
+      const ev = mgr.store.append({
+        type: 'assistant',
+        engine: job.engineId,
+        text: `▶ Started branch job "${job.title}" on \`${job.branch}\` (${job.engineId}). Watch live progress above.`,
+      });
+      mgr.emit('event', ev);
+      return;
+    }
+
+    if (prev && prev.status === 'running' && job.status === 'running' && prev.step !== job.currentStep) {
+      emitSse(scopeId, 'tool.call', {
+        seq: nextStreamSeq(scopeId, mgr.store.seq),
+        at: now,
+        actor: { id: job.engineId },
+        type: 'tool.call',
+        data: { tool: `Job (${job.engineId}) · ${job.currentStep}` },
+      });
+      return;
+    }
+
+    if (prev?.status !== job.status && ['completed', 'failed', 'merged', 'discarded', 'cancelled'].includes(job.status)) {
+      const icon = job.status === 'completed' || job.status === 'merged' ? '✓' : job.status === 'failed' ? '✗' : '•';
+      const files = Array.isArray(job.filesChanged) && job.filesChanged.length
+        ? `\nChanged files (${job.filesChanged.length}): ${job.filesChanged.slice(0, 8).join(', ')}`
+        : '';
+      const summary = job.summary ? `\n\n${job.summary.slice(0, 1200)}` : '';
+      const hint = job.status === 'completed' ? '\n\nUse Diff / Merge / Discard in the job banner above.' : '';
+      const ev = mgr.store.append({
+        type: 'assistant',
+        engine: job.engineId,
+        text: `${icon} Branch job "${job.title}" (${job.branch}) — ${job.status}: ${job.currentStep || ''}${files}${summary}${hint}`,
+      });
+      mgr.emit('event', ev);
+    }
+  });
+
+  function emitSse(scopeId, eventName, payload) {
+    const clients = sessionStreams.get(scopeId);
+    if (!clients || !clients.size) return;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of clients) {
+      try { res.write(frame); } catch { clients.delete(res); }
+    }
+  }
+
+  function ensureHooked(scopeId) {
+    const mgr = getWiredSession(scopeId);
+    if (hookedScopes.has(scopeId)) return mgr;
+    hookedScopes.add(scopeId);
+
+    mgr.on('event', (ev) => {
+      const mapped = mapStoredEvent(ev, ownerUser);
+      emitSse(scopeId, mapped.type, mapped);
+    });
+
+    mgr.on('stream', (ev) => {
+      const now = new Date().toISOString();
+      const actor = { id: ev.engineId || 'neon' };
+      const seq = nextStreamSeq(scopeId, ev.seq || mgr.store.seq);
+      if (!toolNamesByScope.has(scopeId)) toolNamesByScope.set(scopeId, new Map());
+      const toolMap = toolNamesByScope.get(scopeId);
+
+      if (ev.type === 'run_start') {
+        toolMap.clear();
+        const spec = registry.getSpec(ev.engineId);
+        const klass = spec?.tier === 'local' ? 'local' : 'cloud';
+        emitSse(scopeId, 'run.started', {
+          seq,
+          at: now,
+          actor,
+          type: 'run.started',
+          data: {
+            runner: ev.engineId,
+            role: ev.mode || 'plan_first',
+            engine: spec?.label || ev.engineId,
+            model: spec?.model || ev.engineId,
+            class: klass,
+            klass,
+            notice: ev.reason ? `${ev.engineId} (${ev.reason})` : '',
+          },
+        });
+      } else if (ev.type === 'text_delta') {
+        emitSse(scopeId, 'message.delta', { seq, at: now, actor, type: 'message.delta', data: { text: ev.text } });
+      } else if (ev.type === 'thinking_delta') {
+        emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text } });
+      } else if (ev.type === 'tool_use') {
+        if (ev.id && ev.name) toolMap.set(ev.id, ev.name);
+        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool' } });
+      } else if (ev.type === 'tool_result') {
+        const toolName = (ev.id && toolMap.get(ev.id)) || ev.name || 'tool';
+        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, ok: !ev.isError } });
+      } else if (ev.type === 'run_end') {
+        if (ev.error) {
+          emitSse(scopeId, 'run.error', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.error', data: { message: ev.error } });
+        }
+        emitSse(scopeId, 'run.finished', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.finished', data: {} });
+      }
+    });
+
+    return mgr;
+  }
+
+  function scopeFromQuery(urlObj, body = {}) {
+    const project = urlObj.searchParams.get('project') || body.project || '';
+    if (project) return `proj-${project}`;
+    const doc = urlObj.searchParams.get('document') || body.document?.path || '';
+    if (doc) return 'writing';
+    return 'main';
+  }
+
+  function buildNextPayload(pid) {
+    const items = checklists.list(pid);
+    const projectJobs = jobs.list(pid);
+    const activeJob = projectJobs.find((j) => j.status === 'running');
+    return {
+      file: `neon1/checklists/${pid}.json`,
+      exists: true,
+      now: activeJob ? `${activeJob.title} (${activeJob.engineId} on ${activeJob.branch})` : '',
+      goal: projectRegistry.get(pid)?.description || '',
+      canBuild: true,
+      buildNote: 'Runs on a neon/<slug> git branch inside this canonical repo (zero side repos).',
+      tasks: items.filter((i) => !i.done).map((i, idx) => ({ id: i.id, section: 'Tasks', n: idx, text: i.text, done: false, depth: 0 })),
+      later: [],
+      done: items.filter((i) => i.done).map((i, idx) => ({ id: i.id, section: 'Done', n: idx, text: i.text, done: true })),
+      plan: [],
+      recent: projectJobs.slice(0, 5).map((j) => `[${j.status}] ${j.title} (${j.branch})`),
+      builds: projectJobs
+        .filter((j) => j.status === 'running' || j.status === 'completed')
+        .map((j) => ({ task: j.title, jobId: j.id, state: j.status === 'running' ? 'executing' : 'done' })),
+    };
+  }
+
+  return async function handleLegacyRoute(req, res, urlObj) {
+    const pathname = urlObj.pathname;
+    const method = req.method || 'GET';
+
+    // 1. Auth & UI Config
+    if (pathname === '/auth/me' && method === 'GET') {
+      sendJson(res, 200, { user: ownerUser, name: ownerName });
+      return true;
+    }
+    if (pathname === '/auth/logout' && method === 'GET') {
+      res.writeHead(302, { Location: '/' });
+      res.end();
+      return true;
+    }
+    if (pathname === '/ui-config.js' && method === 'GET') {
+      const js = `window.NEON_UI = ${JSON.stringify({
+        writing: Boolean(cfg.neon.writing?.url),
+        boardUrl: '',
+        moneyMattersUrl: cfg.neon.money?.url || '',
+        rentalUrl: '',
+        cad: false,
+      })};\n`;
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(js);
+      return true;
+    }
+
+    // 2. Home feed (maps real live Lab telemetry directly into app.js + home-cards.js + lab-card.js)
+    if (pathname === '/home' && method === 'GET') {
+      const [lab, pendingMem] = await Promise.all([
+        collectLabStatus({
+          registry,
+          router,
+          nodeHub,
+          memoryClient,
+          serviceProxy,
+          localModel: cfg.neon.localModel,
+          phoneConfig: cfg.neon.phone,
+          mcpServers: mcpResolver.servers,
+        }),
+        memoryClient.curator('list').catch(() => ({ ok: false })),
+      ]);
+
+      const quotas = await quotaCollector.collectAll(lab.engines).catch(() => ({ clis: [] }));
+
+      const memItems = pendingMem.data?.items || pendingMem.data?.pending || [];
+      const needsYou = memItems.slice(0, 5).map((m) => ({
+        kind: 'memory',
+        title: `Memory proposal: ${m.title || m.id}`,
+        link: '#/settings/memory',
+      }));
+
+      const allJobs = projectRegistry.list().flatMap((p) => jobs.list(p.id));
+      const running = allJobs
+        .filter((j) => j.status === 'running')
+        .map((j) => ({ title: j.title, agent: j.engineId, project: j.projectName || j.projectId, done: 0, of: 1 }));
+
+      const localHostLower = (lab.host.hostname || hostName).toLowerCase();
+      const gpuNote = lab.gpu
+        ? ` · GPU ${lab.gpu.vramUsedGb}/${lab.gpu.vramTotalGb} GB${lab.gpu.tempC != null ? ` ${lab.gpu.tempC}°C` : ''}`
+        : '';
+      const devices = [
+        {
+          id: lab.host.hostname || hostName,
+          status: 'up',
+          paired: false,
+          platform: 'linux',
+          detail: `RAM ${lab.host.memUsedGb}/${lab.host.memTotalGb} GB · Load ${lab.host.loadAvg[0]} · Disk ${lab.host.disk?.pct || '?'}${gpuNote}`,
+          lastSeen: lab.ts,
+          offers: ['local-llm', 'memq', 'qmd', 'terminal'],
+        },
+        ...lab.devices
+          .filter((d) => d.id.toLowerCase() !== localHostLower)
+          .map((d) => ({
+            id: d.id,
+            status: d.online ? 'up' : 'down',
+            paired: true,
+            via: 'node',
+            platform: d.platform || 'unknown',
+            connection: d.online ? 'connected' : 'disconnected',
+            lastSeen: d.lastSeen ? new Date(d.lastSeen).toISOString() : null,
+            detail: d.presence?.app ? `Active: ${d.presence.app}` : (d.meta?.os || d.hostname || null),
+            offers: Array.isArray(d.meta?.caps) && d.meta.caps.length ? d.meta.caps : ['control'],
+            engines: d.online
+              ? (Array.isArray(d.models) && d.models.length
+                ? [{ engine: 'local', state: 'available', models: d.models.map((m) => ({ id: typeof m === 'string' ? m : m.id })) }]
+                : [])
+              : null,
+          })),
+      ];
+
+      const builtinWatches = lab.services.map((s) => {
+        const paused = pausedBuiltins.has(s.id);
+        return {
+          id: s.id,
+          name: s.label,
+          kind: 'http',
+          target: s.detail || s.id,
+          status: paused ? 'paused' : (s.ok ? 'ok' : 'failing'),
+          paused,
+          builtin: true,
+          detail: paused ? 'Paused' : (s.ok ? 'Connected' : 'Unreachable'),
+          lastRun: lab.ts,
+        };
+      });
+
+      const userWatches = schedules
+        ? schedules.listWatches().map((w) => ({
+          id: w.id,
+          name: w.name,
+          kind: w.kind,
+          target: w.target,
+          status: w.paused ? 'paused' : (w.lastStatus === 'ok' ? 'ok' : w.lastStatus === 'failing' ? 'failing' : 'pending'),
+          paused: Boolean(w.paused),
+          builtin: false,
+          detail: w.lastSnippet || '',
+          lastRun: w.lastRunAt || null,
+        }))
+        : [];
+
+      const watches = [...builtinWatches, ...userWatches];
+
+      const activeModels = lab.localLlm.models?.length ? lab.localLlm.models.join(', ') : (cfg.neon.localModel?.model || 'local');
+      const busy = (lab.gpu?.busyPct ?? 0) > 15;
+      const slotPhase = !lab.localLlm.ok
+        ? 'unavailable'
+        : [
+          lab.gpu?.tempC != null ? `${lab.gpu.tempC}°C` : null,
+          lab.gpu?.busyPct != null ? `${lab.gpu.busyPct}% GPU` : null,
+          activeModels,
+        ].filter(Boolean).join(' · ');
+
+      const slots = [
+        {
+          id: 'local-gpu',
+          label: `${localLabel} (${activeModels})`,
+          model: activeModels,
+          node: lab.host.hostname || hostName,
+          state: lab.localLlm.ok ? (busy ? 'running' : 'idle') : 'unknown',
+          phase: slotPhase,
+          running: lab.localLlm.ok ? (busy ? 1 : 0) : null,
+          capacity: 1,
+          waiting: lab.localLlm.ok ? 0 : null,
+          vram: lab.gpu
+            ? {
+              usedMiB: Math.round(lab.gpu.vramUsedGb * 1024),
+              totalMiB: Math.round(lab.gpu.vramTotalGb * 1024),
+              name: lab.gpu.tempC != null ? `${lab.gpu.tempC}°C` : 'Local GPU',
+            }
+            : null,
+          checkedAt: lab.ts,
+        },
+      ];
+
+      const svcById = new Map(lab.services.map((s) => [s.id, s]));
+      const anyNodeUp = lab.devices.some((d) => d.online && d.id.toLowerCase() !== localHostLower);
+      const addons = [
+        {
+          label: 'Memory',
+          on: Boolean(svcById.get('memq')?.ok && svcById.get('qmd')?.ok),
+          note: 'memq + qmd semantic vault',
+        },
+        {
+          label: 'Phone',
+          on: Boolean(svcById.get('phone')?.ok),
+          note: svcById.get('phone')?.detail || 'Phone gateway',
+        },
+        {
+          label: 'Writing',
+          on: Boolean(svcById.get('writing')?.ok),
+          note: 'Writing Workbench & Grader',
+        },
+        ...(svcById.has('money') ? [{
+          label: 'Money',
+          on: Boolean(svcById.get('money')?.ok),
+          note: 'Read-only finance glance',
+        }] : []),
+        ...(svcById.has('blender') ? [{
+          label: 'Blender',
+          on: Boolean(svcById.get('blender')?.ok),
+          note: '3D scene MCP bridge',
+        }] : []),
+        {
+          label: 'PC Node',
+          on: anyNodeUp,
+          note: anyNodeUp ? 'Paired device connected' : 'No paired PC currently online',
+        },
+      ];
+
+      const mainSess = ensureHooked('main');
+      const gapSeconds = mainSess.state.lastSpokeAt
+        ? Math.max(0, Math.round((Date.now() - mainSess.state.lastSpokeAt) / 1000))
+        : null;
+
+      sendJson(res, 200, {
+        generatedAt: lab.ts,
+        refreshing: false,
+        greeting: { partOfDay: partOfDay(), gapSeconds },
+        problems: [],
+        needsYou,
+        running,
+        otherSessions: { items: [], counts: {} },
+        inProgress: [],
+        whereWasI: [],
+        upcoming: { overdue: 0, items: [] },
+        done: { total: allJobs.filter((j) => j.status === 'merged' || j.status === 'completed').length, weekTotal: 0, window: { label: 'Last 24 h' }, strip: [], counts: {}, cards: [] },
+        devices,
+        watches,
+        slots,
+        quotas,
+        addons,
+        money: null,
+        goals: null,
+      });
+      return true;
+    }
+
+    // Lab card watch controls (/settings/jobs)
+    if (pathname === '/settings/jobs' && method === 'POST' && schedules) {
+      const body = await readJsonBody(req);
+      const item = schedules.add({
+        name: body.name,
+        kind: body.kind || 'http',
+        target: body.target,
+        everyMin: body.everyMin || 5,
+      });
+      // Probe immediately so the card shows a live result right away
+      await schedules.runNow(item.id).catch(() => {});
+      sendJson(res, 201, { job: item });
+      return true;
+    }
+    const watchPauseMatch = pathname.match(/^\/settings\/jobs\/([^/]+)\/pause$/);
+    if (watchPauseMatch && method === 'POST') {
+      const id = decodeURIComponent(watchPauseMatch[1]);
+      const body = await readJsonBody(req);
+      const paused = Boolean(body.paused);
+      if (schedules && schedules.list().some((x) => x.id === id)) {
+        const item = schedules.setPaused(id, paused);
+        sendJson(res, 200, { job: item });
+        return true;
+      }
+      if (paused) pausedBuiltins.add(id);
+      else pausedBuiltins.delete(id);
+      sendJson(res, 200, { id, paused });
+      return true;
+    }
+    const watchDelMatch = pathname.match(/^\/settings\/jobs\/([^/]+)$/);
+    if (watchDelMatch && method === 'DELETE' && schedules) {
+      const id = decodeURIComponent(watchDelMatch[1]);
+      sendJson(res, 200, schedules.remove(id));
+      return true;
+    }
+
+    if (pathname === '/home/layout') {
+      if (method === 'GET') {
+        sendJson(res, 200, soulHome.getHomeLayout());
+        return true;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, soulHome.setHomeLayout(body));
+        return true;
+      }
+    }
+    if (pathname === '/home/layout/reset' && method === 'POST') {
+      sendJson(res, 200, soulHome.resetHomeLayout());
+      return true;
+    }
+    if (pathname === '/elevation' || pathname === '/plans') {
+      sendJson(res, 404, { error: 'not enabled in Neon 1.0' });
+      return true;
+    }
+
+    // 3. Chat & Sessions contract for overlay.js
+    if (pathname === '/chat/state' && method === 'GET') {
+      const scopeId = scopeFromQuery(urlObj);
+      const mgr = ensureHooked(scopeId);
+      const st = mgr.getState();
+      const runners = registry.list()
+        .filter((e) => e.enabled !== false)
+        .map((e) => ({
+          id: e.id,
+          label: e.label,
+          klass: e.tier === 'local' ? 'local' : 'cloud',
+          ok: Boolean(e.status?.ready),
+          note: e.status?.version || '',
+        }));
+      const curId = st.activeEngine || (st.localOnly ? 'opencode' : st.preferredEngine === 'auto' ? 'claude' : st.preferredEngine);
+      const curSpec = registry.getSpec(curId) || registry.list()[0];
+      sendJson(res, 200, {
+        session: scopeId,
+        running: st.busy,
+        runner: curId,
+        mode: st.mode,
+        localOnly: st.localOnly,
+        current: {
+          role: st.mode,
+          engine: curSpec?.label || curId,
+          model: curSpec?.model || curId,
+          class: curSpec?.tier === 'local' ? 'local' : 'cloud',
+        },
+        lastRun: {
+          runner: curId,
+          role: st.mode,
+          model: curSpec?.model || curId,
+          class: curSpec?.tier === 'local' ? 'local' : 'cloud',
+        },
+        runners,
+        pick: { runner: st.preferredEngine || savedPick.runner || 'auto', explicit: st.preferredEngine !== 'auto' },
+      });
+      return true;
+    }
+
+    if (pathname === '/chat/pick') {
+      if (method === 'GET') {
+        sendJson(res, 200, { pick: savedPick });
+        return true;
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        savedPick = { runner: body.runner || 'auto', explicit: Boolean(body.explicit) };
+        ensureHooked('main').setPreferences({ preferredEngine: savedPick.runner });
+        sendJson(res, 200, { pick: savedPick });
+        return true;
+      }
+    }
+
+    if (pathname === '/chat/commands' && method === 'GET') {
+      sendJson(res, 200, {
+        neon: [
+          { name: 'new', args: '', about: 'Start a fresh segment (preserves rolling brief)' },
+          { name: 'local', args: '[on|off]', about: `Toggle Local-Only (${localLabel}) mode` },
+        ],
+        engines: {},
+      });
+      return true;
+    }
+
+    if (pathname === '/chat/send' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const scopeId = scopeFromQuery(urlObj, body);
+      const mgr = ensureHooked(scopeId);
+      const runner = body.runner && body.runner !== 'auto' ? body.runner : undefined;
+      // Fire asynchronously so overlay.js receives immediate { ok: true } and streams SSE cleanly!
+      mgr.send(body.text, { engine: runner, mode: body.mode }).catch((err) => {
+        emitSse(scopeId, 'run.error', {
+          seq: nextStreamSeq(scopeId, mgr.store.seq),
+          at: new Date().toISOString(),
+          actor: { id: 'neon' },
+          type: 'run.error',
+          data: { message: err.message },
+        });
+        emitSse(scopeId, 'run.finished', { seq: nextStreamSeq(scopeId, mgr.store.seq), at: new Date().toISOString(), actor: { id: 'neon' }, type: 'run.finished', data: {} });
+      });
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (pathname === '/chat/cancel' && method === 'POST') {
+      const scopeId = scopeFromQuery(urlObj);
+      const cancelled = ensureHooked(scopeId).cancelActive();
+      sendJson(res, 200, { ok: true, cancelled });
+      return true;
+    }
+
+    if (pathname === '/chat/recover' && method === 'POST') {
+      const scopeId = scopeFromQuery(urlObj);
+      await ensureHooked(scopeId).closeSegment('recover');
+      sendJson(res, 200, { ok: true });
+      return true;
+    }
+
+    if (pathname === '/sessions' && method === 'GET') {
+      const main = ensureHooked('main');
+      const unread = Math.max(0, main.store.seq - (readCursors.get('main') || main.store.seq));
+      sendJson(res, 200, [{ session: 'main', unread }]);
+      return true;
+    }
+
+    const sessTailMatch = pathname.match(/^\/sessions\/([^/]+)\/(tail|stream|read)$/);
+    if (sessTailMatch) {
+      const scopeId = decodeURIComponent(sessTailMatch[1]);
+      const action = sessTailMatch[2];
+      const mgr = ensureHooked(scopeId);
+
+      if (action === 'tail' && method === 'GET') {
+        const n = Math.min(500, Math.max(10, Number(urlObj.searchParams.get('n')) || 200));
+        const events = mgr.recentEvents(n).map((e) => mapStoredEvent(e, ownerUser));
+        sendJson(res, 200, { events });
+        return true;
+      }
+
+      if (action === 'read' && method === 'POST') {
+        const body = await readJsonBody(req);
+        readCursors.set(scopeId, Math.floor(Number(body.upTo) || mgr.store.seq));
+        sendJson(res, 200, { unread: 0 });
+        return true;
+      }
+
+      if (action === 'stream' && method === 'GET') {
+        const since = Math.floor(Number(urlObj.searchParams.get('since')) || 0);
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        });
+        // Replay any missed events since `since`
+        if (since > 0) {
+          for (const ev of mgr.store.readSince(since)) {
+            const mapped = mapStoredEvent(ev, ownerUser);
+            res.write(`event: ${mapped.type}\ndata: ${JSON.stringify(mapped)}\n\n`);
+          }
+        }
+        if (!sessionStreams.has(scopeId)) sessionStreams.set(scopeId, new Set());
+        sessionStreams.get(scopeId).add(res);
+        const ping = setInterval(() => {
+          try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+        }, 15_000);
+        req.on('close', () => {
+          clearInterval(ping);
+          sessionStreams.get(scopeId)?.delete(res);
+        });
+        return true;
+      }
+    }
+
+    // 4. Projects & Branch-Only Jobs contract for projects.js
+    if (pathname === '/projects' && method === 'GET') {
+      const list = projectRegistry.list().map((p) => ({
+        id: p.id,
+        name: p.name,
+        aliases: [p.id, p.name.toLowerCase()],
+        status: p.status || 'active',
+        local: Boolean(p.localOnly),
+        mcps: p.mcps || [],
+        previewUrl: p.previewUrl || '',
+        description: p.description || '',
+        home: { device: hostName, path: p.path },
+        git: getGitState(p.path),
+        activeJobs: jobs.list(p.id).filter((j) => j.status === 'running').length,
+        plan: plans ? plans.summaryFor(p.id) : null,
+        worktrees: [],
+        otherRepos: [],
+        folders: [],
+        mockups: [],
+      }));
+      sendJson(res, 200, { projects: list });
+      return true;
+    }
+
+    const projRoute = pathname.match(/^\/projects\/([^/]+)(?:\/(state|next|preview|grant|worktrees))?$/);
+    if (projRoute) {
+      const pid = decodeURIComponent(projRoute[1]);
+      const sub = projRoute[2] || '';
+      const proj = projectRegistry.get(pid);
+      if (!proj) {
+        sendJson(res, 404, { error: `Unknown project: ${pid}` });
+        return true;
+      }
+
+      if (!sub && method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const patch = {};
+        if (typeof body.local === 'boolean') patch.localOnly = body.local;
+        if (typeof body.localOnly === 'boolean') patch.localOnly = body.localOnly;
+        if (Array.isArray(body.mcps)) patch.mcps = body.mcps;
+        if (typeof body.previewUrl === 'string') patch.previewUrl = body.previewUrl;
+        const updated = projectRegistry.update(pid, patch);
+        ensureHooked(`proj-${pid}`).setPreferences({ localOnly: updated.localOnly });
+        sendJson(res, 200, { project: updated });
+        return true;
+      }
+
+      if (sub === 'state' && method === 'GET') {
+        const gitState = getGitState(proj.path);
+        sendJson(res, 200, { text: formatProjectStatePrompt(proj, gitState, jobs.list(pid)) });
+        return true;
+      }
+
+      if (sub === 'worktrees' && method === 'POST') {
+        sendJson(res, 200, { ok: true, worktrees: [] });
+        return true;
+      }
+
+      if (sub === 'grant') {
+        // Neon 1.0 runs CLIs natively in auto mode — no time-boxed approval grants needed
+        sendJson(res, 404, { error: 'Not needed in Neon 1.0 (CLIs run in auto mode)' });
+        return true;
+      }
+
+      if (sub === 'preview' && method === 'GET') {
+        sendJson(res, 200, { diagram: null, show: null, mockups: [], blocked: {}, previewUrl: proj.previewUrl || '' });
+        return true;
+      }
+
+      if (sub === 'next') {
+        if (method === 'GET') {
+          sendJson(res, 200, buildNextPayload(pid));
+          return true;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const action = body.action;
+          const items = checklists.list(pid);
+          const findItem = () => {
+            if (body.ref?.id) return items.find((i) => i.id === body.ref.id);
+            if (body.ref?.text) return items.find((i) => i.text === body.ref.text);
+            return null;
+          };
+
+          if (action === 'add' && body.text) {
+            checklists.add(pid, body.text);
+          } else if (action === 'tick') {
+            const it = findItem();
+            if (it) checklists.toggle(pid, it.id, body.done);
+          } else if (action === 'edit' && body.text) {
+            const it = findItem();
+            if (it) checklists.edit(pid, it.id, body.text);
+          } else if (action === 'remove') {
+            const it = findItem();
+            if (it) checklists.remove(pid, it.id);
+          } else if (action === 'build') {
+            const taskText = body.ref?.text || body.text;
+            if (taskText) {
+              jobs.start({ projectId: pid, title: taskText, prompt: taskText, engine: 'auto' });
+            }
+          }
+          sendJson(res, 200, buildNextPayload(pid));
+          return true;
+        }
+      }
+    }
+
+    // 5. Pipeline jobs contract (backed cleanly by branch-only JobManager!)
+    if (pathname === '/pipeline/jobs' && method === 'GET') {
+      const all = projectRegistry.list().flatMap((p) => jobs.list(p.id).map(mapJobToLegacy));
+      sendJson(res, 200, { jobs: all });
+      return true;
+    }
+    if (pathname === '/pipeline/jobs/status' && method === 'GET') {
+      const runningCount = projectRegistry.list().reduce((acc, p) => acc + jobs.list(p.id).filter((j) => j.status === 'running').length, 0);
+      sendJson(res, 200, { running: runningCount, total: runningCount });
+      return true;
+    }
+    const jobCancelMatch = pathname.match(/^\/pipeline\/jobs\/([^/]+)\/cancel$/);
+    if (jobCancelMatch && method === 'POST') {
+      const jid = decodeURIComponent(jobCancelMatch[1]);
+      for (const p of projectRegistry.list()) {
+        if (jobs.get(p.id, jid)) {
+          sendJson(res, 200, { job: mapJobToLegacy(jobs.cancel(p.id, jid)) });
+          return true;
+        }
+      }
+      sendJson(res, 404, { error: 'Job not found' });
+      return true;
+    }
+
+    return false;
+  };
+}

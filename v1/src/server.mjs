@@ -1,0 +1,897 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CONFIG_DIR, DATA_DIR, ROOT_DIR, loadConfig, writeJsonAtomic } from './config.mjs';
+import { EngineRegistry, probeOpenAIEndpoint } from './engines/registry.mjs';
+import { EngineRouter } from './engines/router.mjs';
+import { McpResolver } from './mcp/resolver.mjs';
+import { createCoreMcpHandler } from './mcp/core-server.mjs';
+import { createRelayMcpHandler } from './mcp/relay.mjs';
+import { MemoryClient } from './mcp/memory-client.mjs';
+import { SessionHub } from './sessions/manager.mjs';
+import { ProjectRegistry } from './projects/registry.mjs';
+import { getGitState, formatProjectStatePrompt } from './projects/state.mjs';
+import { ChecklistStore } from './projects/checklist.mjs';
+import { PlanStore } from './projects/plans.mjs';
+import { JobManager } from './projects/jobs.mjs';
+import { NodeHub } from './devices/node-hub.mjs';
+import { createDeviceMcpHandler } from './devices/node-mcp.mjs';
+import { APK_NAME, PC_INSTALLER_NAME, createDownloadStore, buildNodeBundle, streamDownloadFile } from './devices/downloads.mjs';
+import { createPhoneHandler } from './phone/routes.mjs';
+import { createServiceProxy } from './proxy/writing.mjs';
+import { createPreviewProxy } from './proxy/preview.mjs';
+import { collectLabStatus } from './lab/status.mjs';
+import { createLegacyUiAdapter } from './compat/legacy-ui-api.mjs';
+import { TokenStore } from './tokens/store.mjs';
+import { createBroker } from './ops/broker.mjs';
+import { ApprovalStore } from './ops/approvals.mjs';
+import { createOpsMcpHandler } from './mcp/ops-server.mjs';
+import { ScheduleManager } from './schedules/manager.mjs';
+import { SoulHomeStore } from './soul/store.mjs';
+import { TerminalManager } from './terminal/manager.mjs';
+import { resolveOidc, isLoopbackAddress, isSameOrigin } from './auth/oidc.mjs';
+
+const WEB_DIR = path.join(ROOT_DIR, 'web');
+const REAL_NEON_WEB = path.join(WEB_DIR, 'ui');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.glb': 'model/gltf-binary',
+  '.woff2': 'font/woff2',
+};
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(data));
+}
+
+export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined } = {}) {
+  const cfg = loadConfig(configDir);
+  const listenPort = port ?? cfg.neon.port ?? 8900;
+  const listenHost = host ?? cfg.neon.host ?? '0.0.0.0';
+  const serverBaseUrl = `http://127.0.0.1:${listenPort}`;
+  const oidc =
+    explicitOidc !== undefined
+      ? explicitOidc
+      : resolveOidc({ authConfig: cfg.neon.auth, ownerUser: cfg.neon.owner?.user || 'owner', dataDir });
+  const resolvedDownloadDirs = downloadsDirs ?? [
+    cfg.neon.downloadsDir,
+    process.env.NEON_DOWNLOADS_DIR,
+    process.env.NEON_APK_DIR,
+    path.resolve(ROOT_DIR, '..', 'downloads'),
+    path.join(dataDir, 'downloads'),
+  ].filter(Boolean);
+  const apkStore = createDownloadStore({ dirs: resolvedDownloadDirs, name: APK_NAME });
+  const pcInstallerStore = createDownloadStore({ dirs: resolvedDownloadDirs, name: PC_INSTALLER_NAME });
+
+  const tokenStore = new TokenStore({ dataDir });
+  const approvals = new ApprovalStore();
+  const broker = createBroker({ file: path.join(configDir, 'credentials.json'), tokenStore, dataDir, approvals });
+  const soulHome = new SoulHomeStore({ dataDir, configDir });
+  const registry = new EngineRegistry({ configDir, localModel: cfg.neon.localModel });
+  const router = new EngineRouter({ registry, defaults: cfg.neon.defaults });
+  const mcpResolver = new McpResolver({ configDir, tokenStore });
+  const memoryClient = new MemoryClient(cfg.neon.memory);
+  const projectRegistry = new ProjectRegistry({ configDir });
+  const checklists = new ChecklistStore({ dataDir });
+  const plans = new PlanStore({ dataDir });
+  const jobs = new JobManager({ dataDir, projectRegistry, registry, router, mcpResolver, serverBaseUrl, tokenStore, broker });
+  const nodeHub = new NodeHub({ dataDir, neonVersion: '1.0.0' });
+  const terminals = new TerminalManager({ projectRegistry });
+  const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
+  const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });
+  const previewProxy = createPreviewProxy({ projectRegistry });
+
+  const sessionHub = new SessionHub({
+    dataDir,
+    tokenStore,
+    broker,
+    registry,
+    router,
+    mcpResolver,
+    localModel: cfg.neon.localModel,
+    serverBaseUrl,
+    projectRegistry,
+    getSoul: () => soulHome.renderSoul(cfg.neon.owner?.name),
+    getProjectContext: async (project) => {
+      if (!project) return { state: '', checklist: '', plan: '' };
+      const gitState = getGitState(project.path);
+      const recentJobs = jobs.list(project.id);
+      return {
+        state: formatProjectStatePrompt(project, gitState, recentJobs),
+        checklist: checklists.formatForPrompt(project.id),
+        plan: plans.formatForPrompt(project.id),
+      };
+    },
+  });
+
+  const handleOpsMcp = createOpsMcpHandler({ broker, approvals });
+  const handleCoreMcp = createCoreMcpHandler({
+    sessionHub,
+    registry,
+    localModel: cfg.neon.localModel,
+    plans,
+  });
+
+  // SSE fanout for live desktop + mobile updates
+  const sseClients = new Set();
+  const broadcast = (event, data) => {
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(payload); } catch { sseClients.delete(res); }
+    }
+  };
+
+  const wiredScopes = new Set();
+  const getWiredSession = (scopeId) => {
+    const mgr = sessionHub.get(scopeId);
+    if (!wiredScopes.has(scopeId)) {
+      wiredScopes.add(scopeId);
+      mgr.on('event', (ev) => broadcast('session_event', { scopeId, event: ev }));
+      mgr.on('stream', (ev) => broadcast('stream', ev));
+      mgr.on('state', (st) => broadcast('session_state', st));
+    }
+    return mgr;
+  };
+
+  const phoneHandler = createPhoneHandler({
+    phoneConfig: cfg.neon.phone,
+    getWiredSession,
+    approvals,
+  });
+
+  jobs.on('job', (job) => broadcast('job', job));
+  jobs.on('job_delta', (d) => broadcast('job_delta', d));
+  plans.on('plan', (payload) => broadcast('plan', payload));
+  approvals.on('change', (item) => {
+    broadcast('ops_approval', item);
+    phoneHandler.onApprovalChange(item);
+  });
+  nodeHub.on('devices', (devices) => broadcast('devices', devices));
+
+  const schedules = new ScheduleManager({ dataDir, getWiredSession, nodeHub });
+
+  const handleLegacyUi = createLegacyUiAdapter({
+    cfg,
+    registry,
+    router,
+    mcpResolver,
+    memoryClient,
+    projectRegistry,
+    checklists,
+    plans,
+    jobs,
+    nodeHub,
+    serviceProxy,
+    soulHome,
+    schedules,
+    getWiredSession,
+    sendJson,
+    readJsonBody,
+  });
+
+  const handleRelayMcp = createRelayMcpHandler({ mcpResolver, tokenStore });
+
+  const server = http.createServer(async (req, res) => {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname;
+    const method = req.method || 'GET';
+
+    try {
+      // Built-in MCP endpoints (loopback only: local engine CLIs talk to 127.0.0.1)
+      if (pathname.startsWith('/mcp/')) {
+        if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+          return sendJson(res, 403, { error: 'MCP endpoints are local only' });
+        }
+        if (pathname.startsWith('/mcp/relay/')) {
+          return await handleRelayMcp(req, res, urlObj);
+        }
+        if (pathname === '/mcp/core' && method === 'POST') {
+          return await handleCoreMcp(req, res, urlObj);
+        }
+        if (pathname === '/mcp/ops' && method === 'POST') {
+          return await handleOpsMcp(req, res, urlObj);
+        }
+        if (pathname === '/mcp/devices' && method === 'POST') {
+          return await handleDeviceMcp(req, res, urlObj);
+        }
+      }
+
+      // Phone Gateway voice & approval endpoints (authenticated by phone ask_token bearer)
+      if (pathname === '/phone/ask' && method === 'POST') {
+        const body = await readJsonBody(req);
+        return await phoneHandler.handleAsk(req, res, body);
+      }
+      if (pathname === '/phone/answer' && method === 'POST') {
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, { ok: false, error: 'bad request' });
+        }
+        return await phoneHandler.handleAnswer(req, res, body);
+      }
+
+      // Windows / Linux PC Node HTTP+SSE Protocol (drop-in compatible with existing neon-pc-setup.exe)
+      if (pathname === '/node/pair' && method === 'POST') {
+        const body = await readJsonBody(req);
+        try {
+          return sendJson(res, 200, nodeHub.pair(body));
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message });
+        }
+      }
+      if (pathname.startsWith('/node/')) {
+        const node = nodeHub.authenticate(req.headers.authorization);
+        if (!node) return sendJson(res, 401, { error: 'Invalid or missing node bearer token' });
+        if (pathname === '/node/hello' && method === 'POST') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, nodeHub.hello(node.id, body));
+        }
+        if (pathname === '/node/stream' && method === 'GET') {
+          nodeHub.attachStream(node.id, req, res);
+          return;
+        }
+        if (pathname === '/node/result' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const found = nodeHub.handleResult(node.id, body);
+          return sendJson(res, found ? 200 : 404, { ok: found });
+        }
+        if (pathname === '/node/event' && method === 'POST') {
+          const body = await readJsonBody(req);
+          nodeHub.handleEvent(node.id, body);
+          return sendJson(res, 200, { ok: true });
+        }
+        if (pathname === '/node/update/bundle' && method === 'GET') {
+          return sendJson(res, 200, buildNodeBundle());
+        }
+        if (pathname === '/node/update/installer' && method === 'GET') {
+          const f = pcInstallerStore.open();
+          if (!f) return sendJson(res, 404, { error: 'this Neon has no Windows installer (downloads/neon-pc-setup.exe)' });
+          await streamDownloadFile(res, f, { contentType: 'application/octet-stream' });
+          return;
+        }
+        return sendJson(res, 404, { error: 'Not found' });
+      }
+
+      // Authelia OIDC sign-in (/auth/login, /auth/callback, /auth/logout, /auth/me)
+      if (oidc && (await oidc.handle(req, res, urlObj))) {
+        return;
+      }
+
+      // Browser authentication gate (when Authelia OIDC is enabled): sign in before seeing Neon
+      if (oidc) {
+        const authUser = oidc.userFrom(req);
+        if (!authUser) {
+          const wantsHtml = method === 'GET' && String(req.headers.accept || '').includes('text/html');
+          if (wantsHtml) {
+            const nextTarget = `${pathname}${urlObj.search || ''}`;
+            res.writeHead(302, {
+              location: `/auth/login?next=${encodeURIComponent(nextTarget)}`,
+              'cache-control': 'no-store',
+            });
+            res.end();
+            return;
+          }
+          return sendJson(res, 401, { error: 'unauthorized', login: '/auth/login' });
+        }
+        if (method !== 'GET' && method !== 'HEAD' && !isSameOrigin(req)) {
+          return sendJson(res, 403, { error: 'cross-origin request refused' });
+        }
+      }
+
+      // Mobile-first terminal wrapper at /term/<projectId>/ + raw ttyd proxy at /term/<projectId>/raw/*
+      if (pathname === '/term' || pathname === '/term/') {
+        res.writeHead(302, { Location: '/term/main/' });
+        res.end();
+        return;
+      }
+      if (/^\/term\/[^/]+\/?$/.test(pathname) && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'term-mobile.html')).pipe(res);
+        return;
+      }
+      if (pathname.startsWith('/term/')) {
+        return await terminals.proxyHttp(req, res, urlObj);
+      }
+
+      const termKeyMatch = pathname.match(/^\/api\/terminal\/([^/]+)\/keys$/);
+      if (termKeyMatch && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await terminals.sendKeys(decodeURIComponent(termKeyMatch[1]), body);
+        return sendJson(res, 200, out);
+      }
+
+      // Writing Workbench reverse proxy (/wb/* -> :8790)
+      if (pathname === '/wb' || pathname.startsWith('/wb/')) {
+        const stripped = pathname.slice(3) + (urlObj.search || '');
+        return serviceProxy.proxyWriting(req, res, stripped || '/');
+      }
+
+      // Same-origin Project Preview reverse proxy (/preview/<projectId>/* -> project.previewUrl)
+      // Strips X-Frame-Options & frame-ancestors so local dev servers embed cleanly over HTTP/HTTPS/Tailscale.
+      if (pathname.startsWith('/preview/')) {
+        return previewProxy.proxyHttp(req, res, urlObj);
+      }
+
+      // Live SSE stream
+      if (pathname === '/api/events' && method === 'GET') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        });
+        res.write(`event: ready\ndata: ${JSON.stringify({ version: '1.0.0-alpha.1', ts: Date.now() })}\n\n`);
+        sseClients.add(res);
+        const ping = setInterval(() => {
+          try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+        }, 15_000);
+        req.on('close', () => {
+          clearInterval(ping);
+          sseClients.delete(res);
+        });
+        return;
+      }
+
+      // Phone Gateway admin/status routes (signed-in browser only)
+      if (pathname === '/api/phone/pair' && method === 'POST') {
+        const body = await readJsonBody(req);
+        return await phoneHandler.handlePair(req, res, body);
+      }
+      if (pathname === '/api/phone/status' && method === 'GET') {
+        return await phoneHandler.handleStatus(req, res);
+      }
+
+      // App installer downloads (signed-in browser only, same contract as 0.9.15)
+      if (pathname === '/api/downloads' && method === 'GET') {
+        return sendJson(res, 200, { phone: apkStore.info(), pc: pcInstallerStore.info() });
+      }
+      if (pathname.startsWith('/downloads/') && method === 'GET') {
+        const file = pathname.slice('/downloads/'.length);
+        const store = file === APK_NAME ? apkStore : file === PC_INSTALLER_NAME ? pcInstallerStore : null;
+        if (!store) return sendJson(res, 404, { error: 'Not found' });
+        const f = store.open();
+        if (!f) return sendJson(res, 404, { error: 'the installer file has not been added to this install yet' });
+        await streamDownloadFile(res, f, {
+          contentType: file.endsWith('.apk') ? 'application/vnd.android.package-archive' : 'application/octet-stream',
+          filename: file,
+        });
+        return;
+      }
+
+      // Paired PC Devices API
+      if (pathname === '/api/devices' && method === 'GET') {
+        return sendJson(res, 200, { devices: nodeHub.list(), maintenanceUrl: cfg.neon.maintenanceUrl || '' });
+      }
+      if (pathname === '/api/devices/pair' && method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, nodeHub.createPairingCode(body));
+      }
+
+      // Writing & Money health
+      if (pathname === '/api/writing/health' && method === 'GET') {
+        return sendJson(res, 200, await serviceProxy.writingHealth());
+      }
+      if (pathname === '/api/money/health' && method === 'GET') {
+        return sendJson(res, 200, await serviceProxy.moneyHealth());
+      }
+
+      // Live Home > Lab telemetry
+      if (pathname === '/api/lab' && method === 'GET') {
+        const lab = await collectLabStatus({
+          registry,
+          router,
+          nodeHub,
+          memoryClient,
+          serviceProxy,
+          localModel: cfg.neon.localModel,
+          phoneConfig: cfg.neon.phone,
+          mcpServers: mcpResolver.servers,
+        });
+        return sendJson(res, 200, lab);
+      }
+
+      // Health
+      if (pathname === '/api/health' && method === 'GET') {
+        const memHealth = await memoryClient.health();
+        return sendJson(res, 200, {
+          ok: true,
+          version: '1.0.0',
+          port: listenPort,
+          engines: registry.list(),
+          router: router.snapshot(),
+          devices: nodeHub.list(),
+          memory: memHealth,
+        });
+      }
+
+      // Engines API
+      if (pathname === '/api/engines' && method === 'GET') {
+        const includeModels = urlObj.searchParams.get('models') === '1';
+        let modelsByEngine = undefined;
+        if (includeModels) {
+          const entries = await Promise.all(
+            Object.keys(registry.engines).map(async (id) => [id, await registry.availableModels(id).catch(() => [])]),
+          );
+          modelsByEngine = Object.fromEntries(entries);
+        }
+        return sendJson(res, 200, {
+          engines: registry.list(),
+          router: router.snapshot(),
+          localModel: cfg.neon.localModel || {},
+          ...(modelsByEngine ? { modelsByEngine } : {}),
+        });
+      }
+      if (pathname === '/api/engines/local' && method === 'PUT') {
+        const body = await readJsonBody(req);
+        cfg.neon.localModel = {
+          ...(cfg.neon.localModel || {}),
+          ...(body.baseUrl ? { baseUrl: String(body.baseUrl).trim() } : {}),
+          ...(body.model ? { model: String(body.model).trim(), briefModel: String(body.model).trim() } : {}),
+        };
+        writeJsonAtomic(path.join(configDir, 'neon.json'), cfg.neon);
+        if (registry.engines.opencode) {
+          registry.engines.opencode.baseUrl = cfg.neon.localModel.baseUrl;
+          registry.engines.opencode.model = `local/${cfg.neon.localModel.model}`;
+          registry.save();
+        }
+        registry.localModel = cfg.neon.localModel;
+        await registry.scan();
+        return sendJson(res, 200, { ok: true, localModel: cfg.neon.localModel, engines: registry.list() });
+      }
+      if (pathname === '/api/engines/local-test' && method === 'POST') {
+        const probe = await probeOpenAIEndpoint(cfg.neon.localModel?.baseUrl || 'http://127.0.0.1:11400/v1', 4000);
+        return sendJson(res, 200, probe);
+      }
+      if (pathname === '/api/engines/scan' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await registry.scan({ registerDiscovered: Boolean(body.register) });
+        return sendJson(res, 200, { ...result, engines: registry.list() });
+      }
+      if (pathname === '/api/engines' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const added = registry.addEngine(body);
+        await registry.scan();
+        return sendJson(res, 201, { engine: added, engines: registry.list() });
+      }
+      const engMatch = pathname.match(/^\/api\/engines\/([^/]+)$/);
+      if (engMatch && method === 'PATCH') {
+        const id = decodeURIComponent(engMatch[1]);
+        const body = await readJsonBody(req);
+        const updated = registry.updateEngine(id, body);
+        if (id === 'opencode' && typeof body.model === 'string' && body.model.trim()) {
+          const bare = body.model.trim().replace(/^local\//, '');
+          cfg.neon.localModel = { ...(cfg.neon.localModel || {}), model: bare, briefModel: bare };
+          writeJsonAtomic(path.join(configDir, 'neon.json'), cfg.neon);
+          registry.localModel = cfg.neon.localModel;
+        }
+        return sendJson(res, 200, { engine: updated });
+      }
+
+      // MCP Catalog API
+      if (pathname === '/api/mcps' && method === 'GET') {
+        return sendJson(res, 200, { servers: mcpResolver.listServers(), pages: mcpResolver.pages });
+      }
+      if (pathname === '/api/mcps' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const added = mcpResolver.addServer(body.id, body);
+        return sendJson(res, 201, { server: added });
+      }
+
+      // Ops approvals: the one-tap Approve / Deny for broker actions that change something (never returns a secret)
+      if (pathname === '/api/ops/pending' && method === 'GET') {
+        return sendJson(res, 200, { pending: approvals.list({ pendingOnly: true }), problems: broker.problems() });
+      }
+      const opsAct = pathname.match(/^\/api\/ops\/([0-9a-f]{10})\/(approve|deny)$/);
+      if (opsAct && method === 'POST') {
+        const item = opsAct[2] === 'approve' ? approvals.approve(opsAct[1]) : approvals.deny(opsAct[1]);
+        return item ? sendJson(res, 200, { approval: item }) : sendJson(res, 404, { error: 'that approval is not waiting any more' });
+      }
+
+      // Write-only Tokens API (never returns secret values)
+      if (pathname === '/api/tokens' && method === 'GET') {
+        return sendJson(res, 200, { tokens: tokenStore.list() });
+      }
+      if (pathname === '/api/tokens' && method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, { token: tokenStore.set(body.name, body.value) });
+      }
+      const tokDel = pathname.match(/^\/api\/tokens\/([^/]+)$/);
+      if (tokDel && method === 'DELETE') {
+        return sendJson(res, 200, tokenStore.remove(decodeURIComponent(tokDel[1])));
+      }
+
+      // Schedules API
+      if (pathname === '/api/schedules' && method === 'GET') {
+        return sendJson(res, 200, { schedules: schedules.list() });
+      }
+      if (pathname === '/api/schedules' && method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, { schedule: schedules.add(body) });
+      }
+      const schMatch = pathname.match(/^\/api\/schedules\/([^/]+)(?:\/(run))?$/);
+      if (schMatch) {
+        const sid = decodeURIComponent(schMatch[1]);
+        const sub = schMatch[2] || '';
+        if (sub === 'run' && method === 'POST') {
+          return sendJson(res, 200, { schedule: await schedules.runNow(sid) });
+        }
+        if (!sub && method === 'PATCH') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { schedule: schedules.setPaused(sid, body.paused) });
+        }
+        if (!sub && method === 'DELETE') {
+          return sendJson(res, 200, schedules.remove(sid));
+        }
+      }
+
+      // Soul & Home Layout API
+      if (pathname === '/api/soul' && method === 'GET') {
+        return sendJson(res, 200, { soul: soulHome.getSoul(), layout: soulHome.getHomeLayout() });
+      }
+      if (pathname === '/api/soul' && method === 'PUT') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { soul: soulHome.setSoul(body.soul) });
+      }
+
+      // Memory Curator API (wired directly to live memq/qmd)
+      if (pathname === '/api/memory/health' && method === 'GET') {
+        return sendJson(res, 200, await memoryClient.health());
+      }
+      if (pathname === '/api/memory/pending' && method === 'GET') {
+        const out = await memoryClient.curator('list');
+        return sendJson(res, out.ok ? 200 : 502, out);
+      }
+      if (pathname === '/api/memory/approve' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await memoryClient.curator('approve', body);
+        return sendJson(res, out.ok ? 200 : 502, out);
+      }
+      if (pathname === '/api/memory/reject' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await memoryClient.curator('reject', body);
+        return sendJson(res, out.ok ? 200 : 502, out);
+      }
+
+      // Sessions API
+      const sessMatch = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(send|prefs|cancel|new))?$/);
+      if (sessMatch) {
+        const scopeId = decodeURIComponent(sessMatch[1]);
+        const action = sessMatch[2] || '';
+        const mgr = getWiredSession(scopeId);
+
+        if (!action && method === 'GET') {
+          const activeMcps = Object.keys(
+            mcpResolver.resolveFor({
+              page: mgr.page,
+              project: mgr.project,
+              serverBaseUrl,
+              scopeId,
+              engineTier: mgr.state.localOnly ? 'local' : 'frontier',
+            })
+          );
+          return sendJson(res, 200, {
+            state: mgr.getState(),
+            mcps: activeMcps,
+            events: mgr.recentEvents(100),
+          });
+        }
+        if (action === 'send' && method === 'POST') {
+          const body = await readJsonBody(req);
+          // Fire async so UI streams live over SSE, returning immediately or awaiting?
+          // Awaiting returns the final event cleanly; SSE still streams every delta in real time!
+          const result = await mgr.send(body.text, { engine: body.engine, mode: body.mode });
+          return sendJson(res, 200, result);
+        }
+        if (action === 'prefs' && method === 'POST') {
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, { state: mgr.setPreferences(body) });
+        }
+        if (action === 'cancel' && method === 'POST') {
+          return sendJson(res, 200, { cancelled: mgr.cancelActive() });
+        }
+        if (action === 'new' && method === 'POST') {
+          return sendJson(res, 200, { state: await mgr.closeSegment('user_new') });
+        }
+      }
+
+      // Projects API
+      if (pathname === '/api/projects' && method === 'GET') {
+        const list = projectRegistry.list().map((p) => ({
+          ...p,
+          git: getGitState(p.path),
+          activeJobs: jobs.list(p.id).filter((j) => j.status === 'running').length,
+          plan: plans.summaryFor(p.id),
+        }));
+        return sendJson(res, 200, { projects: list });
+      }
+      if (pathname === '/api/projects' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const proj = projectRegistry.add(body);
+        return sendJson(res, 201, { project: proj });
+      }
+
+      const projMatch = pathname.match(/^\/api\/projects\/([^/]+)(?:\/(state|checklist|jobs|plan))?(?:\/([^/]+))?(?:\/(cancel|diff|merge|discard))?$/);
+      if (projMatch) {
+        const pid = decodeURIComponent(projMatch[1]);
+        const sub = projMatch[2] || '';
+        const itemId = projMatch[3] ? decodeURIComponent(projMatch[3]) : null;
+        const jobAction = projMatch[4] || '';
+
+        if (!sub && method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const updated = projectRegistry.update(pid, body);
+          // Refresh cached session project reference if loaded
+          if (sessionHub.sessions.has(`proj-${pid}`)) {
+            sessionHub.sessions.get(`proj-${pid}`).project = updated;
+          }
+          return sendJson(res, 200, { project: updated });
+        }
+
+        if (sub === 'state' && method === 'GET') {
+          const proj = projectRegistry.get(pid);
+          if (!proj) return sendJson(res, 404, { error: `Unknown project: ${pid}` });
+          return sendJson(res, 200, {
+            project: proj,
+            git: getGitState(proj.path),
+            checklist: checklists.list(pid),
+            plan: plans.getCurrent(pid),
+            jobs: jobs.list(pid),
+          });
+        }
+
+        if (sub === 'plan') {
+          const proj = projectRegistry.get(pid);
+          if (!proj) return sendJson(res, 404, { error: `Unknown project: ${pid}` });
+          if (!itemId && method === 'GET') {
+            const doc = plans.get(pid);
+            return sendJson(res, 200, {
+              plan: doc.current,
+              archive: doc.archive,
+              git: getGitState(proj.path),
+              project: proj,
+            });
+          }
+          if (!itemId && method === 'PUT') {
+            const body = await readJsonBody(req);
+            const plan = plans.set(pid, { ...body, updatedBy: body.updatedBy || 'user' });
+            return sendJson(res, 200, { plan });
+          }
+          if (!itemId && method === 'PATCH') {
+            const body = await readJsonBody(req);
+            const plan = (body.stepId != null || body.stepNumber != null || body.index != null)
+              ? plans.updateStep(pid, { ...body, updatedBy: body.updatedBy || 'user' })
+              : plans.patch(pid, { ...body, updatedBy: body.updatedBy || 'user' });
+            return sendJson(res, 200, { plan });
+          }
+          if ((!itemId && method === 'DELETE') || (itemId === 'archive' && method === 'POST')) {
+            const doc = plans.archive(pid);
+            return sendJson(res, 200, { plan: doc.current, archive: doc.archive });
+          }
+          if (itemId === 'restore' && method === 'POST') {
+            const body = await readJsonBody(req);
+            const plan = plans.restore(pid, body.planId);
+            return sendJson(res, 200, { plan });
+          }
+          if (itemId === 'approve' && method === 'POST') {
+            const body = await readJsonBody(req);
+            const cur = plans.getCurrent(pid);
+            if (!cur) return sendJson(res, 404, { error: 'No active plan to approve' });
+            const mode = body.mode === 'branch' ? 'branch' : 'chat';
+            const chatPrompt = plans.formatForBuildPrompt(cur);
+            if (mode === 'branch') {
+              const job = jobs.start({
+                projectId: pid,
+                title: cur.title,
+                prompt: chatPrompt,
+                engine: body.engine || 'auto',
+                inPlace: Boolean(body.inPlace),
+              });
+              const updated = plans.setStatus(pid, 'building', 'user');
+              return sendJson(res, 200, { plan: updated, job, chatPrompt });
+            }
+            const updated = plans.setStatus(pid, 'approved', 'user');
+            return sendJson(res, 200, { plan: updated, chatPrompt });
+          }
+        }
+
+        if (sub === 'checklist') {
+          if (method === 'GET') return sendJson(res, 200, { items: checklists.list(pid) });
+          if (method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 201, { item: checklists.add(pid, body.text) });
+          }
+          if (itemId && method === 'PATCH') {
+            const body = await readJsonBody(req);
+            if (typeof body.text === 'string' && body.text.trim()) {
+              return sendJson(res, 200, { item: checklists.edit(pid, itemId, body.text) });
+            }
+            return sendJson(res, 200, { item: checklists.toggle(pid, itemId, body.done) });
+          }
+          if (itemId && method === 'DELETE') {
+            return sendJson(res, 200, { items: checklists.remove(pid, itemId) });
+          }
+        }
+
+        if (sub === 'jobs') {
+          if (!itemId && method === 'GET') return sendJson(res, 200, { jobs: jobs.list(pid) });
+          if (!itemId && method === 'POST') {
+            const body = await readJsonBody(req);
+            const job = jobs.start({
+              projectId: pid,
+              title: body.title,
+              prompt: body.prompt,
+              engine: body.engine || 'auto',
+              inPlace: Boolean(body.inPlace),
+            });
+            return sendJson(res, 201, { job });
+          }
+          if (itemId && jobAction === 'cancel' && method === 'POST') {
+            return sendJson(res, 200, { job: jobs.cancel(pid, itemId) });
+          }
+          if (itemId && jobAction === 'diff' && method === 'GET') {
+            return sendJson(res, 200, jobs.diff(pid, itemId));
+          }
+          if (itemId && jobAction === 'merge' && method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, { job: jobs.merge(pid, itemId, body.commitMessage) });
+          }
+          if (itemId && jobAction === 'discard' && method === 'POST') {
+            return sendJson(res, 200, { job: jobs.discard(pid, itemId) });
+          }
+        }
+      }
+
+      // Legacy Neon UI compatibility routes (/auth/me, /home, /chat/*, /sessions/*, /projects*, /pipeline/jobs*)
+      if (await handleLegacyUi(req, res, urlObj)) {
+        return;
+      }
+
+      // Neon 1.0 surgical UI overrides on top of the shared ../app/web/ frontend
+      if ((pathname === '/' || pathname === '/index.html') && method === 'GET') {
+        const htmlPath = path.join(REAL_NEON_WEB, 'index.html');
+        if (fs.existsSync(htmlPath)) {
+          let html = fs.readFileSync(htmlPath, 'utf8');
+          html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n</body>');
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+          res.end(html);
+          return;
+        }
+      }
+
+      if (pathname === '/settings.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'settings-v1.js')).pipe(res);
+        return;
+      }
+
+      if (pathname === '/v1-controls.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'v1-controls.js')).pipe(res);
+        return;
+      }
+
+      // Remove "Plans and goals" cleanly from Android radial nav so fan angles stay evenly balanced
+      if (pathname === '/shell.js' && method === 'GET') {
+        const shellPath = path.join(REAL_NEON_WEB, 'shell.js');
+        if (fs.existsSync(shellPath)) {
+          let js = fs.readFileSync(shellPath, 'utf8');
+          js = js.replace("['plans', '⚑', 'Plans and goals'], ", '');
+          res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+          res.end(js);
+          return;
+        }
+      }
+
+      // Neon 1.0 enhanced chat overlay (inline composer + chronological split bubbles & collapsible action groups)
+      if (pathname === '/overlay.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'overlay-v1.js')).pipe(res);
+        return;
+      }
+
+      // Neon 1.0 clean 5-tab Projects UI (Chat · Plan · Tasks · Preview · Terminal) + mobile left drawer
+      if (pathname === '/projects.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'projects-v1.js')).pipe(res);
+        return;
+      }
+
+      // Serve the shared Neon web UI files directly from ../app/web/ (zero duplication)
+      if (method === 'GET') {
+        const safePath = path.normalize(pathname).replace(/^(\.\.(\/|\\|$))+/, '');
+        const realFull = path.join(REAL_NEON_WEB, safePath);
+        if (realFull.startsWith(REAL_NEON_WEB) && fs.existsSync(realFull) && fs.statSync(realFull).isFile()) {
+          const ext = path.extname(realFull);
+          res.writeHead(200, {
+            'content-type': MIME[ext] || 'application/octet-stream',
+            'cache-control': ext === '.png' || ext === '.glb' ? 'public, max-age=3600' : 'no-store',
+          });
+          fs.createReadStream(realFull).pipe(res);
+          return;
+        }
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      sendJson(res, 500, { error: err.message });
+    }
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    if (oidc) {
+      if (!oidc.userFrom(req)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (!isSameOrigin(req)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+    if ((req.url || '').startsWith('/term')) {
+      terminals.proxyUpgrade(req, socket, head);
+    } else if ((req.url || '').startsWith('/preview/')) {
+      previewProxy.proxyUpgrade(req, socket, head);
+    } else {
+      socket.destroy();
+    }
+  });
+
+  return {
+    server,
+    registry,
+    router,
+    mcpResolver,
+    memoryClient,
+    projectRegistry,
+    checklists,
+    plans,
+    jobs,
+    nodeHub,
+    tokenStore,
+    broker,
+    approvals,
+    schedules,
+    soulHome,
+    terminals,
+    sessionHub,
+    async start() {
+      await registry.scan();
+      broker.sweepTunnels().catch(() => {}); // close any database tunnel a crash left open
+      schedules.start();
+      return new Promise((resolve) => {
+        server.listen(listenPort, listenHost, () => {
+          resolve({ port: listenPort, host: listenHost });
+        });
+      });
+    },
+    stop() {
+      schedules.stop();
+      terminals.stopAll();
+      nodeHub.closeAll();
+      for (const res of sseClients) {
+        try { res.end(); } catch {}
+      }
+      sseClients.clear();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}

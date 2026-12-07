@@ -1,0 +1,458 @@
+import os from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { DATA_DIR, ensureDir, readJson, writeJsonAtomic } from '../config.mjs';
+import { EventStore } from './store.mjs';
+import { makeBriefFast } from './brief.mjs';
+import { boundCatchUp, buildSystemPrompt, formatTimeLine } from './budget.mjs';
+
+const IDLE_CLOSE_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_TURNS = 40;
+const BRIEF_KEEP_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+export class SessionManager extends EventEmitter {
+  constructor({
+    scopeId,
+    dir,
+    page = 'chat',
+    project = null,
+    registry,
+    router,
+    mcpResolver,
+    localModel = {},
+    serverBaseUrl = 'http://127.0.0.1:8900',
+    getProjectContext = null,
+    getSoul = null,
+    tokenStore = null,
+    broker = null,
+  }) {
+    super();
+    this.scopeId = scopeId;
+    this.dir = ensureDir(dir);
+    this.page = page;
+    this.project = project;
+    this.registry = registry;
+    this.router = router;
+    this.mcpResolver = mcpResolver;
+    this.localModel = localModel;
+    this.serverBaseUrl = serverBaseUrl;
+    this.getProjectContext = getProjectContext;
+    this.getSoul = getSoul;
+    this.tokenStore = tokenStore;
+    this.broker = broker;
+
+    this.store = new EventStore(this.dir);
+    this.statePath = path.join(this.dir, 'state.json');
+    this.state = this.#loadState();
+    this.activeRun = null;
+  }
+
+  #newSegment(brief = null) {
+    return {
+      id: `seg-${Date.now().toString(36)}`,
+      startedAt: Date.now(),
+      startSeq: this.store.seq,
+      turns: 0,
+      lastContextTokens: 0,
+      threads: {},
+      seen: {},
+      brief,
+    };
+  }
+
+  #loadState() {
+    const raw = readJson(this.statePath, null);
+    if (raw && raw.seg) {
+      if (raw.active) {
+        raw.interrupted = raw.active;
+        raw.active = null;
+      }
+      return raw;
+    }
+    return {
+      seg: this.#newSegment(null),
+      lastClosed: null,
+      lastSpokeAt: null,
+      localOnly: this.page === 'writing' || Boolean(this.project?.localOnly),
+      mode: this.page === 'voice' ? 'direct_action' : 'plan_first',
+      preferredEngine: 'auto',
+      active: null,
+      interrupted: null,
+    };
+  }
+
+  #saveState() {
+    writeJsonAtomic(this.statePath, this.state);
+  }
+
+  getState() {
+    return {
+      scopeId: this.scopeId,
+      page: this.page,
+      projectId: this.project?.id || null,
+      localOnly: this.state.localOnly,
+      mode: this.state.mode,
+      preferredEngine: this.state.preferredEngine,
+      segmentId: this.state.seg.id,
+      turns: this.state.seg.turns,
+      lastContextTokens: this.state.seg.lastContextTokens,
+      brief: this.state.seg.brief,
+      busy: Boolean(this.activeRun),
+      activeEngine: this.activeRun?.engineId || null,
+    };
+  }
+
+  setPreferences({ localOnly, mode, preferredEngine } = {}) {
+    if (typeof localOnly === 'boolean' && this.page !== 'writing') {
+      this.state.localOnly = localOnly;
+    }
+    if (mode === 'plan_first' || mode === 'direct_action') {
+      this.state.mode = mode;
+    }
+    if (typeof preferredEngine === 'string') {
+      this.state.preferredEngine = preferredEngine;
+    }
+    this.#saveState();
+    this.emit('state', this.getState());
+    return this.getState();
+  }
+
+  async closeSegment(reason = 'manual') {
+    const segMessages = this.store.readSince(this.state.seg.startSeq);
+    const oldSeg = this.state.seg;
+    const brief = await makeBriefFast(segMessages, this.localModel, {
+      waitMs: 1500,
+      onUpgrade: (upgraded) => {
+        if (this.state.lastClosed?.id === oldSeg.id) {
+          this.state.lastClosed.brief = upgraded;
+        }
+        if (this.state.seg.brief?.source === 'fallback') {
+          this.state.seg.brief = upgraded;
+        }
+        this.#saveState();
+      },
+    });
+    this.state.lastClosed = { id: oldSeg.id, closedAt: Date.now(), reason, brief };
+    this.state.seg = this.#newSegment(brief);
+    this.#saveState();
+    this.store.append({ type: 'segment_rollover', reason, segmentId: this.state.seg.id, briefText: brief.text });
+    this.emit('state', this.getState());
+    return this.getState();
+  }
+
+  #shouldRollover(engineContextCap) {
+    const seg = this.state.seg;
+    if (seg.turns === 0) return null;
+    if (this.state.lastSpokeAt && Date.now() - this.state.lastSpokeAt > IDLE_CLOSE_MS) return 'idle_timeout';
+    if (seg.turns >= MAX_TURNS) return 'max_turns';
+    if (seg.lastContextTokens > 0 && seg.lastContextTokens >= engineContextCap) return 'context_cap';
+    return null;
+  }
+
+  queryHistory(opts) {
+    return this.store.query(opts);
+  }
+
+  recentEvents(limit = 80) {
+    return this.store.readRecent(limit);
+  }
+
+  cancelActive() {
+    if (!this.activeRun) return false;
+    this.activeRun.cancel();
+    return true;
+  }
+
+  steerActive(text) {
+    if (!this.activeRun) return false;
+    const ok = this.activeRun.steer(text);
+    if (ok) {
+      const ev = this.store.append({ type: 'user', text, steered: true });
+      this.emit('event', ev);
+    }
+    return ok;
+  }
+
+  async send(text, { engine = null, mode = null, pageOverride = null, onEvent = null } = {}) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) throw new Error('Message text is empty');
+
+    // Built-in quick slash commands
+    if (trimmed === '/new') {
+      await this.closeSegment('user_new');
+      const sysEv = this.store.append({ type: 'system', text: 'Started a fresh segment (rolling brief preserved).' });
+      this.emit('event', sysEv);
+      return { event: sysEv, state: this.getState() };
+    }
+    if (/^\/local(\s+(on|off))?$/i.test(trimmed)) {
+      const arg = trimmed.split(/\s+/)[1]?.toLowerCase();
+      const next = arg ? arg === 'on' : !this.state.localOnly;
+      this.setPreferences({ localOnly: next });
+      const sysEv = this.store.append({ type: 'system', text: `Local-only mode is now ${next ? `ON (${this.localModel?.label || 'Local Model'})` : 'OFF'}.` });
+      this.emit('event', sysEv);
+      return { event: sysEv, state: this.getState() };
+    }
+
+    if (this.activeRun) {
+      if (this.steerActive(trimmed)) {
+        return { steered: true, state: this.getState() };
+      }
+      throw new Error('Session is already running a turn');
+    }
+
+    const activePage = pageOverride || this.page;
+    const activeMode = mode || (activePage === 'voice' ? 'direct_action' : this.state.mode);
+    const requestedEngine = engine || this.state.preferredEngine || 'auto';
+
+    let pick = this.router.pick({
+      requested: requestedEngine,
+      page: activePage,
+      localOnly: this.state.localOnly,
+      prompt: trimmed,
+    });
+
+    const spec = this.registry.getSpec(pick.engineId);
+    const rolloverReason = this.#shouldRollover(spec?.contextCap || 125000);
+    if (rolloverReason) {
+      await this.closeSegment(rolloverReason);
+    }
+
+    // Expire very old briefs
+    if (this.state.seg.brief?.createdAt && Date.now() - this.state.seg.brief.createdAt > BRIEF_KEEP_MS) {
+      this.state.seg.brief = null;
+    }
+
+    const userEv = this.store.append({ type: 'user', text: trimmed, mode: activeMode });
+    this.emit('event', userEv);
+
+    const runAttempt = async (engineId, pickReason) => {
+      const runner = this.registry.createRunner(engineId);
+      const seg = this.state.seg;
+      const resumeId = seg.threads[engineId] || null;
+      const lastSeenSeq = seg.seen[engineId] || seg.startSeq;
+
+      // Catch up only messages this engine hasn't seen yet (before the current user turn)
+      const unseen = this.store
+        .readSince(lastSeenSeq)
+        .filter((e) => e.seq < userEv.seq);
+      const catchUpText = boundCatchUp(unseen);
+
+      // The project's saved tokens, as env vars for this run (values never enter the prompt)
+      const runEnv = this.tokenStore?.envFor(this.project?.env) || {};
+
+      const projCtx = this.getProjectContext ? await this.getProjectContext(this.project) : { state: '', checklist: '', plan: '' };
+      const systemPrompt = buildSystemPrompt({
+        page: activePage,
+        mode: activeMode,
+        project: this.project,
+        engineTier: runner.tier,
+        brief: seg.brief,
+        projectState: projCtx.state,
+        checklist: projCtx.checklist,
+        plan: projCtx.plan || '',
+        soul: this.getSoul ? this.getSoul() : '',
+        ownerName: this.ownerName || os.userInfo().username || 'the owner',
+        localLabel: this.localModel?.label || 'the local model',
+        credentialEnv: Object.keys(runEnv),
+        brokerCredentials: this.broker && this.project ? this.broker.namesFor(this.project.id) : [],
+      });
+
+      const timeHeader = `[${formatTimeLine(this.state.lastSpokeAt, seg.startedAt)}]`;
+      const promptParts = [timeHeader];
+      if (resumeId && projCtx.state) promptParts.push(`[Updated Project State]\n${projCtx.state}`);
+      if (catchUpText) promptParts.push(`[Earlier messages from other engine in this segment]\n${catchUpText}`);
+      promptParts.push(trimmed);
+      const composedPrompt = promptParts.join('\n\n');
+
+      const mcpConfig = this.mcpResolver.resolveFor({
+        page: activePage,
+        project: this.project,
+        serverBaseUrl: this.serverBaseUrl,
+        scopeId: this.scopeId,
+        engineTier: runner.tier,
+      });
+
+      const handle = runner.start({
+        prompt: composedPrompt,
+        cwd: this.project?.path || os.homedir(),
+        systemPrompt,
+        resume: resumeId,
+        mcpConfig,
+        nativeTools: Boolean(this.project) || activePage === 'projects',
+        env: runEnv,
+      });
+
+      this.activeRun = { engineId, cancel: handle.cancel, steer: handle.steer };
+      this.state.active = { engineId, startedAt: Date.now(), userSeq: userEv.seq };
+      this.#saveState();
+      this.emit('stream', { type: 'run_start', scopeId: this.scopeId, engineId, reason: pickReason, mode: activeMode, mcps: Object.keys(mcpConfig) });
+      if (onEvent) onEvent({ type: 'run_start', engineId, reason: pickReason });
+
+      let finalText = '';
+      let finalThreadId = resumeId;
+      let contextTokens = 0;
+      let rateLimited = false;
+      let errorMsg = null;
+      const toolLog = [];
+      const blocks = [];
+      const toolBlockById = new Map();
+      let sawToolSinceText = false;
+
+      try {
+        for await (const ev of handle.events) {
+          if (ev.type === 'session' && ev.threadId) {
+            finalThreadId = ev.threadId;
+          } else if (ev.type === 'text_delta') {
+            const chunk = ev.text || '';
+            if (chunk) {
+              if (sawToolSinceText && finalText && !/\n\n$/.test(finalText) && !/^\n/.test(chunk)) {
+                finalText += '\n\n';
+              }
+              sawToolSinceText = false;
+              finalText += chunk;
+              const prevBlock = blocks[blocks.length - 1];
+              if (prevBlock && prevBlock.type === 'text') prevBlock.text += chunk;
+              else blocks.push({ type: 'text', text: chunk });
+            }
+            this.emit('stream', { type: 'text_delta', scopeId: this.scopeId, engineId, text: chunk });
+            if (onEvent) onEvent({ type: 'text', text: chunk });
+          } else if (ev.type === 'thinking_delta') {
+            this.emit('stream', { type: 'thinking_delta', scopeId: this.scopeId, engineId, text: ev.text });
+          } else if (ev.type === 'tool_use') {
+            toolLog.push(ev.name);
+            sawToolSinceText = true;
+            const tb = { type: 'tool', id: ev.id || null, name: ev.name, ok: null };
+            blocks.push(tb);
+            if (ev.id) toolBlockById.set(ev.id, tb);
+            this.emit('stream', { type: 'tool_use', scopeId: this.scopeId, engineId, id: ev.id, name: ev.name, input: ev.input });
+            if (onEvent) onEvent({ type: 'tool', name: ev.name });
+          } else if (ev.type === 'tool_result') {
+            const tb = (ev.id && toolBlockById.get(ev.id))
+              || [...blocks].reverse().find((b) => b.type === 'tool' && b.ok === null);
+            if (tb) tb.ok = !ev.isError;
+            this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, id: ev.id, isError: ev.isError, output: ev.output });
+          } else if (ev.type === 'error') {
+            errorMsg = ev.message;
+            if (ev.rateLimited) rateLimited = true;
+          } else if (ev.type === 'done') {
+            if (ev.threadId) finalThreadId = ev.threadId;
+            if (ev.text && !finalText) {
+              finalText = ev.text;
+              blocks.push({ type: 'text', text: ev.text });
+            }
+            if (ev.contextTokens) contextTokens = ev.contextTokens;
+          }
+        }
+      } finally {
+        this.activeRun = null;
+        this.state.active = null;
+      }
+
+      const cleanBlocks = blocks
+        .map((b) => (b.type === 'text' ? { type: 'text', text: b.text.trim() } : { type: 'tool', name: b.name, ok: b.ok !== false }))
+        .filter((b) => b.type !== 'text' || b.text.length > 0);
+
+      return { engineId, finalText, finalThreadId, contextTokens, rateLimited, errorMsg, toolLog, blocks: cleanBlocks };
+    };
+
+    let result = await runAttempt(pick.engineId, pick.reason);
+
+    // Automatic quota failover if auto-routed engine hit rate limit
+    if (result.rateLimited && requestedEngine === 'auto' && !this.state.localOnly) {
+      this.router.markRateLimited(result.engineId);
+      const nextPick = this.router.pick({
+        requested: 'auto',
+        page: activePage,
+        localOnly: this.state.localOnly,
+        prompt: trimmed,
+      });
+      if (nextPick.engineId !== result.engineId) {
+        this.emit('stream', {
+          type: 'notice',
+          scopeId: this.scopeId,
+          text: `${result.engineId} hit quota/rate-limit — automatically switching to ${nextPick.engineId}.`,
+        });
+        result = await runAttempt(nextPick.engineId, 'auto_failover');
+      }
+    }
+
+    this.router.recordUse(result.engineId);
+    const assistantText = result.finalText.trim() || (result.errorMsg ? `[Engine error (${result.engineId})]: ${result.errorMsg}` : '(no output)');
+    const assistantEv = this.store.append({
+      type: 'assistant',
+      engine: result.engineId,
+      text: assistantText,
+      blocks: Array.isArray(result.blocks) && result.blocks.length ? result.blocks : null,
+      tools: result.toolLog,
+      error: result.errorMsg || null,
+    });
+
+    if (result.finalThreadId) {
+      this.state.seg.threads[result.engineId] = result.finalThreadId;
+    }
+    this.state.seg.seen[result.engineId] = assistantEv.seq;
+    this.state.seg.turns += 1;
+    if (result.contextTokens) this.state.seg.lastContextTokens = result.contextTokens;
+    this.state.lastSpokeAt = Date.now();
+    this.#saveState();
+
+    this.emit('event', assistantEv);
+    this.emit('stream', { type: 'run_end', scopeId: this.scopeId, engineId: result.engineId, seq: assistantEv.seq, error: result.errorMsg });
+    this.emit('state', this.getState());
+    if (onEvent) onEvent({ type: 'done' });
+
+    return { userEvent: userEv, assistantEvent: assistantEv, state: this.getState() };
+  }
+}
+
+export class SessionHub {
+  constructor({ dataDir = DATA_DIR, registry, router, mcpResolver, localModel, serverBaseUrl, projectRegistry, getProjectContext, getSoul, tokenStore = null, broker = null }) {
+    this.dataDir = ensureDir(path.join(dataDir, 'sessions'));
+    this.registry = registry;
+    this.router = router;
+    this.mcpResolver = mcpResolver;
+    this.localModel = localModel;
+    this.serverBaseUrl = serverBaseUrl;
+    this.projectRegistry = projectRegistry;
+    this.getProjectContext = getProjectContext;
+    this.getSoul = getSoul;
+    this.tokenStore = tokenStore;
+    this.broker = broker;
+    this.sessions = new Map();
+  }
+
+  get(scopeId = 'main') {
+    if (this.sessions.has(scopeId)) return this.sessions.get(scopeId);
+
+    let page = 'chat';
+    let project = null;
+    if (scopeId.startsWith('proj-')) {
+      const pid = scopeId.slice(5);
+      page = 'projects';
+      project = this.projectRegistry?.get(pid) || null;
+    } else if (scopeId === 'writing') {
+      page = 'writing';
+    } else if (scopeId === 'money') {
+      page = 'money';
+    }
+
+    const safe = scopeId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const mgr = new SessionManager({
+      scopeId,
+      dir: path.join(this.dataDir, safe),
+      page,
+      project,
+      registry: this.registry,
+      router: this.router,
+      mcpResolver: this.mcpResolver,
+      localModel: this.localModel,
+      serverBaseUrl: this.serverBaseUrl,
+      getProjectContext: this.getProjectContext,
+      getSoul: this.getSoul,
+      tokenStore: this.tokenStore,
+      broker: this.broker,
+    });
+    this.sessions.set(scopeId, mgr);
+    return mgr;
+  }
+}
