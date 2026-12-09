@@ -57,6 +57,8 @@
       .neon-input-row .neon-send,.neon-input-row .neon-stop{flex:0 0 34px !important;width:34px !important;min-width:34px !important;height:34px !important;min-height:34px !important;padding:0 !important;border-radius:9px !important;font-size:1rem;font-weight:700;display:grid;place-items:center}
       .neon-input-row .neon-stop{background:color-mix(in srgb,var(--bad,#ef4444) 16%,var(--panel));border-color:color-mix(in srgb,var(--bad,#ef4444) 55%,var(--line));color:var(--bad,#ef4444)}
       .neon-input-row .neon-stop[hidden]{display:none !important}
+      .neon-input-row .neon-delivery{flex:0 0 auto;height:34px !important;min-height:34px !important;min-width:0 !important;padding:0 8px !important;border-radius:9px !important;font-size:.78rem;font-weight:600;color:var(--muted)}
+      .neon-input-row .neon-delivery[hidden]{display:none !important}
 
       /* Unified footer bar: [Neon · Plan ▾] ... [+ Job / /new] */
       .neon-btns .neon-pick{display:none !important}

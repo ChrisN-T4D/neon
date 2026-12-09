@@ -234,7 +234,7 @@ export class ScheduleManager {
       mgr.cancelActive();
     }, this.promptTimeoutMs);
     try {
-      const res = await mgr.send(`[Scheduled: ${it.name}]\n${promptText}`, { engine: it.engine || 'opencode', mode: 'direct_action' });
+      const res = await mgr.send(`[Scheduled: ${it.name}]\n${promptText}`, { engine: it.engine || 'opencode', mode: 'direct_action', steer: false, scheduled: true });
       const reply = res.assistantEvent;
       if (timedOut) return { status: 'failing', detail: `No answer within ${Math.round(this.promptTimeoutMs / 60_000)} minutes; the run was stopped.` };
       if (reply?.error) return { status: 'failing', detail: reply.error };

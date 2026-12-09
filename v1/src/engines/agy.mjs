@@ -97,7 +97,7 @@ export function createAgyRunner(spec) {
     contextCap: spec.contextCap || 125000,
     supportsSteer: true,
 
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {} }) {
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [] }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-agy-'));
       const settingsFile = path.join(tmpDir, 'settings.json');
 
@@ -141,9 +141,15 @@ export function createAgyRunner(spec) {
         args.push('--resume', resume);
       }
 
+      const diskFiles = (attachments || []).filter((a) => (a.kind === 'image' || a.kind === 'pdf') && a.path);
+      const fileNote = diskFiles.length
+        ? `\n\n[Attached ${diskFiles.length === 1 ? 'file' : 'files'} on disk — call read_file on ${diskFiles.length === 1 ? 'this path' : 'these paths'} to inspect ${diskFiles.length === 1 ? 'it' : 'them'} before answering:\n${diskFiles.map((a) => `- ${a.name ? `"${a.name}": ` : ''}${a.path}`).join('\n')}]`
+        : '';
+      const promptWithFiles = `${prompt}${fileNote}`;
+
       const fullPrompt = !resume && systemPrompt
-        ? `${systemPrompt}\n\n---\n\n${prompt}`
-        : prompt;
+        ? `${systemPrompt}\n\n---\n\n${promptWithFiles}`
+        : promptWithFiles;
 
       const child = spawn(spec.bin, args, {
         cwd: cwd || process.cwd(),

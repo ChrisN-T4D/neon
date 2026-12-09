@@ -15,7 +15,7 @@
     return n;
   };
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })();
-  const st = { runners: [], runner: saved.runner, explicit: !!saved.explicit, serverPick: null, pickDirty: false, open: !!saved.open, bx: saved.bx, by: saved.by, x: saved.x, y: saved.y, w: saved.w ?? 400, h: saved.h ?? 500 };
+  const st = { runners: [], runner: saved.runner, explicit: !!saved.explicit, serverPick: null, pickDirty: false, open: !!saved.open, bx: saved.bx, by: saved.by, x: saved.x, y: saved.y, w: saved.w ?? 400, h: saved.h ?? 500, delivery: saved.delivery === 'queue' ? 'queue' : 'steer' };
   const route = window.neonChatRoute ?? { select: () => ({ key: 'main', path: null }), query: () => '' };
   // One view per conversation: its own log, event state, stream, composer draft and attached files. `V` is the view an event is being drawn into, `cur` the one on screen.
   const ENDS_THINKING = new Set(['message', 'message.delta', 'tool.call', 'run.started', 'run.finished', 'run.error']);
@@ -33,7 +33,7 @@
   const withView = (v, fn) => { const prev = V; V = v; try { return fn(); } finally { V = prev; } };
   const query = (v = cur) => (v.project ? `?project=${encodeURIComponent(v.project)}` : route.query(v.path)); // '' for the main chat, ?document=<path> or ?project=<id> for the others
   const isMain = (v) => !v.path && !v.project;
-  const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, bx: st.bx, by: st.by, x: st.x, y: st.y, w: st.w, h: st.h, runner: st.runner, explicit: st.explicit })); } catch {} };
+  const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, bx: st.bx, by: st.by, x: st.x, y: st.y, w: st.w, h: st.h, runner: st.runner, explicit: st.explicit, delivery: st.delivery })); } catch {} };
 
   const pending = []; // files attached to the message being written: { name, size, kind, file, url, id, student, state: 'uploading' | 'ready' | 'failed', error }
   const badge = el('i', { class: 'neon-badge', hidden: '' });
@@ -53,6 +53,8 @@
   ta.addEventListener('input', autoGrowTa);
   const send = el('button', { class: 'btn pri neon-send', type: 'submit', title: 'Send message', 'aria-label': 'Send message', text: '↑' });
   const stop = el('button', { class: 'btn neon-stop', type: 'button', title: 'Stop', 'aria-label': 'Stop', text: '■', hidden: '' });
+  // Shown while the private model is working: is a message sent now read after its current step, or after the whole turn?
+  const deliveryBtn = el('button', { class: 'btn neon-delivery', type: 'button', hidden: '' });
   const pick = el('select', { class: 'neon-pick', 'aria-label': 'Which assistant answers', title: 'Which assistant answers' });
   const mic = el('button', { class: 'btn neon-mic', type: 'button', title: 'Talk to Neon', 'aria-label': 'Talk to Neon', text: '🎙' });
   const status = el('div', { class: 'neon-status', role: 'status' });
@@ -64,7 +66,7 @@
   const attach = el('button', { class: 'btn neon-attach', type: 'button', title: 'Attach images or files (you can also drop or paste them)', 'aria-label': 'Attach an image or file', text: '📎' });
   const picker = el('input', { type: 'file', multiple: '', hidden: '', tabindex: '-1', 'aria-hidden': 'true', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.tex,.bib,.py,.js,.sql' });
   const chips = el('div', { class: 'neon-chips', hidden: '', 'aria-label': 'Attached files' });
-  const inputRow = el('div', { class: 'neon-input-row' }, attach, ta, stop, send);
+  const inputRow = el('div', { class: 'neon-input-row' }, attach, ta, deliveryBtn, stop, send);
   const form = el('form', { class: 'neon-form' }, chips, inputRow, picker, el('div', { class: 'neon-btns' }, pick, mic, el('span', { class: 'neon-sp' })));
   const panel = el('section', { class: 'neon-panel', role: 'dialog', 'aria-label': 'Neon chat', hidden: '' }, grab, mainView.log, progress, status, form);
   window.neonSlashMenu?.attach(ta, { api: (...a) => api(...a), el }); // the "/" list (web/slash-menu.js); api is defined further down
@@ -290,7 +292,21 @@
   };
   // The header chip: which role, engine and model answered ("coder · OpenCode · local/deep"), coloured private or cloud. `d` is the run.started
   // data (role, engine, model, class), or the manager's current/lastRun record. It stays after the run so the header always says who answered last.
-  const showEngine = (id, d = {}) => { V.engine = { id, d }; V.answered = true; if (V === cur) paintEngine(); }; // remembered per conversation: the header always says who answered THIS one last
+  const idlePlaceholder = () => (cur.path ? 'Ask about this document, or say what to change…' : cur.project ? `Message ${cur.projectName} (stays in this project)…` : 'Ask, or tell it what to do…');
+  const paintDelivery = () => {
+    const queued = st.delivery === 'queue';
+    deliveryBtn.hidden = !(cur.s.running && cur.engine?.d?.class === 'local');
+    deliveryBtn.textContent = queued ? 'Queue' : 'Steer';
+    ta.placeholder = deliveryBtn.hidden ? idlePlaceholder() : queued ? 'Next up…' : 'Add to it…'; // the button narrows the box on a phone: keep this short
+    deliveryBtn.title = queued ? 'Queue: read after this whole turn ends. Press to steer instead.' : 'Steer: read after the current step. Press to queue instead.';
+    deliveryBtn.setAttribute('aria-label', `${queued ? 'Queue' : 'Steer'}: press to change how a message sent now is delivered`);
+  };
+  deliveryBtn.addEventListener('click', () => {
+    st.delivery = st.delivery === 'queue' ? 'steer' : 'queue';
+    persist(); paintDelivery();
+    note(st.delivery === 'queue' ? 'New messages will wait until this turn ends.' : 'New messages will be read after the current step.');
+  });
+  const showEngine = (id, d = {}) => { V.engine = { id, d }; V.answered = true; if (V === cur) { paintEngine(); paintDelivery(); } }; // remembered per conversation: the header always says who answered THIS one last
   const paintEngine = () => {
     if (!cur.engine) { runner.hidden = true; return; }
     const { id, d } = cur.engine;
@@ -349,7 +365,7 @@
     } catch {} finally { clearTimeout(t); }
   })().finally(() => { pickSync = null; });
   // Running state belongs to the conversation: Stop, the working note and Neon's face follow the one on screen only.
-  const paintRunning = () => { const v = cur.s.running; stop.hidden = !v; runner.hidden = !v && !cur.answered; note(''); paintProgress(); if (v) setNeonState('thinking'); else if (neonNow === 'thinking' || neonNow === 'working' || neonNow === 'speaking') setNeonState('idle'); };
+  const paintRunning = () => { const v = cur.s.running; stop.hidden = !v; runner.hidden = !v && !cur.answered; note(''); paintProgress(); paintDelivery(); if (v) setNeonState('thinking'); else if (neonNow === 'thinking' || neonNow === 'working' || neonNow === 'speaking') setNeonState('idle'); };
   const setRunning = (v) => {
     const s = V.s; s.running = v;
     if (!v) { s.stage = ''; s.since = 0; s.userAt = 0; s.waiting = []; }
@@ -387,7 +403,8 @@
     const sealActGroup = () => { if (st.actGroup) { st.actGroup.done(); st.actGroup = null; } };
     switch (ev.type) {
       case 'message':
-        if (d.role === 'user') { st.userAt = Date.parse(ev.at) || 0; sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; const res = window.parseApprovalResult?.(d.text); // the assistant got the full text; the user sees one line, the output a click away
+        if (d.role === 'user') { st.userAt = Date.parse(ev.at) || 0; sealLive(); sealActGroup(); if (!(d.steered && st.running)) { st.streamedTurn = false; st.streamedAnyText = false; } // a message added mid-run does not start a new reply
+          const res = window.parseApprovalResult?.(d.text); // the assistant got the full text; the user sees one line, the output a click away
           if (res) add(resultView(res)); else if (!/^\[Answer to your question "/.test(d.text)) add(el('div', { class: 'neon-uw' }, el('div', { class: 'neon-m me', text: d.text }, d.attachments?.length ? attachmentsView(d.attachments) : null), copyBtn(() => d.text))); } // an answer is already shown on its card
         else if (st.streamedTurn) {
           sealActGroup();
@@ -595,7 +612,6 @@
     cur.draft = ta.value; cur.pending = pending.splice(0);
     panel.replaceChild(v.log, cur.log); cur = v;
     ta.value = v.draft; pending.push(...v.pending); v.pending = [];
-    ta.placeholder = v.path ? 'Ask about this document, or say what to change…' : v.project ? `Message ${v.projectName} (stays in this project)…` : 'Ask, or tell it what to do…';
     title.textContent = v.path ? 'Neon · Document' : v.project ? `Neon · ${v.projectName}` : 'Neon'; panel.setAttribute('aria-label', v.path ? 'Neon document chat' : v.project ? `Neon chat for ${v.projectName}` : 'Neon chat');
     renderChips(); paintEngine(); paintRunning();
     if (v.booted) scrollEnd(v); else bootView(v);
@@ -662,11 +678,11 @@
     await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
     const isAuth = /^\/authorize(\s|$)/i.test(text); // the admin code line: the shell handles it and never forwards it; it is cleared from the box whatever the answer
     try {
-      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
+      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, delivery: st.delivery, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
       const j = await r.json().catch(() => ({}));
-      awaitingRun = r.ok && !text.startsWith('/') && j.handled !== 'override';
+      awaitingRun = r.ok && !text.startsWith('/') && j.handled !== 'override' && !j.steered;
       if (isAuth) { if (cur === v) { ta.value = ''; autoGrowTa(); hint(); } else v.draft = ''; note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
-      if (r.ok) { if (cur === v) { ta.value = ''; autoGrowTa(); for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
+      if (r.ok) { if (cur === v) { ta.value = ''; autoGrowTa(); for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); if (j.steered) note(j.delivery === 'queue' ? 'Queued. It will be read when this turn ends.' : 'Added. It will be read after the current step.'); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
     } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; if (!awaitingRun) v.s.sending = false; else setTimeout(() => { v.s.sending = false; paintProgress(); }, 30000); paintProgress(); ta.focus(); }
   });
   // Phone: a tap on a button must not pull focus off the message box. Otherwise the first tap on Send only dismisses the keyboard (the

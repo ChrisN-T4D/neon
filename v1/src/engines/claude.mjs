@@ -12,7 +12,7 @@ export function createClaudeRunner(spec) {
     contextCap: spec.contextCap || 125000,
     supportsSteer: true,
 
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, nativeTools = true, env = {} }) {
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, nativeTools = true, env = {}, attachments = [] }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-claude-'));
       const mcpFile = path.join(tmpDir, 'mcp.json');
       const mcpServers = {};
@@ -70,18 +70,36 @@ export function createClaudeRunner(spec) {
         },
       });
 
-      const sendUserText = (text) => {
+      const sendUserContent = (content) => {
         if (!child.stdin.writable) return false;
         const msg = {
           type: 'user',
-          message: { role: 'user', content: [{ type: 'text', text }] },
+          message: { role: 'user', content },
         };
         child.stdin.write(JSON.stringify(msg) + '\n');
         return true;
       };
 
+      const sendUserText = (text) => sendUserContent([{ type: 'text', text }]);
+
+      const initialBlocks = [];
+      for (const a of attachments || []) {
+        if ((a.kind === 'image' || a.kind === 'pdf') && a.path) {
+          initialBlocks.push({
+            type: a.kind === 'image' ? 'image' : 'document',
+            source: {
+              type: 'base64',
+              media_type: a.mime,
+              data: fs.readFileSync(a.path).toString('base64'),
+            },
+            ...(a.kind === 'pdf' ? { title: a.name } : {}),
+          });
+        }
+      }
+      initialBlocks.push({ type: 'text', text: prompt });
+
       // Send initial prompt and close stdin only after result or keep open for steering
-      sendUserText(prompt);
+      sendUserContent(initialBlocks);
 
       let stderr = '';
       child.stderr.on('data', (chunk) => {

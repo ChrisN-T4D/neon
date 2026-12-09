@@ -37,7 +37,10 @@ export function boundCatchUp(events = []) {
     const ev = recent[i];
     const fromEnd = recent.length - 1 - i;
     const tag = ev.type === 'user' ? 'USER' : `ASSISTANT(${ev.engine || 'ai'})`;
-    const body = String(ev.text || '').trim().slice(0, LIMITS.catchUpMessageChars);
+    const attNote = Array.isArray(ev.attachments) && ev.attachments.length
+      ? `[Attached: ${ev.attachments.map((a) => a.name).join(', ')}] `
+      : '';
+    const body = `${attNote}${String(ev.text || '').trim()}`.trim().slice(0, LIMITS.catchUpMessageChars);
     const line = `[#${ev.seq} ${tag}]: ${body}`;
     if (fromEnd >= LIMITS.keepLast && chars + line.length > LIMITS.catchUpTotalChars) {
       omitted += i + 1;

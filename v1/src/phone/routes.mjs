@@ -315,7 +315,7 @@ export function createPhoneHandler({
         return;
       }
 
-      await session.send(text, {
+      const sent = await session.send(text, {
         pageOverride: 'voice',
         mode: 'direct_action',
         onEvent(event) {
@@ -354,6 +354,10 @@ export function createPhoneHandler({
           emit(type ?? 'event', event);
         }
       });
+
+      if (sent?.steered) {
+        emit('text', { text: 'I added that to what I am already working on.' });
+      }
 
       if (!doneEmitted) {
         emit('done', {

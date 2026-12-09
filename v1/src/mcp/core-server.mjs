@@ -160,7 +160,7 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
         if (emitProgress) emitProgress({ type: 'tool_use', name: `${localLabel} · ${ev.name}` });
       }
       if (ev.type === 'thinking_delta' && emitProgress) {
-        emitProgress({ type: 'thinking_delta', text: `[${localLabel}] ${ev.text}` });
+        emitProgress({ type: 'thinking_delta', text: ev.start ? `[${localLabel}] ${ev.text.replace(/^\n+/, '')}` : ev.text });
       }
       if (ev.type === 'error') text += `\n[error: ${ev.message}]`;
     }

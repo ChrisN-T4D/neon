@@ -9,6 +9,7 @@ import { createCoreMcpHandler } from './mcp/core-server.mjs';
 import { createRelayMcpHandler } from './mcp/relay.mjs';
 import { MemoryClient } from './mcp/memory-client.mjs';
 import { SessionHub } from './sessions/manager.mjs';
+import { AttachmentStore } from './sessions/attachments.mjs';
 import { ProjectRegistry } from './projects/registry.mjs';
 import { getGitState, formatProjectStatePrompt } from './projects/state.mjs';
 import { ChecklistStore } from './projects/checklist.mjs';
@@ -99,9 +100,15 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
   const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });
   const previewProxy = createPreviewProxy({ projectRegistry });
+  const attachments = new AttachmentStore({ dataDir });
+  const attachmentSweepTimer = setInterval(() => {
+    try { attachments.sweep(14); } catch {}
+  }, 3600_000);
+  attachmentSweepTimer.unref();
 
   const sessionHub = new SessionHub({
     dataDir,
+    attachments,
     tokenStore,
     broker,
     registry,
@@ -204,6 +211,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     serviceProxy,
     soulHome,
     schedules,
+    attachments,
     getWiredSession,
     sendJson,
     readJsonBody,
@@ -620,8 +628,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
           const body = await readJsonBody(req);
           // Fire async so UI streams live over SSE, returning immediately or awaiting?
           // Awaiting returns the final event cleanly; SSE still streams every delta in real time!
-          const result = await mgr.send(body.text, { engine: body.engine, mode: body.mode });
-          return sendJson(res, 200, result);
+          try {
+            const result = await mgr.send(body.text, { engine: body.engine, mode: body.mode, attachments: body.attachments, delivery: body.delivery });
+            return sendJson(res, 200, result);
+          } catch (err) {
+            return sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+          }
         }
         if (action === 'prefs' && method === 'POST') {
           const body = await readJsonBody(req);
@@ -897,6 +909,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     schedules,
     soulHome,
     terminals,
+    attachments,
     sessionHub,
     async start() {
       await registry.scan();
@@ -909,6 +922,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       });
     },
     stop() {
+      clearInterval(attachmentSweepTimer);
       schedules.stop();
       terminals.stopAll();
       nodeHub.closeAll();

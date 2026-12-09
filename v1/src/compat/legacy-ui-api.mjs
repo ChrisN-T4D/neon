@@ -2,6 +2,7 @@ import os from 'node:os';
 import { getGitState, formatProjectStatePrompt } from '../projects/state.mjs';
 import { collectLabStatus } from '../lab/status.mjs';
 import { createQuotaCollector } from '../lab/quotas.mjs';
+import { LIMITS as attachmentLimits } from '../sessions/attachments.mjs';
 
 function partOfDay() {
   const h = new Date().getHours();
@@ -17,7 +18,16 @@ function mapStoredEvent(ev, ownerUser = 'owner') {
     actor: { id: ev.engine || (ev.type === 'user' ? ownerUser : 'neon') },
   };
   if (ev.type === 'user') {
-    return { ...base, type: 'message', data: { role: 'user', text: ev.text || '' } };
+    return {
+      ...base,
+      type: 'message',
+      data: {
+        role: 'user',
+        text: ev.text || '',
+        ...(ev.steered ? { steered: true } : {}),
+        ...(Array.isArray(ev.attachments) && ev.attachments.length ? { attachments: ev.attachments } : {}),
+      },
+    };
   }
   if (ev.type === 'assistant') {
     return {
@@ -87,6 +97,7 @@ export function createLegacyUiAdapter({
   serviceProxy,
   soulHome,
   schedules = null,
+  attachments = null,
   getWiredSession,
   sendJson,
   readJsonBody,
@@ -608,13 +619,111 @@ export function createLegacyUiAdapter({
       return true;
     }
 
+    if (pathname === '/chat/upload' && method === 'POST') {
+      if (!attachments) {
+        sendJson(res, 404, { error: 'attachments not configured' });
+        return true;
+      }
+      const cap = Math.max(attachmentLimits.image, attachmentLimits.pdf, attachmentLimits.docx, attachmentLimits.text) + 1024;
+      const tooBig = { error: `That file is too large: the most Neon takes is ${Math.round(cap / 1048576)} MB (5 MB for an image).` };
+      if (Number(req.headers['content-length'] ?? 0) > cap) {
+        req.resume();
+        sendJson(res, 413, tooBig);
+        return true;
+      }
+      const chunks = [];
+      let total = 0;
+      for await (const c of req) {
+        total += c.length;
+        if (total <= cap) chunks.push(c);
+      }
+      if (total > cap) {
+        sendJson(res, 413, tooBig);
+        return true;
+      }
+      try {
+        const scopeId = scopeFromQuery(urlObj);
+        const saved = attachments.save({
+          bytes: Buffer.concat(chunks),
+          name: urlObj.searchParams.get('name') || 'file',
+          session: scopeId,
+          user: ownerUser,
+        });
+        sendJson(res, 201, saved);
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.message });
+      }
+      return true;
+    }
+
+    const attMatch = pathname.match(/^\/chat\/attachment\/([^/]+)$/);
+    if (attMatch) {
+      if (!attachments) {
+        sendJson(res, 404, { error: 'attachments not configured' });
+        return true;
+      }
+      const attId = decodeURIComponent(attMatch[1]);
+      const m = attachments.get(attId);
+      if (!m) {
+        sendJson(res, 404, { error: 'That upload is gone.' });
+        return true;
+      }
+      if (method === 'GET') {
+        const inline = m.kind === 'image';
+        const bytes = attachments.read(m);
+        res.writeHead(200, {
+          'content-type': m.mime === 'text/plain' ? 'text/plain; charset=utf-8' : m.mime,
+          'content-length': bytes.length,
+          'cache-control': 'private, max-age=3600',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${m.name.replace(/"/g, '')}"`,
+        });
+        res.end(bytes);
+        return true;
+      }
+      try {
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          sendJson(res, 200, attachments.mark(m.id, { student: body.student }));
+          return true;
+        }
+        if (method === 'DELETE') {
+          sendJson(res, 200, { removed: attachments.discard(m.id) });
+          return true;
+        }
+      } catch (err) {
+        sendJson(res, err.status || 500, { error: err.message });
+        return true;
+      }
+    }
+
     if (pathname === '/chat/send' && method === 'POST') {
       const body = await readJsonBody(req);
       const scopeId = scopeFromQuery(urlObj, body);
       const mgr = ensureHooked(scopeId);
-      const runner = body.runner && body.runner !== 'auto' ? body.runner : undefined;
+      const runner = body.runner || undefined;
+      const attIds = Array.isArray(body.attachments) ? body.attachments : [];
+      let prepared;
+      try {
+        prepared = mgr.prepareSend(body.text, { engine: runner, mode: body.mode, attachments: attIds });
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        return true;
+      }
+      const opts = { engine: runner, mode: body.mode, attachments: attIds, prepared, delivery: body.delivery };
+      // A message sent during a turn is answered here. If it is refused, the running turn must not be reported as failed.
+      if (!prepared.slash && mgr.getState().busy) {
+        try {
+          const result = await mgr.send(body.text, opts);
+          sendJson(res, 200, { ok: true, ...(result.steered ? { steered: true, delivery: result.delivery } : {}) });
+        } catch (err) {
+          sendJson(res, err.status || 500, { error: err.message, ...(err.code ? { code: err.code } : {}) });
+        }
+        return true;
+      }
       // Fire asynchronously so overlay.js receives immediate { ok: true } and streams SSE cleanly!
-      mgr.send(body.text, { engine: runner, mode: body.mode }).catch((err) => {
+      mgr.send(body.text, opts).catch((err) => {
         emitSse(scopeId, 'run.error', {
           seq: nextStreamSeq(scopeId, mgr.store.seq),
           at: new Date().toISOString(),
