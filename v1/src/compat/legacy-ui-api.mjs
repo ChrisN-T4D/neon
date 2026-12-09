@@ -542,13 +542,21 @@ export function createLegacyUiAdapter({
       const st = mgr.getState();
       const runners = registry.list()
         .filter((e) => e.enabled !== false)
-        .map((e) => ({
-          id: e.id,
-          label: e.label,
-          klass: e.tier === 'local' ? 'local' : 'cloud',
-          ok: Boolean(e.status?.ready),
-          note: e.status?.version || '',
-        }));
+        .map((e) => {
+          const s = e.status || {};
+          let reason = '';
+          if (!s.installed) reason = 'not installed on this machine';
+          else if (s.auth && s.auth.loggedIn === false) reason = 'not signed in — run `claude auth login`';
+          else if (s.endpoint && !s.endpoint.ok) reason = `model endpoint unreachable (${s.endpoint.error})`;
+          return {
+            id: e.id,
+            label: e.label,
+            klass: e.tier === 'local' ? 'local' : 'cloud',
+            ok: Boolean(s.ready),
+            reason,
+            note: s.version || '',
+          };
+        });
       const curId = st.activeEngine || (st.localOnly ? 'opencode' : st.preferredEngine === 'auto' ? 'claude' : st.preferredEngine);
       const curSpec = registry.getSpec(curId) || registry.list()[0];
       sendJson(res, 200, {

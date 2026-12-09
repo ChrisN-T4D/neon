@@ -102,7 +102,8 @@ async function main() {
       console.log('Configured engines:');
       for (const e of res.configured) {
         const ep = e.endpoint ? ` | endpoint: ${e.endpoint.ok ? 'OK' : e.endpoint.error}` : '';
-        console.log(`  - ${e.id} [${e.tier}] ${e.ready ? 'READY' : 'NOT READY'} (${e.bin}${e.version ? `, ${e.version}` : ''}${ep})`);
+        const auth = e.auth && e.auth.loggedIn === false ? ' | not signed in' : '';
+        console.log(`  - ${e.id} [${e.tier}] ${e.ready ? 'READY' : 'NOT READY'} (${e.bin}${e.version ? `, ${e.version}` : ''}${auth}${ep})`);
       }
       if (res.discovered.length) {
         console.log('\nAuto-detected additional CLIs (run with --register to add):');

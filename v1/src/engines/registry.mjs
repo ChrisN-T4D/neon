@@ -66,6 +66,40 @@ export function probeVersion(binPath) {
   }
 }
 
+// A subscription CLI is only usable when it is signed in. `installed` says the
+// binary is there; this says the login behind it still works, so the engine
+// picker can show "needs sign-in" instead of offering a CLI that fails on send.
+export function probeCliAuth(binPath, driver = 'claude') {
+  if (!binPath) return null;
+  if (driver !== 'claude') return null;
+  if (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY) {
+    return { loggedIn: true, method: 'env' };
+  }
+  let out = '';
+  try {
+    out = execFileSync(binPath, ['auth', 'status', '--json'], {
+      timeout: 6000,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, XDG_CONFIG_HOME: '/tmp/neon1-probe-xdg' },
+    }).trim();
+  } catch (err) {
+    // A signed-out CLI exits non-zero but still prints its status json.
+    out = (err?.stdout || '').trim();
+  }
+  if (!out) return null;
+  try {
+    const j = JSON.parse(out);
+    return {
+      loggedIn: Boolean(j.loggedIn),
+      method: j.authMethod || null,
+      expiresAt: j.loginExpiresAt || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function probeOpenAIEndpoint(baseUrl, timeoutMs = 2500) {
   if (!baseUrl) return { ok: false, models: [], error: 'no baseUrl' };
   const ctrl = new AbortController();
@@ -113,6 +147,7 @@ export class EngineRegistry {
       const binPath = findBinary(spec.bin || id);
       const installed = Boolean(binPath);
       const version = installed ? probeVersion(binPath) : null;
+      const auth = installed ? probeCliAuth(binPath, spec.driver || 'claude') : null;
       let endpoint = null;
       if (spec.baseUrl || spec.tier === 'local') {
         const url = spec.baseUrl || this.localModel.baseUrl;
@@ -123,11 +158,12 @@ export class EngineRegistry {
         installed,
         bin: binPath || spec.bin,
         version,
+        auth,
         enabled: spec.enabled !== false,
         tier: spec.tier || 'frontier',
         driver: spec.driver || 'generic',
         endpoint,
-        ready: installed && spec.enabled !== false && (!endpoint || endpoint.ok),
+        ready: installed && spec.enabled !== false && (!endpoint || endpoint.ok) && auth?.loggedIn !== false,
       };
     }
 
