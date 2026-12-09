@@ -208,6 +208,10 @@
       .n1p-git-commit{color:var(--muted);font:.74rem var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:120px}
       .n1p-git-files{margin:0;padding:8px 10px;border-radius:8px;background:var(--bg,var(--panel));border:1px solid var(--line);font:.73rem var(--mono);white-space:pre-wrap;max-height:160px;overflow:auto}
 
+      /* Tasks pane stable layout wrappers */
+      .n1p-tasks-top,.n1p-tasks-bottom{display:flex;flex-direction:column;gap:8px}
+      .n1p-tasks-bottom[hidden]{display:none}
+
       /* Preview bar */
       .n1p-pv-head{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel2);flex-wrap:wrap;flex:none}
       .n1p-pv-url{flex:1;min-width:140px;font:.78rem var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -246,7 +250,7 @@
   const byId = (id) => projects.find((p) => p.id === id) ?? null;
   const paneOf = (id) => normPane(st.pane[id] ?? 'plan');
   const planState = (id) => planCache[id] ?? (planCache[id] = { plan: null, archive: [], git: null, loaded: false, editing: false, showDirty: false, showArchive: false, busy: false, msg: '' });
-  const taskState = (id) => taskCache[id] ?? (taskCache[id] = { items: [], loaded: false, add: '', sel: null, editId: null, editText: '', busy: false, msg: '', showDone: false });
+  const taskState = (id) => taskCache[id] ?? (taskCache[id] = { items: [], loaded: false, add: '', sel: null, editId: null, editText: '', busy: false, msg: '', showDone: false, seq: 0, shown: '', focus: null });
   const previewState = (id) => previews[id] ?? (previews[id] = { diagram: null, show: null, mockups: [], blocked: {}, sel: null, zoom: { scale: 1 }, editingUrl: false, iframeKey: 0 });
 
   function projectPlanStatus(p) {
@@ -310,9 +314,14 @@
       paintPane();
     } else if (visible && st.active) {
       const k = activeRightPane();
-      if (k === 'plan' && !planState(st.active).editing) loadPlan(st.active, { silent: true });
-      else if (k === 'tasks' && !taskState(st.active).editId) loadTasks(st.active, { silent: true });
+      if (k === 'plan' && !planState(st.active).editing && !isPaneTyping()) loadPlan(st.active, { silent: true });
+      else if (k === 'tasks' && !taskState(st.active).editId && !isPaneTyping()) loadTasks(st.active, { silent: true });
     }
+  }
+
+  function isPaneTyping() {
+    const ae = document.activeElement;
+    return Boolean(ae && paneEl?.contains(ae) && (ae.matches?.('input, textarea, select') || ae.isContentEditable));
   }
 
   function activeRightPane() {
@@ -776,7 +785,7 @@
         const openQuestions = qsArea.value.split('\n').map((l) => l.trim()).filter(Boolean);
         ps.busy = true;
         ps.msg = '';
-        drawPlan(p.id);
+        drawPlan(p.id, { force: true });
         try {
           const method = cur ? 'PATCH' : 'PUT';
           const out = await api(`/api/projects/${encodeURIComponent(p.id)}/plan`, {
@@ -790,7 +799,7 @@
           ps.msg = err.message;
         }
         ps.busy = false;
-        drawPlan(p.id);
+        drawPlan(p.id, { force: true });
         loadPlan(p.id, { silent: true });
       },
     },
@@ -801,16 +810,20 @@
     el('label', {}, 'Open questions (one per line)', qsArea),
     el('div', { class: 'n1p-plan-acts' },
       el('button', { class: 'pj-btn pri', type: 'submit', disabled: ps.busy, text: ps.busy ? 'Saving…' : 'Save Plan' }),
-      el('button', { class: 'pj-btn', type: 'button', text: 'Cancel', onclick: () => { ps.editing = false; drawPlan(p.id); } })));
+      el('button', { class: 'pj-btn', type: 'button', text: 'Cancel', onclick: () => { ps.editing = false; drawPlan(p.id, { force: true }); } })));
 
     return form;
   }
 
-  function drawPlan(id) {
+  function drawPlan(id, { force = false } = {}) {
     if (st.active !== id || activeRightPane() !== 'plan' || !paneEl) return;
+    const existingWrap = paneEl.querySelector(':scope > .n1p-plan-wrap');
+    const samePlan = Boolean(existingWrap && existingWrap.dataset.projectId === id);
+    if (!force && samePlan && isPaneTyping()) return;
     const p = byId(id);
     if (!p) return;
     const ps = planState(id);
+    const prevScrollTop = samePlan ? paneEl.scrollTop : 0;
     paneEl.classList.remove('frame');
 
     const parts = [];
@@ -1001,60 +1014,112 @@
     }
 
     parts.push(renderGitFooter(p, ps));
-    paneEl.replaceChildren(el('div', { class: 'n1p-plan-wrap' }, ...parts));
+    paneEl.replaceChildren(el('div', { class: 'n1p-plan-wrap', 'data-project-id': id }, ...parts));
+    if (prevScrollTop) paneEl.scrollTop = prevScrollTop;
   }
 
   // =========================================================================
   // PANE: TASKS (renamed from Next — quick project checklist)
   // =========================================================================
-  async function loadTasks(id, { silent = false } = {}) {
+  async function loadTasks(id, { silent = false, force = false } = {}) {
     const ts = taskState(id);
+    const seq = ++ts.seq;
     try {
       const out = await api(`/api/projects/${encodeURIComponent(id)}/checklist`);
+      if (seq !== ts.seq) return;
       ts.items = Array.isArray(out.items) ? out.items : [];
       ts.loaded = true;
-      if (st.active === id && activeRightPane() === 'tasks') drawTasks(id);
+      if (st.active === id && activeRightPane() === 'tasks') drawTasks(id, { force });
     } catch (err) {
+      if (seq !== ts.seq) return;
       if (!silent) {
         ts.msg = err.message;
-        if (st.active === id && activeRightPane() === 'tasks') drawTasks(id);
+        if (st.active === id && activeRightPane() === 'tasks') drawTasks(id, { force });
       }
     }
   }
 
-  function drawTasks(id) {
+  function drawTasks(id, { force = false } = {}) {
     if (st.active !== id || activeRightPane() !== 'tasks' || !paneEl) return;
     const ts = taskState(id);
+    let box = paneEl.querySelector(':scope > .pj-next');
+    const sameBox = Boolean(box && box.dataset.projectId === id);
+    if (!force && sameBox && isPaneTyping()) return;
+    const sig = JSON.stringify([id, ts.loaded, ts.items, ts.sel, ts.editId, ts.busy, ts.msg, ts.showDone]);
+    if (!force && sameBox && sig === ts.shown) return;
+    ts.shown = sig;
+
+    const prevScrollTop = sameBox ? paneEl.scrollTop : 0;
     paneEl.classList.remove('frame');
 
     const openItems = ts.items.filter((i) => !i.done);
     const doneItems = ts.items.filter((i) => i.done);
 
-    const addInput = el('input', {
-      type: 'text',
-      class: 'pj-input',
-      value: ts.add,
-      placeholder: 'Add a quick task…',
-      'aria-label': 'Add a task',
-      oninput: (e) => { ts.add = e.target.value; },
-      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); doAdd(); } },
-    });
+    let topBox;
+    let bottomBox;
+    let addInput;
+    let addBtn;
 
-    const doAdd = async () => {
-      const text = ts.add.trim();
-      if (!text || ts.busy) return;
-      ts.busy = true;
-      ts.msg = '';
-      try {
-        await api(`/api/projects/${encodeURIComponent(id)}/checklist`, { method: 'POST', body: { text } });
+    if (!sameBox) {
+      topBox = el('div', { class: 'n1p-tasks-top' });
+      bottomBox = el('div', { class: 'n1p-tasks-bottom', hidden: true });
+      const doAdd = async () => {
+        const text = ts.add.trim();
+        if (!text || ts.busy) return;
+        ts.busy = true;
+        ts.msg = '';
         ts.add = '';
-      } catch (err) {
-        ts.msg = err.message;
+        ts.seq += 1;
+        addInput.value = '';
+        addBtn.disabled = true;
+        try {
+          await api(`/api/projects/${encodeURIComponent(id)}/checklist`, { method: 'POST', body: { text } });
+        } catch (err) {
+          ts.msg = err.message;
+          if (!ts.add) {
+            ts.add = text;
+            addInput.value = text;
+          }
+        }
+        ts.busy = false;
+        addBtn.disabled = false;
+        await loadTasks(id, { force: true });
+        if (paneEl.contains(addInput) && document.activeElement !== addInput) {
+          addInput.focus({ preventScroll: true });
+        }
+      };
+      addInput = el('input', {
+        type: 'text',
+        class: 'pj-input',
+        value: ts.add,
+        placeholder: 'Add a quick task…',
+        'aria-label': 'Add a task',
+        'data-focus': 'add',
+        enterkeyhint: 'done',
+        oninput: (e) => { ts.add = e.target.value; },
+        onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doAdd(); } },
+      });
+      addBtn = el('button', {
+        class: 'pj-btn',
+        type: 'button',
+        disabled: ts.busy,
+        text: 'Add',
+        onmousedown: (e) => e.preventDefault(),
+        onclick: doAdd,
+      });
+      const addLine = el('div', { class: 'pj-editline pj-addline' }, addInput, addBtn);
+      box = el('section', { class: 'pj-next', 'aria-label': 'Tasks', 'data-project-id': id }, topBox, addLine, bottomBox);
+      paneEl.replaceChildren(box);
+    } else {
+      topBox = box.querySelector(':scope > .n1p-tasks-top');
+      bottomBox = box.querySelector(':scope > .n1p-tasks-bottom');
+      addInput = box.querySelector('.pj-addline input');
+      addBtn = box.querySelector('.pj-addline button');
+      if (addBtn) addBtn.disabled = ts.busy;
+      if (addInput && document.activeElement !== addInput && addInput.value !== ts.add) {
+        addInput.value = ts.add;
       }
-      ts.busy = false;
-      await loadTasks(id);
-      paneEl.querySelector('.pj-addline input')?.focus();
-    };
+    }
 
     const renderRow = (item) => {
       if (ts.editId === item.id) {
@@ -1062,26 +1127,28 @@
           type: 'text',
           class: 'pj-input',
           value: ts.editText,
+          'data-focus': 'edit',
           oninput: (e) => { ts.editText = e.target.value; },
-          onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); saveEdit(); } else if (e.key === 'Escape') { ts.editId = null; drawTasks(id); } },
+          onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveEdit(); } else if (e.key === 'Escape') { ts.editId = null; drawTasks(id, { force: true }); } },
         });
         const saveEdit = async () => {
           const text = ts.editText.trim();
           if (!text) return;
+          ts.seq += 1;
           try {
             await api(`/api/projects/${encodeURIComponent(id)}/checklist/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { text } });
             ts.editId = null;
-            loadTasks(id);
+            loadTasks(id, { force: true });
           } catch (err) {
             ts.msg = err.message;
-            drawTasks(id);
+            drawTasks(id, { force: true });
           }
         };
         return el('li', { class: 'pj-task editing' },
           el('div', { class: 'pj-editline' },
             editInp,
             el('button', { class: 'pj-btn primary', type: 'button', text: 'Save', onclick: saveEdit }),
-            el('button', { class: 'pj-btn', type: 'button', text: 'Cancel', onclick: () => { ts.editId = null; drawTasks(id); } })));
+            el('button', { class: 'pj-btn', type: 'button', text: 'Cancel', onclick: () => { ts.editId = null; drawTasks(id, { force: true }); } })));
       }
 
       const expanded = ts.sel === item.id;
@@ -1093,19 +1160,20 @@
             role: 'checkbox',
             'aria-checked': String(item.done),
             onclick: async () => {
+              ts.seq += 1;
               try {
                 await api(`/api/projects/${encodeURIComponent(id)}/checklist/${encodeURIComponent(item.id)}`, { method: 'PATCH', body: { done: !item.done } });
-                loadTasks(id);
+                loadTasks(id, { force: true });
               } catch (err) {
                 ts.msg = err.message;
-                drawTasks(id);
+                drawTasks(id, { force: true });
               }
             },
           }, el('span', { text: item.done ? '✓' : '' })),
           el('button', {
             class: 'pj-tasktext',
             type: 'button',
-            onclick: () => { ts.sel = expanded ? null : item.id; drawTasks(id); },
+            onclick: () => { ts.sel = expanded ? null : item.id; drawTasks(id, { force: true }); },
           }, el('span', { text: item.text })),
           !item.done
             ? el('button', {
@@ -1130,32 +1198,33 @@
                 } catch (err) {
                   ts.msg = err.message;
                 }
-                drawTasks(id);
+                drawTasks(id, { force: true });
               },
             })
             : null),
         expanded
           ? el('div', { class: 'pj-taskacts' },
-            !item.done ? el('button', { class: 'pj-btn', type: 'button', text: 'Edit', onclick: () => { ts.editId = item.id; ts.editText = item.text; ts.sel = null; drawTasks(id); } }) : null,
+            !item.done ? el('button', { class: 'pj-btn', type: 'button', text: 'Edit', onclick: () => { ts.editId = item.id; ts.editText = item.text; ts.sel = null; ts.focus = 'edit'; drawTasks(id, { force: true }); } }) : null,
             el('button', {
               class: 'pj-btn danger',
               type: 'button',
               text: 'Remove',
               onclick: async () => {
+                ts.seq += 1;
                 try {
                   await api(`/api/projects/${encodeURIComponent(id)}/checklist/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
                   ts.sel = null;
-                  loadTasks(id);
+                  loadTasks(id, { force: true });
                 } catch (err) {
                   ts.msg = err.message;
-                  drawTasks(id);
+                  drawTasks(id, { force: true });
                 }
               },
             }))
           : null);
     };
 
-    const parts = [
+    const topParts = [
       ts.msg ? el('p', { class: 'pj-msg', role: 'status', text: ts.msg }) : null,
       el('h4', { text: openItems.length ? `Tasks · ${openItems.length}` : 'Tasks' }),
       !ts.loaded
@@ -1163,24 +1232,39 @@
         : (openItems.length
           ? el('ul', { class: 'pj-tasks' }, openItems.map(renderRow))
           : el('p', { class: 'pj-muted', text: 'No open tasks yet. Add one below.' })),
-      el('div', { class: 'pj-editline pj-addline' },
-        addInput,
-        el('button', { class: 'pj-btn', type: 'button', disabled: ts.busy, text: 'Add', onclick: doAdd })),
-      doneItems.length
-        ? el('section', { class: 'pj-fold' },
+    ].filter(Boolean);
+
+    topBox.replaceChildren(...topParts);
+
+    if (doneItems.length) {
+      bottomBox.hidden = false;
+      bottomBox.replaceChildren(
+        el('section', { class: 'pj-fold' },
           el('button', {
             class: 'pj-fold-head',
             type: 'button',
             'aria-expanded': String(ts.showDone),
-            onclick: () => { ts.showDone = !ts.showDone; drawTasks(id); },
+            onclick: () => { ts.showDone = !ts.showDone; drawTasks(id, { force: true }); },
           },
           el('span', { class: 'pj-chev', text: ts.showDone ? '▾' : '▸' }),
           el('span', { text: `Done (${doneItems.length})` })),
-          ts.showDone ? el('ul', { class: 'pj-tasks' }, [...doneItems].reverse().map(renderRow)) : null)
-        : null,
-    ].filter(Boolean);
+          ts.showDone ? el('ul', { class: 'pj-tasks' }, [...doneItems].reverse().map(renderRow)) : null),
+      );
+    } else {
+      bottomBox.hidden = true;
+      bottomBox.replaceChildren();
+    }
 
-    paneEl.replaceChildren(el('section', { class: 'pj-next', 'aria-label': 'Tasks' }, ...parts));
+    if (sameBox) paneEl.scrollTop = prevScrollTop;
+
+    if (ts.focus === 'edit') {
+      ts.focus = null;
+      const editEl = topBox.querySelector('input[data-focus="edit"]');
+      if (editEl) {
+        editEl.focus({ preventScroll: true });
+        try { editEl.setSelectionRange(editEl.value.length, editEl.value.length); } catch {}
+      }
+    }
   }
 
   // =========================================================================
@@ -1494,12 +1578,16 @@
     return p ? { id: p.id, name: p.name, home: p.home?.path || '' } : null;
   };
 
-  // Re-sync when rotating phone / resizing across 1000px breakpoint
+  // Re-sync only when crossing the 1000px mobile/desktop breakpoint (never on keyboard/viewport height resizes)
+  let lastNarrow = innerWidth < 1000;
   addEventListener('resize', () => {
     if (!visible) return;
+    const narrow = innerWidth < 1000;
+    if (narrow === lastNarrow) return;
+    lastNarrow = narrow;
     paintMobileChrome();
     paintPanebar();
-    paintPane();
+    if (!isPaneTyping()) paintPane();
   });
 
   refresh();

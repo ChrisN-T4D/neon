@@ -1008,7 +1008,7 @@
       awaitingRun = r.ok && !text.startsWith('/') && j.handled !== 'override' && !j.steered;
       if (isAuth) { if (cur === v) { ta.value = ''; autoGrowTa(); hint(); } else v.draft = ''; note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
       if (r.ok) { if (cur === v) { ta.value = ''; autoGrowTa(); for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); if (j.steered) note(j.delivery === 'queue' ? 'Queued. It will be read when this turn ends.' : 'Added. It will be read after the current step.'); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } suggestCategoryFor(v, text).catch(() => {}); } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
-    } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; if (!awaitingRun) v.s.sending = false; else setTimeout(() => { v.s.sending = false; paintProgress(); }, 30000); paintProgress(); ta.focus(); }
+    } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; if (!awaitingRun) v.s.sending = false; else setTimeout(() => { v.s.sending = false; paintProgress(); }, 30000); paintProgress(); const ae = document.activeElement; if (!ae || ae === document.body || panel.contains(ae)) ta.focus({ preventScroll: true }); }
   });
   // Phone: a tap on a button must not pull focus off the message box. Otherwise the first tap on Send only dismisses the keyboard (the
   // viewport grows, the bottom bar comes back, the layout shifts under the finger and the click is lost) and a second tap is needed.
@@ -1118,7 +1118,7 @@
       if (docked) { docked = null; panel.classList.remove('docked'); document.body.append(panel); }
       setOpen(true);
     },
-    dock(container) { docked = container; panel.classList.add('docked'); panel.hidden = false; bubble.hidden = true; container.append(panel); updateDocumentScope(); if (isMain(cur) && pendingMainDraft) { const d = pendingMainDraft; pendingMainDraft = null; applyDraft(d.text, { send: d.send }); } else ta.focus({ preventScroll: true }); markRead(); scrollEnd(); },
+    dock(container) { docked = container; panel.classList.add('docked'); panel.hidden = false; bubble.hidden = true; container.append(panel); updateDocumentScope(); if (isMain(cur) && pendingMainDraft) { const d = pendingMainDraft; pendingMainDraft = null; applyDraft(d.text, { send: d.send }); } else { const ae = document.activeElement; const typingElsewhere = ae && !panel.contains(ae) && (ae.matches?.('input, textarea, select') || ae.isContentEditable); if (!typingElsewhere) ta.focus({ preventScroll: true }); } markRead(); scrollEnd(); },
     undock() { if (!docked) return; docked = null; panel.classList.remove('docked'); document.body.append(panel); panel.hidden = !st.open; bubble.hidden = st.open; if (st.open) place(); },
   };
   panel.hidden = !st.open; bubble.hidden = st.open; if (st.open) place();
