@@ -126,3 +126,45 @@ test('agy runner surfaces ERROR result and rate-limit flag cleanly', async () =>
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('engine registry: autoApprove toggles via updateEngine and reaches the agy runner flag', async () => {
+  const { EngineRegistry } = await import('../src/engines/registry.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-agy-appr-'));
+  const captureFile = path.join(tmpDir, 'args.json');
+  const bin = makeFakeAgy(tmpDir, `
+    const fs = require('node:fs');
+    const readline = require('node:readline');
+    fs.writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify(process.argv.slice(2)));
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', () => {
+      process.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'c1' }) + '\\n');
+      process.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: 'c1', status: 'SUCCESS', response: 'ok' } }) + '\\n');
+    });
+  `);
+  fs.writeFileSync(path.join(tmpDir, 'engines.json'), JSON.stringify({
+    engines: { agy: { id: 'agy', label: 'Antigravity', driver: 'agy', bin, tier: 'frontier', autoApprove: true } },
+  }));
+
+  const run = async (registry) => {
+    const handle = registry.createRunner('agy').start({ prompt: 'hi', cwd: tmpDir, env: { HOME: tmpDir } });
+    for await (const _ of handle.events) { /* drain */ }
+    return JSON.parse(fs.readFileSync(captureFile, 'utf8'));
+  };
+
+  try {
+    const registry = new EngineRegistry({ configDir: tmpDir });
+    assert.ok((await run(registry)).includes('--dangerously-skip-permissions'));
+
+    registry.updateEngine('agy', { autoApprove: false });
+    assert.equal(registry.list().find((e) => e.id === 'agy').autoApprove, false);
+    assert.equal((await run(registry)).includes('--dangerously-skip-permissions'), false);
+    // Persisted, and a non-boolean patch leaves it alone.
+    registry.updateEngine('agy', { autoApprove: 'yes' });
+    assert.equal(new EngineRegistry({ configDir: tmpDir }).getSpec('agy').autoApprove, false);
+
+    registry.updateEngine('agy', { autoApprove: true });
+    assert.ok((await run(registry)).includes('--dangerously-skip-permissions'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

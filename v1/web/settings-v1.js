@@ -144,6 +144,7 @@
                 </div>
                 <div class="n1s-actions">
                   <span class="chip ${st.ready ? 'ok' : 'warn'}">${st.ready ? 'Ready' : 'Check'}</span>
+                  <label class="sub" title="Runs this engine's CLI with its skip-permissions flag so tool calls are never held for a tap. Applies to the next run."><input type="checkbox" data-appr="${esc(e.id)}" ${e.autoApprove !== false ? 'checked' : ''} /> Approve for me</label>
                   <label class="sub"><input type="checkbox" data-eng="${esc(e.id)}" ${e.enabled !== false ? 'checked' : ''} /> Enabled</label>
                 </div>
               </div>`;
@@ -166,6 +167,15 @@
         bodyEl.querySelectorAll('[data-eng]').forEach((cb) => {
           cb.onchange = async () => {
             await api(`/api/engines/${encodeURIComponent(cb.dataset.eng)}`, { method: 'PATCH', body: { enabled: cb.checked } });
+          };
+        });
+        bodyEl.querySelectorAll('[data-appr]').forEach((cb) => {
+          cb.onchange = async () => {
+            try {
+              await api(`/api/engines/${encodeURIComponent(cb.dataset.appr)}`, { method: 'PATCH', body: { autoApprove: cb.checked } });
+            } catch {
+              cb.checked = !cb.checked;
+            }
           };
         });
         bodyEl.querySelectorAll('[data-model-sel]').forEach((sel) => {

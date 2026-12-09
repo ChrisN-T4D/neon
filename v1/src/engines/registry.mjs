@@ -191,6 +191,9 @@ export class EngineRegistry {
     const eng = this.engines[id];
     if (!eng) throw new Error(`Unknown engine: ${id}`);
     if (typeof patch.enabled === 'boolean') eng.enabled = patch.enabled;
+    // "Approve for me": the runner passes its CLI's skip-permissions flag. createRunner() reads
+    // this per run, so a change applies to the next run without a restart.
+    if (typeof patch.autoApprove === 'boolean') eng.autoApprove = patch.autoApprove;
     if (typeof patch.model === 'string') {
       const m = patch.model.trim();
       if (m) eng.model = m;
