@@ -35,6 +35,7 @@ import { connect as netConnect } from 'node:net';
 const bad = (m) => Object.assign(new Error(m), { tool: true });
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const DEVICE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const ENV = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const SUBST = /^@[a-z][a-z0-9_]{0,19}$/;
 const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._:@,+=-]{0,199}$/; // a flag value or bare word: no path separator, never starts with - or +
@@ -110,6 +111,7 @@ export function createBroker({
   home = os.homedir(),
   dataDir,
   approvals = null,
+  nodeHub = null,
   fetchImpl = (...a) => fetch(...a),
   now = () => Date.now(),
   connectImpl = defaultConnect,
@@ -137,10 +139,19 @@ export function createBroker({
     for (const [k, v] of Object.entries(e.set ?? {})) if (!ENV.test(k) || typeof v !== 'string') throw new Error(`set ${k} is not valid`);
     for (const [k, v] of Object.entries(e.subst ?? {})) if (!SUBST.test(k) || !own(env, v)) throw new Error(`subst ${k} must name an env entry`);
     const projects = e.projects == null ? null : lines(e.projects).map(String);
-    const out = { name, description: String(e.description ?? ''), env, set: e.set ?? {}, subst: e.subst ?? {}, cwd: e.cwd ?? null, projects, confirm: e.confirm === true };
+    const device = e.device == null ? null : String(e.device);
+    if (device !== null && !DEVICE.test(device)) throw new Error('device must be a paired node id (lowercase letters, digits, hyphens, underscores)');
+    const out = { name, description: String(e.description ?? ''), env, set: e.set ?? {}, subst: e.subst ?? {}, cwd: e.cwd ?? null, projects, confirm: e.confirm === true, device, deviceHome: null };
     if (e.api) {
       if (e.api.kind !== 'graphql' || !/^https:\/\//.test(e.api.url ?? '') || !own(env, e.api.tokenEnv)) throw new Error('api needs kind "graphql", an https url and a tokenEnv that names an env entry');
       return { ...out, api: { kind: 'graphql', url: e.api.url, tokenEnv: e.api.tokenEnv } };
+    }
+    if (device) {
+      const h = e.deviceHome;
+      if (typeof h !== 'string' || !/^\/[A-Za-z0-9._/-]{0,200}$/.test(h) || h.split('/').includes('..')) {
+        throw new Error(`it runs on "${device}", so say that machine's home folder, like "deviceHome": "/home/you"`);
+      }
+      out.deviceHome = h.replace(/\/+$/, '') || '/';
     }
     if (!lines(e.commands).length) throw new Error('needs "commands" or "api"');
     out.tunnel = null;
@@ -295,18 +306,20 @@ export function createBroker({
   };
 
   function folder(c, ruleCwd, cwd) {
+    const h = c.deviceHome ?? home;
+    const expand = (p) => (p === '~' ? h : String(p).startsWith('~/') ? `${h}/${String(p).slice(2)}` : String(p));
     let dir;
     const fixed = ruleCwd ?? c.cwd;
     if (fixed) {
-      dir = path.posix.normalize(untilde(fixed));
-      if (cwd && path.posix.normalize(untilde(cwd)) !== dir) throw bad(`"${c.name}" always runs in ${fixed}; leave cwd out`);
+      dir = path.posix.normalize(expand(fixed));
+      if (cwd && path.posix.normalize(expand(cwd)) !== dir) throw bad(`"${c.name}" always runs in ${fixed}; leave cwd out`);
     } else {
       if (!cwd) throw bad('say which folder to run in (cwd: a project folder inside the home folder)');
-      dir = path.posix.normalize(untilde(cwd));
-      const rel = dir.startsWith(`${home}/`) ? dir.slice(home.length + 1).split('/') : null;
+      dir = path.posix.normalize(expand(cwd));
+      const rel = dir.startsWith(`${h}/`) ? dir.slice(h.length + 1).split('/') : null;
       if (!rel || rel.some((s) => !s || s.startsWith('.'))) throw bad('cwd must be a normal (not hidden) folder inside the home folder');
     }
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw bad(`there is no folder ${dir.replace(home, '~')}`);
+    if (!c.device && (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory())) throw bad(`there is no folder ${dir.replace(home, '~')}`);
     return dir;
   }
   function verifyPins(rule, dir) {
@@ -443,7 +456,22 @@ export function createBroker({
       if (tun) values.push(tun.domain);
       const argv = p.argv.map((a) => (own(p.cred.subst, a) ? env[p.cred.subst[a]] : a));
       t0 = now();
-      r = await runProcess(argv, { env: { ...p.cred.set, ...env }, cwd: p.dir, timeout });
+      if (p.cred.device) {
+        if (!nodeHub) throw bad(`credential "${p.cred.name}" runs on device "${p.cred.device}", but device dispatch is not available`);
+        try {
+          const raw = await nodeHub.call(
+            p.cred.device,
+            'run_argv',
+            { argv, env: { ...p.cred.set, ...env }, cwd: p.dir, timeout: Math.ceil(timeout / 1000) },
+            { timeoutMs: timeout + 10_000 },
+          );
+          r = raw && typeof raw === 'object' ? raw : { code: 1, stdout: '', stderr: '' };
+        } catch (e) {
+          throw bad(scrub(String(e?.message || `device "${p.cred.device}" failed`), values));
+        }
+      } else {
+        r = await runProcess(argv, { env: { ...p.cred.set, ...env }, cwd: p.dir, timeout });
+      }
     } finally {
       if (tun) tunnelClosed = (await tun.release().catch(() => ({ closed: false }))).closed && !leftoverIds().length;
     }
@@ -509,6 +537,7 @@ export function createBroker({
         name: c.name,
         description: c.description + (c.tunnel ? ' (its database connection is opened only while a command runs, then closed)' : ''),
         kind: c.api ? 'api' : 'command',
+        ...(c.device ? { device: c.device } : {}),
         folder: c.cwd ?? (c.api ? null : 'you choose (cwd)'),
         owner_approval: c.confirm ? 'every command that changes something waits for the owner to tap Approve' : 'none',
         commands: c.api ? ['use the railway_api tool (reads run; mutations follow the approval setting above)'] : c.commands.map(describeRule),

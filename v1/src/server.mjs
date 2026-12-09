@@ -84,7 +84,8 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
 
   const tokenStore = new TokenStore({ dataDir });
   const approvals = new ApprovalStore();
-  const broker = createBroker({ file: path.join(configDir, 'credentials.json'), tokenStore, dataDir, approvals });
+  const nodeHub = new NodeHub({ dataDir, neonVersion: NEON_VERSION });
+  const broker = createBroker({ file: path.join(configDir, 'credentials.json'), tokenStore, dataDir, approvals, nodeHub });
   const soulHome = new SoulHomeStore({ dataDir, configDir });
   const registry = new EngineRegistry({ configDir, localModel: cfg.neon.localModel });
   const router = new EngineRouter({ registry, defaults: cfg.neon.defaults });
@@ -94,7 +95,6 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const checklists = new ChecklistStore({ dataDir });
   const plans = new PlanStore({ dataDir });
   const jobs = new JobManager({ dataDir, projectRegistry, registry, router, mcpResolver, serverBaseUrl, tokenStore, broker });
-  const nodeHub = new NodeHub({ dataDir, neonVersion: NEON_VERSION });
   const terminals = new TerminalManager({ projectRegistry });
   const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
   const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });

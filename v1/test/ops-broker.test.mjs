@@ -255,3 +255,82 @@ test('approval store: pending expires, approved expires, wait resolves on a deci
   a.deny(z.id);
   assert.equal((await waiting).status, 'denied');
 });
+
+test('remote device credential dispatches via nodeHub run_argv, skips local cwd check, and scrubs output', async () => {
+  const calls = [];
+  const nodeHub = {
+    async call(nodeId, op, args, opts) {
+      calls.push({ nodeId, op, args, opts });
+      return { code: 0, stdout: 'uid=0(root) leaked=tok-SECRET-123456\n', stderr: '' };
+    },
+  };
+  const { broker, approvals } = setup({
+    'bad-remote': {
+      description: 'missing deviceHome', device: 'lab-host', cwd: '~',
+      env: { NEON_SUDO_PASSWORD: 'store:deploy-token' },
+      commands: [{ run: ['sudo', '-k', '-A'], tier: 'act', anyArgs: true }],
+    },
+    'host-sudo': {
+      description: 'sudo on lab-host', device: 'lab-host', deviceHome: '/home/remote-only-user', cwd: '~', confirm: true,
+      env: { NEON_SUDO_PASSWORD: 'store:deploy-token' },
+      set: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', SUDO_ASKPASS: '/usr/local/libexec/neon-askpass' },
+      commands: [{ run: ['sudo', '-k', '-A'], tier: 'act', anyArgs: true }],
+    },
+  }, { nodeHub });
+
+  const listed = broker.list(null);
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0].name, 'host-sudo');
+  assert.equal(listed.items[0].device, 'lab-host');
+  assert.equal(listed.problems.length, 1);
+  assert.match(listed.problems[0], /deviceHome/);
+
+  // anyArgs refuses flags or VAR=value before the target program
+  assert.throws(() => broker.prepare({ credential: 'host-sudo', command: 'sudo -k -A -E env' }), /must start with a program name/);
+  assert.throws(() => broker.prepare({ credential: 'host-sudo', command: 'sudo -k -A FOO=1 id' }), /must start with a program name/);
+
+  const p = broker.prepare({ credential: 'host-sudo', command: 'sudo -k -A id' });
+  assert.equal(p.dir, '/home/remote-only-user');
+  assert.equal(p.confirm, true);
+
+  const w = await broker.dispatch(p, { scope: 'main' });
+  assert.equal(w.state, 'waiting');
+  assert.equal(calls.length, 0, 'remote node is not called before approval');
+
+  approvals.approve(w.approval);
+  const r = await broker.dispatch(p, { approval: w.approval, scope: 'main', timeout: 45_000 });
+  assert.equal(r.state, 'ran');
+  assert.equal(r.ok, true);
+  assert.ok(!r.text.includes('tok-SECRET-123456') && r.text.includes('***'), r.text);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].nodeId, 'lab-host');
+  assert.equal(calls[0].op, 'run_argv');
+  assert.deepEqual(calls[0].args.argv, ['sudo', '-k', '-A', 'id']);
+  assert.equal(calls[0].args.cwd, '/home/remote-only-user');
+  assert.equal(calls[0].args.timeout, 45);
+  assert.equal(calls[0].args.env.NEON_SUDO_PASSWORD, 'tok-SECRET-123456');
+  assert.equal(calls[0].args.env.SUDO_ASKPASS, '/usr/local/libexec/neon-askpass');
+  assert.equal(calls[0].args.env.PATH, '/usr/sbin:/usr/bin:/sbin:/bin');
+});
+
+test('remote device errors are scrubbed and returned cleanly', async () => {
+  const nodeHub = {
+    async call() {
+      throw new Error('Device "lab-host" is offline (tok-SECRET-123456)');
+    },
+  };
+  const { broker } = setup({
+    'host-sudo': {
+      description: 'sudo on lab-host', device: 'lab-host', deviceHome: '/home/demo', cwd: '~', confirm: false,
+      env: { NEON_SUDO_PASSWORD: 'store:deploy-token' },
+      commands: [{ run: ['sudo', '-k', '-A'], tier: 'act', anyArgs: true }],
+    },
+  }, { nodeHub });
+
+  const p = broker.prepare({ credential: 'host-sudo', command: 'sudo -k -A id' });
+  await assert.rejects(broker.dispatch(p, {}), (err) => {
+    assert.match(err.message, /Device "lab-host" is offline/);
+    assert.ok(!err.message.includes('tok-SECRET-123456'));
+    return true;
+  });
+});
