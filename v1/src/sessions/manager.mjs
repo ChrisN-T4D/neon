@@ -1,4 +1,5 @@
 import os from 'node:os';
+import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { DATA_DIR, ensureDir, readJson, writeJsonAtomic } from '../config.mjs';
@@ -6,6 +7,8 @@ import { EventStore } from './store.mjs';
 import { makeBriefFast } from './brief.mjs';
 import { boundCatchUp, buildSystemPrompt, formatTimeLine } from './budget.mjs';
 import { extractText, publicView } from './attachments.mjs';
+import { conversationKindOf, defaultPageForKind } from './scopes.mjs';
+import { buildContinuityContext } from './continuity.mjs';
 
 const IDLE_CLOSE_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_TURNS = 40;
@@ -15,8 +18,10 @@ export class SessionManager extends EventEmitter {
   constructor({
     scopeId,
     dir,
-    page = 'chat',
+    kind = null,
+    page = null,
     project = null,
+    ownerName = null,
     registry,
     router,
     mcpResolver,
@@ -27,12 +32,15 @@ export class SessionManager extends EventEmitter {
     tokenStore = null,
     broker = null,
     attachments = null,
+    memoryClient = null,
   }) {
     super();
     this.scopeId = scopeId;
     this.dir = ensureDir(dir);
-    this.page = page;
+    this.kind = kind || conversationKindOf(scopeId) || 'chat';
+    this.page = page || defaultPageForKind(this.kind);
     this.project = project;
+    this.ownerName = ownerName;
     this.registry = registry;
     this.router = router;
     this.mcpResolver = mcpResolver;
@@ -43,6 +51,7 @@ export class SessionManager extends EventEmitter {
     this.tokenStore = tokenStore;
     this.broker = broker;
     this.attachments = attachments;
+    this.memoryClient = memoryClient;
 
     this.store = new EventStore(this.dir);
     this.statePath = path.join(this.dir, 'state.json');
@@ -77,8 +86,8 @@ export class SessionManager extends EventEmitter {
       seg: this.#newSegment(null),
       lastClosed: null,
       lastSpokeAt: null,
-      localOnly: this.page === 'writing' || Boolean(this.project?.localOnly),
-      mode: this.page === 'voice' ? 'direct_action' : 'plan_first',
+      localOnly: this.kind === 'document' || Boolean(this.project?.localOnly),
+      mode: this.kind === 'voice' || this.kind === 'money' ? 'direct_action' : 'plan_first',
       preferredEngine: 'auto',
       active: null,
       interrupted: null,
@@ -92,6 +101,7 @@ export class SessionManager extends EventEmitter {
   getState() {
     return {
       scopeId: this.scopeId,
+      kind: this.kind,
       page: this.page,
       projectId: this.project?.id || null,
       localOnly: this.state.localOnly,
@@ -107,7 +117,7 @@ export class SessionManager extends EventEmitter {
   }
 
   setPreferences({ localOnly, mode, preferredEngine } = {}) {
-    if (typeof localOnly === 'boolean' && this.page !== 'writing') {
+    if (typeof localOnly === 'boolean') {
       this.state.localOnly = localOnly;
     }
     if (mode === 'plan_first' || mode === 'direct_action') {
@@ -143,7 +153,13 @@ export class SessionManager extends EventEmitter {
     this.state.lastClosed = { id: oldSeg.id, closedAt: Date.now(), reason, brief };
     this.state.seg = this.#newSegment(brief);
     this.#saveState();
-    this.store.append({ type: 'segment_rollover', reason, segmentId: this.state.seg.id, briefText: brief.text });
+    this.store.append({
+      type: 'segment_rollover',
+      reason,
+      segmentId: this.state.seg.id,
+      briefText: brief.text,
+      ...(brief.private ? { private: true } : {}),
+    });
     this.emit('state', this.getState());
     return this.getState();
   }
@@ -408,6 +424,18 @@ export class SessionManager extends EventEmitter {
       // The project's saved tokens, as env vars for this run (values never enter the prompt)
       const runEnv = this.tokenStore?.envFor(this.project?.env) || {};
 
+      // On a fresh segment with no resumed engine thread, ask Memory for a concise request-aware continuity summary
+      let memoryContext = '';
+      if (!resumeId && seg.turns === 0 && this.memoryClient && !prep.scheduled) {
+        memoryContext = await buildContinuityContext({
+          prompt: trimmed,
+          memoryClient: this.memoryClient,
+          localModel: this.localModel,
+          project: this.project,
+          kind: this.kind,
+        });
+      }
+
       const projCtx = this.getProjectContext ? await this.getProjectContext(this.project) : { state: '', checklist: '', plan: '' };
       const systemPrompt = buildSystemPrompt({
         page: activePage,
@@ -415,6 +443,7 @@ export class SessionManager extends EventEmitter {
         project: this.project,
         engineTier: runner.tier,
         brief: runner.tier === 'local' || !seg.brief?.private ? seg.brief : null,
+        memoryContext,
         projectState: projCtx.state,
         checklist: projCtx.checklist,
         plan: projCtx.plan || '',
@@ -440,6 +469,7 @@ export class SessionManager extends EventEmitter {
         serverBaseUrl: this.serverBaseUrl,
         scopeId: this.scopeId,
         engineTier: runner.tier,
+        localOnly: effectiveLocalOnly,
       });
 
       const handle = runner.start({
@@ -579,7 +609,7 @@ export class SessionManager extends EventEmitter {
 }
 
 export class SessionHub {
-  constructor({ dataDir = DATA_DIR, registry, router, mcpResolver, localModel, serverBaseUrl, projectRegistry, getProjectContext, getSoul, tokenStore = null, broker = null, attachments = null }) {
+  constructor({ dataDir = DATA_DIR, registry, router, mcpResolver, localModel, serverBaseUrl, projectRegistry, getProjectContext, getSoul, ownerName = null, tokenStore = null, broker = null, attachments = null, memoryClient = null }) {
     this.dataDir = ensureDir(path.join(dataDir, 'sessions'));
     this.registry = registry;
     this.router = router;
@@ -589,33 +619,39 @@ export class SessionHub {
     this.projectRegistry = projectRegistry;
     this.getProjectContext = getProjectContext;
     this.getSoul = getSoul;
+    this.ownerName = ownerName;
     this.tokenStore = tokenStore;
     this.broker = broker;
     this.attachments = attachments;
+    this.memoryClient = memoryClient;
     this.sessions = new Map();
+  }
+
+  hasSession(scopeId) {
+    if (this.sessions.has(scopeId)) return true;
+    const safe = String(scopeId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return Boolean(safe && fs.existsSync(path.join(this.dataDir, safe)));
   }
 
   get(scopeId = 'main') {
     if (this.sessions.has(scopeId)) return this.sessions.get(scopeId);
 
-    let page = 'chat';
+    const kind = conversationKindOf(scopeId) || 'chat';
+    const page = defaultPageForKind(kind);
     let project = null;
-    if (scopeId.startsWith('proj-')) {
+    if (kind === 'project') {
       const pid = scopeId.slice(5);
-      page = 'projects';
       project = this.projectRegistry?.get(pid) || null;
-    } else if (scopeId === 'writing') {
-      page = 'writing';
-    } else if (scopeId === 'money') {
-      page = 'money';
     }
 
     const safe = scopeId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const mgr = new SessionManager({
       scopeId,
       dir: path.join(this.dataDir, safe),
+      kind,
       page,
       project,
+      ownerName: this.ownerName,
       registry: this.registry,
       router: this.router,
       mcpResolver: this.mcpResolver,
@@ -626,6 +662,7 @@ export class SessionHub {
       tokenStore: this.tokenStore,
       broker: this.broker,
       attachments: this.attachments,
+      memoryClient: this.memoryClient,
     });
     this.sessions.set(scopeId, mgr);
     return mgr;

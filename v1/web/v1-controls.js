@@ -13,8 +13,11 @@
   }
 
   function activeScope() {
+    if (typeof window.neonVisibleChatScope === 'function') return window.neonVisibleChatScope();
     const p = activeProject();
-    return p ? `proj-${p.id}` : 'main';
+    if (p) return `proj-${p.id}`;
+    if (location.hash.replace(/^#\/?/, '').split('?')[0] === 'money') return 'money';
+    return window.neonActiveConversation?.() || 'main';
   }
 
   async function api(url, opts = {}) {
@@ -604,6 +607,7 @@
     obs.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('hashchange', () => setTimeout(() => { closePopover(); syncBar(); }, 150));
     window.addEventListener('neon:project-changed', () => { closePopover(); syncBar(); });
+    window.addEventListener('neon:conversation-changed', () => { closePopover(); syncBar(); });
     window.addEventListener('neon:pick-updated', () => {
       updateComboLabel();
       if (popEl && !popEl.hidden) renderPopover();

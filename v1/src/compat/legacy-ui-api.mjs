@@ -3,6 +3,8 @@ import { getGitState, formatProjectStatePrompt } from '../projects/state.mjs';
 import { collectLabStatus } from '../lab/status.mjs';
 import { createQuotaCollector } from '../lab/quotas.mjs';
 import { LIMITS as attachmentLimits } from '../sessions/attachments.mjs';
+import { suggestTopic } from '../sessions/topics.mjs';
+import { documentSessionId, validateScope as defaultValidateScope } from '../sessions/scopes.mjs';
 
 function partOfDay() {
   const h = new Date().getHours();
@@ -98,6 +100,9 @@ export function createLegacyUiAdapter({
   soulHome,
   schedules = null,
   attachments = null,
+  topicStore,
+  knownDocScopes = new Set(),
+  validateScope = null,
   getWiredSession,
   sendJson,
   readJsonBody,
@@ -116,7 +121,8 @@ export function createLegacyUiAdapter({
   const jobLastState = new Map(); // jobId -> { status, step }
   const streamSeqState = new Map(); // scopeId -> { base, sub }
   const toolNamesByScope = new Map(); // scopeId -> Map<toolUseId, toolName>
-  let savedPick = { runner: 'auto', explicit: false };
+  const explicitPickByScope = new Map(); // scopeId -> boolean
+  const checkScope = validateScope || ((id) => defaultValidateScope(id, { topicStore, projectRegistry, knownDocScopes }));
 
   function nextStreamSeq(scopeId, baseSeq) {
     const base = Math.floor(Number(baseSeq) || 0);
@@ -138,6 +144,8 @@ export function createLegacyUiAdapter({
 
     const mgr = ensureHooked(scopeId);
     const now = new Date().toISOString();
+    const isPrivate = Boolean(mgr.state.localOnly || projectRegistry.get(job.projectId)?.localOnly);
+    const privacy = isPrivate ? { private: true } : {};
 
     // Status transition -> append durable message into proj-<id> chat log so both user & next turn see it
     if (!prev && job.status === 'running') {
@@ -145,6 +153,7 @@ export function createLegacyUiAdapter({
         type: 'assistant',
         engine: job.engineId,
         text: `▶ Started branch job "${job.title}" on \`${job.branch}\` (${job.engineId}). Watch live progress above.`,
+        ...privacy,
       });
       mgr.emit('event', ev);
       return;
@@ -172,6 +181,7 @@ export function createLegacyUiAdapter({
         type: 'assistant',
         engine: job.engineId,
         text: `${icon} Branch job "${job.title}" (${job.branch}) — ${job.status}: ${job.currentStep || ''}${files}${summary}${hint}`,
+        ...privacy,
       });
       mgr.emit('event', ev);
     }
@@ -243,12 +253,34 @@ export function createLegacyUiAdapter({
     return mgr;
   }
 
-  function scopeFromQuery(urlObj, body = {}) {
+  function scopeFromQuery(urlObj, body = {}, user = ownerUser) {
     const project = urlObj.searchParams.get('project') || body.project || '';
-    if (project) return `proj-${project}`;
+    if (project) {
+      if (!projectRegistry.get(project)) {
+        throw Object.assign(new Error(`Unknown project: ${project}`), { status: 404 });
+      }
+      return `proj-${project}`;
+    }
     const doc = urlObj.searchParams.get('document') || body.document?.path || '';
-    if (doc) return 'writing';
+    if (doc) {
+      const id = documentSessionId(user, doc);
+      knownDocScopes.add(id);
+      return id;
+    }
+    if (urlObj.searchParams.get('money') === '1' || body.money === true) return 'money';
+    const conversation = urlObj.searchParams.get('conversation') || body.conversation || '';
+    if (conversation) {
+      if (conversation === 'voice' || conversation === 'money') return conversation;
+      return topicStore.conversation(conversation).id;
+    }
     return 'main';
+  }
+
+  function pickForScope(scopeId) {
+    const mgr = ensureHooked(scopeId);
+    const runner = mgr.getState().preferredEngine || 'auto';
+    const explicit = explicitPickByScope.has(scopeId) ? explicitPickByScope.get(scopeId) : runner !== 'auto';
+    return { runner, explicit };
   }
 
   function buildNextPayload(pid) {
@@ -273,9 +305,10 @@ export function createLegacyUiAdapter({
     };
   }
 
-  return async function handleLegacyRoute(req, res, urlObj) {
+  return async function handleLegacyRoute(req, res, urlObj, { authUser = null } = {}) {
     const pathname = urlObj.pathname;
     const method = req.method || 'GET';
+    const currentUser = authUser?.user || ownerUser;
 
     // 1. Auth & UI Config
     if (pathname === '/auth/me' && method === 'GET') {
@@ -546,9 +579,64 @@ export function createLegacyUiAdapter({
       return true;
     }
 
+    // Topic categories organize Chat conversations; the original main history remains in General.
+    if (pathname === '/chat/topics' && method === 'GET') {
+      sendJson(res, 200, topicStore.list());
+      return true;
+    }
+    if (pathname === '/chat/topics' && method === 'POST') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { category: topicStore.createCategory(body.name) });
+      return true;
+    }
+    const topicItemMatch = pathname.match(/^\/chat\/topics\/([^/]+)$/);
+    if (topicItemMatch && topicItemMatch[1] !== 'suggest') {
+      const catId = decodeURIComponent(topicItemMatch[1]);
+      if (method === 'PATCH') {
+        const body = await readJsonBody(req);
+        sendJson(res, 200, { category: topicStore.renameCategory(catId, body.name) });
+        return true;
+      }
+      if (method === 'DELETE') {
+        sendJson(res, 200, topicStore.deleteCategory(catId));
+        return true;
+      }
+    }
+    if (pathname === '/chat/conversations' && method === 'POST') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, { conversation: topicStore.createConversation(body.categoryId) });
+      return true;
+    }
+    const convItemMatch = pathname.match(/^\/chat\/conversations\/([^/]+)$/);
+    if (convItemMatch && method === 'PATCH') {
+      const convId = decodeURIComponent(convItemMatch[1]);
+      const body = await readJsonBody(req);
+      let conversation = topicStore.conversation(convId);
+      if (typeof body.title === 'string') {
+        conversation = topicStore.renameConversation(convId, body.title);
+      }
+      if (typeof body.categoryId === 'string') {
+        conversation = topicStore.setCategory(convId, body.categoryId);
+      }
+      sendJson(res, 200, { conversation });
+      return true;
+    }
+    const categoryMatch = pathname.match(/^\/chat\/conversations\/([^/]+)\/category$/);
+    if (categoryMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { conversation: topicStore.setCategory(decodeURIComponent(categoryMatch[1]), body.categoryId) });
+      return true;
+    }
+    if (pathname === '/chat/topics/suggest' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const category = await suggestTopic(body.text, topicStore.list().categories, cfg.neon.localModel);
+      sendJson(res, 200, { category });
+      return true;
+    }
+
     // 3. Chat & Sessions contract for overlay.js
     if (pathname === '/chat/state' && method === 'GET') {
-      const scopeId = scopeFromQuery(urlObj);
+      const scopeId = scopeFromQuery(urlObj, {}, currentUser);
       const mgr = ensureHooked(scopeId);
       const st = mgr.getState();
       const runners = registry.list()
@@ -572,6 +660,7 @@ export function createLegacyUiAdapter({
       const curSpec = registry.getSpec(curId) || registry.list()[0];
       sendJson(res, 200, {
         session: scopeId,
+        kind: st.kind,
         running: st.busy,
         runner: curId,
         mode: st.mode,
@@ -589,21 +678,25 @@ export function createLegacyUiAdapter({
           class: curSpec?.tier === 'local' ? 'local' : 'cloud',
         },
         runners,
-        pick: { runner: st.preferredEngine || savedPick.runner || 'auto', explicit: st.preferredEngine !== 'auto' },
+        pick: pickForScope(scopeId),
       });
       return true;
     }
 
     if (pathname === '/chat/pick') {
       if (method === 'GET') {
-        sendJson(res, 200, { pick: savedPick });
+        const scopeId = scopeFromQuery(urlObj, {}, currentUser);
+        sendJson(res, 200, { pick: pickForScope(scopeId) });
         return true;
       }
       if (method === 'PUT') {
         const body = await readJsonBody(req);
-        savedPick = { runner: body.runner || 'auto', explicit: Boolean(body.explicit) };
-        ensureHooked('main').setPreferences({ preferredEngine: savedPick.runner });
-        sendJson(res, 200, { pick: savedPick });
+        const scopeId = scopeFromQuery(urlObj, body, currentUser);
+        const runner = body.runner || 'auto';
+        const explicit = Boolean(body.explicit);
+        explicitPickByScope.set(scopeId, explicit);
+        ensureHooked(scopeId).setPreferences({ preferredEngine: runner });
+        sendJson(res, 200, { pick: { runner, explicit } });
         return true;
       }
     }
@@ -642,12 +735,12 @@ export function createLegacyUiAdapter({
         return true;
       }
       try {
-        const scopeId = scopeFromQuery(urlObj);
+        const scopeId = scopeFromQuery(urlObj, {}, currentUser);
         const saved = attachments.save({
           bytes: Buffer.concat(chunks),
           name: urlObj.searchParams.get('name') || 'file',
           session: scopeId,
-          user: ownerUser,
+          user: currentUser,
         });
         sendJson(res, 201, saved);
       } catch (err) {
@@ -664,9 +757,16 @@ export function createLegacyUiAdapter({
       }
       const attId = decodeURIComponent(attMatch[1]);
       const m = attachments.get(attId);
-      if (!m) {
+      if (!m || (m.user && m.user !== currentUser)) {
         sendJson(res, 404, { error: 'That upload is gone.' });
         return true;
+      }
+      if (urlObj.searchParams.has('conversation') || urlObj.searchParams.has('project') || urlObj.searchParams.has('document') || urlObj.searchParams.has('money')) {
+        const expectedScope = scopeFromQuery(urlObj, {}, currentUser);
+        if (m.session !== expectedScope) {
+          sendJson(res, 404, { error: 'That upload belongs to another conversation.' });
+          return true;
+        }
       }
       if (method === 'GET') {
         const inline = m.kind === 'image';
@@ -700,7 +800,7 @@ export function createLegacyUiAdapter({
 
     if (pathname === '/chat/send' && method === 'POST') {
       const body = await readJsonBody(req);
-      const scopeId = scopeFromQuery(urlObj, body);
+      const scopeId = scopeFromQuery(urlObj, body, currentUser);
       const mgr = ensureHooked(scopeId);
       const runner = body.runner || undefined;
       const attIds = Array.isArray(body.attachments) ? body.attachments : [];
@@ -711,6 +811,7 @@ export function createLegacyUiAdapter({
         sendJson(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) });
         return true;
       }
+      if (scopeId.startsWith('chat-') && !prepared.slash) topicStore.titleFromFirstMessage(scopeId, body.text);
       const opts = { engine: runner, mode: body.mode, attachments: attIds, prepared, delivery: body.delivery };
       // A message sent during a turn is answered here. If it is refused, the running turn must not be reported as failed.
       if (!prepared.slash && mgr.getState().busy) {
@@ -738,35 +839,44 @@ export function createLegacyUiAdapter({
     }
 
     if (pathname === '/chat/cancel' && method === 'POST') {
-      const scopeId = scopeFromQuery(urlObj);
+      const scopeId = scopeFromQuery(urlObj, {}, currentUser);
       const cancelled = ensureHooked(scopeId).cancelActive();
       sendJson(res, 200, { ok: true, cancelled });
       return true;
     }
 
     if (pathname === '/chat/recover' && method === 'POST') {
-      const scopeId = scopeFromQuery(urlObj);
+      const scopeId = scopeFromQuery(urlObj, {}, currentUser);
       await ensureHooked(scopeId).closeSegment('recover');
       sendJson(res, 200, { ok: true });
       return true;
     }
 
     if (pathname === '/sessions' && method === 'GET') {
-      const main = ensureHooked('main');
-      const unread = Math.max(0, main.store.seq - (readCursors.get('main') || main.store.seq));
-      sendJson(res, 200, [{ session: 'main', unread }]);
+      const ids = [...new Set([
+        'main',
+        ...topicStore.list().conversations.map((c) => c.id),
+        'voice',
+        'money',
+      ])];
+      const list = ids.map((id) => {
+        const mgr = ensureHooked(id);
+        const cursor = readCursors.has(id) ? readCursors.get(id) : mgr.store.seq;
+        return { session: id, unread: Math.max(0, mgr.store.seq - cursor) };
+      });
+      sendJson(res, 200, list);
       return true;
     }
 
     const sessTailMatch = pathname.match(/^\/sessions\/([^/]+)\/(tail|stream|read)$/);
     if (sessTailMatch) {
-      const scopeId = decodeURIComponent(sessTailMatch[1]);
+      const scopeId = checkScope(decodeURIComponent(sessTailMatch[1]));
       const action = sessTailMatch[2];
       const mgr = ensureHooked(scopeId);
 
       if (action === 'tail' && method === 'GET') {
         const n = Math.min(500, Math.max(10, Number(urlObj.searchParams.get('n')) || 200));
-        const events = mgr.recentEvents(n).map((e) => mapStoredEvent(e, ownerUser));
+        const events = mgr.recentEvents(n).map((e) => mapStoredEvent(e, currentUser));
         sendJson(res, 200, { events });
         return true;
       }
@@ -789,7 +899,7 @@ export function createLegacyUiAdapter({
         // Replay any missed events since `since`
         if (since > 0) {
           for (const ev of mgr.store.readSince(since)) {
-            const mapped = mapStoredEvent(ev, ownerUser);
+            const mapped = mapStoredEvent(ev, currentUser);
             res.write(`event: ${mapped.type}\ndata: ${JSON.stringify(mapped)}\n\n`);
           }
         }

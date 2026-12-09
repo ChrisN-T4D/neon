@@ -403,7 +403,7 @@ export function createOpenCodeRunner(spec) {
     contextCap: spec.contextCap || 48000,
     supportsSteer: true,
 
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [] }) {
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-opencode-'));
       const configDir = path.join(tmpDir, 'opencode');
       fs.mkdirSync(configDir, { recursive: true });
@@ -455,10 +455,13 @@ export function createOpenCodeRunner(spec) {
         model: `local/${modelId}`,
         mcp,
         // There is no way to answer a question dialog from Neon: the model asks in its reply instead.
-        permission: { question: 'deny' },
+        // Outside project scopes (nativeTools === false), deny host shell/file tools while keeping MCPs available.
+        permission: nativeTools === false
+          ? { question: 'deny', bash: 'deny', edit: 'deny', write: 'deny', read: 'deny', glob: 'deny', grep: 'deny', webfetch: 'deny' }
+          : { question: 'deny' },
       };
       const ocConfigPath = path.join(configDir, 'opencode.json');
-      fs.writeFileSync(ocConfigPath, JSON.stringify(ocConfig, null, 2));
+      fs.writeFileSync(ocConfigPath, JSON.stringify(ocConfig, null, 2), { mode: 0o600 });
 
       const workdir = path.resolve(cwd || process.cwd());
       const password = crypto.randomBytes(24).toString('base64url');

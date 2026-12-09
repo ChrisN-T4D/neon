@@ -90,6 +90,7 @@ function sanitizePairName(name) {
 export function createPhoneHandler({
   phoneConfig = {},
   getWiredSession,
+  resolveScope = null,
   approvals = null,
 }) {
   const gatewayUrl = normalizeBaseUrl(
@@ -284,6 +285,17 @@ export function createPhoneHandler({
       return;
     }
 
+    let scopeId = 'voice';
+    if (body?.conversation) {
+      const requested = String(body.conversation).trim();
+      try {
+        scopeId = resolveScope ? resolveScope(requested) : requested;
+      } catch (err) {
+        sendJson(res, err.status || 400, { ok: false, error: err.message });
+        return;
+      }
+    }
+
     res.setHeader('Content-Type', 'application/x-ndjson');
     res.setHeader('Cache-Control', 'no-store');
 
@@ -305,7 +317,7 @@ export function createPhoneHandler({
     }
 
     try {
-      const session = getWiredSession('main');
+      const session = getWiredSession(scopeId);
 
       if (!session || typeof session.send !== 'function') {
         emit('error', {

@@ -4,6 +4,7 @@ const LIMITS = {
   catchUpMessageChars: 500,
   catchUpTotalChars: 3000,
   briefChars: 1000,
+  memoryContextChars: 1000,
   openQuestionsChars: 600,
   projectStateChars: 1500,
 };
@@ -62,6 +63,7 @@ export function buildSystemPrompt({
   project = null,
   engineTier = 'frontier',
   brief = null,
+  memoryContext = '',
   projectState = '',
   checklist = '',
   plan = '',
@@ -106,6 +108,10 @@ export function buildSystemPrompt({
       b += `\nOpen questions: ${brief.openQuestions.join('; ').slice(0, LIMITS.openQuestionsChars)}`;
     }
     sections.push(b);
+  }
+
+  if (memoryContext && String(memoryContext).trim()) {
+    sections.push(`MEMORY CONTINUITY (relevant to this request):\n${String(memoryContext).trim().slice(0, LIMITS.memoryContextChars)}`);
   }
 
   if (project && Array.isArray(credentialEnv) && credentialEnv.length) {

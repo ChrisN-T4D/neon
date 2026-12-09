@@ -6,7 +6,7 @@
  *                  to the configured local model via OpenCode CLI or direct OpenAI-compatible HTTP
  *  - project_plan: read/propose/update the active project's first-class Plan card (on Projects scopes)
  */
-export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, plans = null }) {
+export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, plans = null, getSoul = null }) {
   const localLabel = localModel.label || 'Local Worker';
   const baseTools = [
     {
@@ -118,6 +118,11 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
   async function runFastText(task) {
     const baseUrl = (localModel.baseUrl || 'http://127.0.0.1:11434/v1').replace(/\/$/, '');
     const model = localModel.model || 'default';
+    const soul = getSoul ? String(getSoul() || '').trim() : '';
+    const systemContent = [
+      soul,
+      'You are a concise, accurate local worker executing a delegated subtask. Return direct results without fluff.',
+    ].filter(Boolean).join('\n\n');
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 90_000);
     try {
@@ -128,7 +133,7 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
           model,
           chat_template_kwargs: { enable_thinking: false },
           messages: [
-            { role: 'system', content: 'You are a concise, accurate local worker executing a delegated subtask. Return direct results without fluff.' },
+            { role: 'system', content: systemContent },
             { role: 'user', content: task },
           ],
           temperature: 0.2,
@@ -145,10 +150,15 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
 
   async function runOpenCodeWorker(task, cwd, emitProgress) {
     const runner = registry.createRunner('opencode');
+    const soul = getSoul ? String(getSoul() || '').trim() : '';
+    const systemPrompt = [
+      soul,
+      'Execute this delegated subtask accurately inside the current repo. Do NOT create sibling repos or external worktrees. Return a concise summary of what you found or changed.',
+    ].filter(Boolean).join('\n\n');
     const run = runner.start({
       prompt: task,
       cwd: cwd || process.cwd(),
-      systemPrompt: 'Execute this delegated subtask accurately inside the current repo. Do NOT create sibling repos or external worktrees. Return a concise summary of what you found or changed.',
+      systemPrompt,
       mcpConfig: {},
     });
     let text = '';
@@ -233,8 +243,11 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
 
         if (name === 'project_plan') {
           if (!plans) return fail(-32601, 'Plan store is not enabled');
-          const pid = args.projectId || projectIdFromScope;
-          if (!pid) return fail(-32602, 'project_plan is only available inside a project scope');
+          if (!projectIdFromScope) return fail(-32602, 'project_plan is only available inside a project scope');
+          if (args.projectId && String(args.projectId) !== projectIdFromScope) {
+            return fail(-32602, 'project_plan is bound to this project scope and cannot access another project');
+          }
+          const pid = projectIdFromScope;
           const action = String(args.action || 'get');
           const mgr = sessionHub.sessions.get(scope);
           const actor = mgr?.activeRun?.engineId || 'agent';

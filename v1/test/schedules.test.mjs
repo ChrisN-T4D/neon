@@ -176,17 +176,19 @@ function writeChat(dataDir, scope, events, state = {}) {
 const turn = (ask, answer, engine = 'cloud', extra = {}) => [{ type: 'user', text: ask, ...extra }, { type: 'assistant', engine, text: answer, ...extra }];
 const registry = { getSpec: (id) => ({ tier: id === 'cloud' ? 'frontier' : 'local' }), list: () => [] };
 
-test('chat archiving leaves out private, local, scheduled and failed turns and strips credentials', async () => {
+test('chat archiving leaves out private, document, scheduled and failed turns while keeping ordinary local turns and stripping credentials', async () => {
   const dataDir = tmp();
   const fake = `sk-${'a1'.repeat(14)}`;
   writeChat(dataDir, 'main', [
     ...turn(`use ${fake} please`, 'kept answer'),
     ...turn('private question', 'x', 'cloud', { private: true }),
-    ...turn('local question', 'x', 'local'),
+    ...turn('private local question', 'x', 'local', { private: true }),
+    ...turn('ordinary local question', 'kept local answer', 'local'),
     ...turn('[Scheduled: thing] go', 'x'),
     { type: 'user', text: 'broken question' }, { type: 'assistant', engine: 'cloud', text: 'x', error: 'boom' },
   ]);
   writeChat(dataDir, 'writing', turn('writing question', 'x'));
+  writeChat(dataDir, 'doc-0123456789abcdef01234567', turn('hashed doc question', 'x'));
   writeChat(dataDir, 'proj-closed', turn('closed question', 'x'));
   writeChat(dataDir, 'other', turn('now private', 'x'), { localOnly: true });
   const projectRegistry = { get: (id) => (id === 'closed' ? { localOnly: true } : null) };
@@ -194,7 +196,8 @@ test('chat archiving leaves out private, local, scheduled and failed turns and s
   const [only, ...rest] = readTranscripts({ dataDir, projectRegistry, registry });
   assert.equal(rest.length, 0);
   assert.match(only.text, /kept answer/);
-  assert.doesNotMatch(only.text, /private question|local question|Scheduled|broken question/);
+  assert.match(only.text, /kept local answer/);
+  assert.doesNotMatch(only.text, /private question|private local question|hashed doc question|Scheduled|broken question/);
   assert.ok(!only.text.includes(fake));
   assert.equal(redact('postgres://u:hunter22hunter@db/x'), 'postgres://u:***@db/x');
 

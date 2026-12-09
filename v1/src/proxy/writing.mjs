@@ -2,6 +2,22 @@ import http from 'node:http';
 import https from 'node:https';
 import { readTokenFile } from '../config.mjs';
 
+const NEON_AUTH_COOKIES = new Set(['shell_session', 'shell_login']);
+
+export function stripNeonAuthCookies(cookieHeader) {
+  if (!cookieHeader) return '';
+  return String(cookieHeader)
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => {
+      if (!part) return false;
+      const eq = part.indexOf('=');
+      const name = (eq >= 0 ? part.slice(0, eq) : part).trim().toLowerCase();
+      return !NEON_AUTH_COOKIES.has(name);
+    })
+    .join('; ');
+}
+
 export function createServiceProxy({ writingConfig = {}, moneyConfig = {} } = {}) {
   const writingUrl = (writingConfig.url || 'http://127.0.0.1:8790').replace(/\/+$/, '');
   const graderUrl = (writingConfig.graderUrl || 'http://127.0.0.1:8096').replace(/\/+$/, '');
@@ -28,6 +44,11 @@ export function createServiceProxy({ writingConfig = {}, moneyConfig = {} } = {}
     const token = readTokenFile(writingTokenFile);
 
     const headers = { ...req.headers, host: target.host };
+    if (headers.cookie) {
+      const cleaned = stripNeonAuthCookies(headers.cookie);
+      if (cleaned) headers.cookie = cleaned;
+      else delete headers.cookie;
+    }
     if (token && !headers.authorization) {
       headers.authorization = `Bearer ${token}`;
     }

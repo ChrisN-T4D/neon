@@ -7,14 +7,22 @@ import { spawn } from 'node:child_process';
 const RATE_LIMIT_RE = /rate.?limit|quota|429|capacity|exhausted/i;
 const NON_ANSWER_STEPS = new Set(['user_input', 'system_message', 'tool', 'thinking', 'checkpoint']);
 
-// agy reads MCP servers from ~/.gemini/config/mcp_config.json (not --settings).
-// Track active runs per config path so overlapping runs merge cleanly and the
-// owner's original file is restored when the last run finishes.
+// agy reads MCP servers once at startup from ~/.gemini/config/mcp_config.json (not --settings).
+// Isolate concurrent runs per configPath by serializing the brief startup window (write -> spawn -> init)
+// so each agy process reads ONLY baseServers + its own mcpServers and never sees another scope's MCPs or tokens.
+// The owner's original file is restored when the last active run finishes.
 const mcpStateByPath = new Map();
 let mcpRunSeq = 0;
 
-function acquireMcpConfig(homeDir, mcpServers) {
-  if (!mcpServers || Object.keys(mcpServers).length === 0) return () => {};
+function prepareMcpSlot(homeDir, mcpServers) {
+  if (!mcpServers || Object.keys(mcpServers).length === 0) {
+    return {
+      needsWait: false,
+      acquire: async () => {},
+      markBooted: () => {},
+      release: () => {},
+    };
+  }
   const configDir = path.join(homeDir, '.gemini', 'config');
   const configPath = path.join(configDir, 'mcp_config.json');
   const runId = ++mcpRunSeq;
@@ -36,51 +44,78 @@ function acquireMcpConfig(homeDir, mcpServers) {
       rawOriginal = null;
       baseServers = {};
     }
-    entry = { existed, rawOriginal, baseServers, runs: new Map() };
+    entry = { existed, rawOriginal, baseServers, activeRuns: 0, bootTail: Promise.resolve(), booting: false };
     mcpStateByPath.set(configPath, entry);
   }
 
-  entry.runs.set(runId, mcpServers);
+  entry.activeRuns += 1;
 
-  const writeMerged = () => {
-    const merged = { ...entry.baseServers };
-    for (const servers of entry.runs.values()) {
-      Object.assign(merged, servers);
-    }
+  const writeOwnConfig = () => {
+    const isolated = { ...entry.baseServers, ...mcpServers };
     fs.mkdirSync(configDir, { recursive: true });
     const tmp = `${configPath}.neon1-${process.pid}-${runId}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ mcpServers: merged }, null, 2) + '\n', { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ mcpServers: isolated }, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, configPath);
   };
 
-  try {
-    writeMerged();
-  } catch {
-    // Non-fatal if home config dir is read-only; agy still runs with built-in tools.
+  let bootDone = false;
+  let resolveBoot = () => {};
+  let bootTimer = null;
+  let released = false;
+
+  const markBooted = () => {
+    if (bootDone) return;
+    bootDone = true;
+    if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
+    entry.booting = false;
+    resolveBoot();
+  };
+
+  const prevTail = entry.bootTail;
+  const needsWait = entry.booting;
+  const myBoot = new Promise((r) => { resolveBoot = r; });
+  entry.bootTail = prevTail.then(() => myBoot);
+
+  const claimSync = () => {
+    entry.booting = true;
+    try { writeOwnConfig(); } catch {}
+    bootTimer = setTimeout(markBooted, 5000);
+    bootTimer.unref?.();
+  };
+
+  if (!needsWait) {
+    claimSync();
   }
 
-  let released = false;
-  return () => {
+  const acquire = async () => {
+    if (!needsWait) return;
+    await prevTail;
+    if (released) { markBooted(); return; }
+    claimSync();
+  };
+
+  const release = () => {
     if (released) return;
     released = true;
+    markBooted();
     const current = mcpStateByPath.get(configPath);
     if (!current) return;
-    current.runs.delete(runId);
-    try {
-      if (current.runs.size > 0) {
-        writeMerged();
-      } else {
-        mcpStateByPath.delete(configPath);
+    current.activeRuns = Math.max(0, current.activeRuns - 1);
+    if (current.activeRuns === 0) {
+      mcpStateByPath.delete(configPath);
+      try {
         if (current.existed && current.rawOriginal !== null) {
           fs.writeFileSync(configPath, current.rawOriginal, { mode: 0o600 });
         } else if (!current.existed) {
           fs.rmSync(configPath, { force: true });
         }
+      } catch {
+        // Ignore cleanup errors on exit
       }
-    } catch {
-      // Ignore cleanup errors on exit
     }
   };
+
+  return { needsWait, acquire, markBooted, release };
 }
 
 function usageContextTokens(u) {
@@ -97,7 +132,7 @@ export function createAgyRunner(spec) {
     contextCap: spec.contextCap || 125000,
     supportsSteer: true,
 
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [] }) {
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-agy-'));
       const settingsFile = path.join(tmpDir, 'settings.json');
 
@@ -121,14 +156,22 @@ export function createAgyRunner(spec) {
 
       const childEnv = { ...process.env, ...env };
       const homeDir = childEnv.HOME || os.homedir();
-      const releaseMcp = acquireMcpConfig(homeDir, mcpServers);
+      const mcpSlot = prepareMcpSlot(homeDir, mcpServers);
+
+      const diskFiles = (attachments || []).filter((a) => (a.kind === 'image' || a.kind === 'pdf') && a.path);
+      const denyPerms = nativeTools === false
+        ? ['run_command', 'write_file', 'edit_file', ...(diskFiles.length ? [] : ['read_file'])]
+        : [];
 
       const args = [
         '--input-format', 'stream-json',
         '--output-format', 'stream-json',
       ];
-      if (allowPerms.length > 0) {
-        fs.writeFileSync(settingsFile, JSON.stringify({ permissions: { allow: allowPerms } }, null, 2));
+      if (allowPerms.length > 0 || denyPerms.length > 0) {
+        const permissions = {};
+        if (allowPerms.length > 0) permissions.allow = allowPerms;
+        if (denyPerms.length > 0) permissions.deny = denyPerms;
+        fs.writeFileSync(settingsFile, JSON.stringify({ permissions }, null, 2), { mode: 0o600 });
         args.push('--settings', settingsFile);
       }
       if (spec.autoApprove !== false) {
@@ -141,7 +184,6 @@ export function createAgyRunner(spec) {
         args.push('--resume', resume);
       }
 
-      const diskFiles = (attachments || []).filter((a) => (a.kind === 'image' || a.kind === 'pdf') && a.path);
       const fileNote = diskFiles.length
         ? `\n\n[Attached ${diskFiles.length === 1 ? 'file' : 'files'} on disk — call read_file on ${diskFiles.length === 1 ? 'this path' : 'these paths'} to inspect ${diskFiles.length === 1 ? 'it' : 'them'} before answering:\n${diskFiles.map((a) => `- ${a.name ? `"${a.name}": ` : ''}${a.path}`).join('\n')}]`
         : '';
@@ -151,20 +193,20 @@ export function createAgyRunner(spec) {
         ? `${systemPrompt}\n\n---\n\n${promptWithFiles}`
         : promptWithFiles;
 
-      const child = spawn(spec.bin, args, {
-        cwd: cwd || process.cwd(),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: childEnv,
-      });
-
+      let child = null;
+      let cancelled = false;
       let pendingTurns = 0;
       let spawnErr = null;
-      child.on('error', (err) => {
-        spawnErr = err;
-      });
+      let stderr = '';
+      const queuedSteers = [];
 
       const sendUserText = (text) => {
-        if (!child.stdin.writable || spawnErr) return false;
+        if (cancelled || spawnErr) return false;
+        if (!child) {
+          queuedSteers.push(String(text ?? ''));
+          return true;
+        }
+        if (!child.stdin.writable) return false;
         const msg = {
           event: 'user',
           message: { content: String(text ?? '') },
@@ -174,21 +216,33 @@ export function createAgyRunner(spec) {
         return true;
       };
 
-      // Send initial prompt and keep stdin open until the final result so steering works
-      sendUserText(fullPrompt);
+      const spawnChild = () => {
+        child = spawn(spec.bin, args, {
+          cwd: cwd || process.cwd(),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: childEnv,
+        });
+        child.on('error', (err) => {
+          spawnErr = err;
+          mcpSlot.markBooted();
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk.toString('utf8');
+        });
+        sendUserText(fullPrompt);
+        for (const extra of queuedSteers.splice(0)) sendUserText(extra);
+      };
 
-      let stderr = '';
-      child.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
-      });
+      if (!mcpSlot.needsWait) {
+        spawnChild();
+      }
 
       const cleanup = () => {
-        releaseMcp();
+        mcpSlot.release();
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
       };
 
       const events = (async function* () {
-        const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
         let threadId = resume || null;
         let lastText = '';
         let turnHasText = false;
@@ -200,6 +254,16 @@ export function createAgyRunner(spec) {
         const plainLines = [];
 
         try {
+          if (mcpSlot.needsWait) {
+            await mcpSlot.acquire();
+            if (cancelled) {
+              yield { type: 'done', threadId, text: lastText, contextTokens };
+              return;
+            }
+            spawnChild();
+          }
+
+          const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
           for await (const line of rl) {
             const trimmed = line.trim();
             if (!trimmed) continue;
@@ -222,6 +286,7 @@ export function createAgyRunner(spec) {
             }
 
             if (obj.event === 'init') {
+              mcpSlot.markBooted();
               continue;
             }
 
@@ -332,8 +397,12 @@ export function createAgyRunner(spec) {
         events,
         steer: (text) => sendUserText(text),
         cancel: () => {
-          try { child.kill('SIGTERM'); } catch {}
-          setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 2000).unref();
+          cancelled = true;
+          mcpSlot.markBooted();
+          if (child) {
+            try { child.kill('SIGTERM'); } catch {}
+            setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 2000).unref();
+          }
         },
       };
     },

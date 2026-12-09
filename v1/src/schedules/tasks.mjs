@@ -69,8 +69,10 @@ const pad = (n) => String(n).padStart(2, '0');
 const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 /**
- * The saved chats as notes, one per conversation segment. Left out: Writing and local-only projects, a chat that is in
- * Private mode now, every turn marked private, answers by a local engine, scheduled runs and failed turns.
+ * The saved chats as notes, one per conversation segment. Left out: Writing documents,
+ * local-only projects, any chat in Private mode now, every turn marked private,
+ * scheduled runs, and failed turns. Non-private turns that auto-routed to a local engine
+ * (such as Voice or quick Chat) are included so Memory holds continuity across surfaces.
  */
 export function readTranscripts({ dataDir, projectRegistry, registry, tokenStore = null, ownerName = 'Owner' }) {
   const root = path.join(dataDir, 'sessions');
@@ -79,7 +81,7 @@ export function readTranscripts({ dataDir, projectRegistry, registry, tokenStore
 
   const out = [];
   for (const scope of scopes.sort()) {
-    if (scope === 'writing') continue;
+    if (scope === 'writing' || /^doc-[0-9a-f]{24}$/.test(scope)) continue;
     if (scope.startsWith('proj-') && projectRegistry?.get(scope.slice(5))?.localOnly) continue;
     if (readJson(path.join(root, scope, 'state.json'), {})?.localOnly) continue;
 
@@ -93,7 +95,6 @@ export function readTranscripts({ dataDir, projectRegistry, registry, tokenStore
       const turns = turnsOf(events).filter(({ users, reply }) => !reply.error
         && reply.text !== '(no output)'
         && ![...users, reply].some((e) => e.private)
-        && registry.getSpec(reply.engine)?.tier === 'frontier'
         && !String(users[0].text || '').startsWith('[Scheduled:'));
       if (!turns.length) continue;
 

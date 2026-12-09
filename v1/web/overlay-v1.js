@@ -21,18 +21,32 @@
   const ENDS_THINKING = new Set(['message', 'message.delta', 'tool.call', 'run.started', 'run.finished', 'run.error']);
   const newState = () => ({ lastSeq: 0, running: false, stage: '', since: 0, userAt: 0, waiting: [], opening: false, sending: false, live: null, think: null, actGroup: null, streamedTurn: false, streamedAnyText: false, tools: new Map(), seen: new Set(), asks: new Map(), lastFace: null });
   const views = new Map();
-  function makeView(key, path, project = null) {
-    const log = el('div', { class: 'neon-log', role: 'log', 'aria-live': 'polite', 'aria-label': path ? 'Document conversation' : project ? `${project.name} conversation` : 'Conversation' });
-    const hello = el('div', { class: 'neon-empty' }, neonSprite('greet', false), el('p', { text: path ? 'This is the separate Neon chat for this document. Ask about it, or say what to change; edits stay tracked.' : 'I am here. Ask me something, or tell me what to do.' })); log.append(hello); // gone as soon as anything is said
-    if (project) hello.querySelector('p').textContent = `This is ${project.name}'s own conversation. Ask about it or say what to change; it works in ${project.home} and never mixes with your main chat.`;
-    const v = { key, path, project: project?.id ?? null, projectName: project?.name ?? null, session: path || project ? null : 'main', log, hello, s: newState(), es: null, booted: false, engine: null, draft: '', pending: [], retryAt: 0 };
+  function makeView(key, path, project = null, conversation = null) {
+    const isVoice = conversation === 'voice';
+    const isMoney = conversation === 'money';
+    const log = el('div', { class: 'neon-log', role: 'log', 'aria-live': 'polite', 'aria-label': path ? 'Document conversation' : project ? `${project.name} conversation` : isVoice ? 'Voice conversation' : isMoney ? 'Money conversation' : 'Conversation' });
+    const emptyText = path
+      ? 'This is the separate Neon chat for this document. Ask about it, or say what to change; edits stay tracked.'
+      : project
+        ? `This is ${project.name}'s own conversation. Ask about it or say what to change; it works in ${project.home} and never mixes with your main chat.`
+        : isVoice
+          ? 'This is your Phone / Voice conversation. Spoken turns appear here, and you can continue them anytime.'
+          : isMoney
+            ? 'This is your dedicated Money Matters conversation. Ask about budgets, bills, or spending pace here.'
+            : 'I am here. Ask me something, or tell me what to do.';
+    const hello = el('div', { class: 'neon-empty' }, neonSprite('greet', false), el('p', { text: emptyText })); log.append(hello); // gone as soon as anything is said
+    const initialSession = path || project ? null : (conversation || 'main');
+    const v = { key, path, project: project?.id ?? null, projectName: project?.name ?? null, conversation, session: initialSession, log, hello, s: newState(), es: null, booted: false, engine: null, pick: null, pickDirty: false, suggestion: null, draft: '', pending: [], retryAt: 0 };
     views.set(key, v); return v;
   }
   const mainView = makeView('main', null);
+  const voiceView = makeView('voice', null, null, 'voice');
+  const moneyView = makeView('money', null, null, 'money');
+  let selectedChat = mainView;
   let cur = mainView, V = mainView, forceMain = false, lastDocPath = null;
   const withView = (v, fn) => { const prev = V; V = v; try { return fn(); } finally { V = prev; } };
-  const query = (v = cur) => (v.project ? `?project=${encodeURIComponent(v.project)}` : route.query(v.path)); // '' for the main chat, ?document=<path> or ?project=<id> for the others
-  const isMain = (v) => !v.path && !v.project;
+  const query = (v = cur) => (v.project ? `?project=${encodeURIComponent(v.project)}` : v.conversation ? `?conversation=${encodeURIComponent(v.conversation)}` : route.query(v.path));
+  const isMain = (v) => !v.path && !v.project && v.conversation !== 'money';
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ open: st.open, bx: st.bx, by: st.by, x: st.x, y: st.y, w: st.w, h: st.h, runner: st.runner, explicit: st.explicit, delivery: st.delivery })); } catch {} };
 
   const pending = []; // files attached to the message being written: { name, size, kind, file, url, id, student, state: 'uploading' | 'ready' | 'failed', error }
@@ -45,6 +59,268 @@
   gear.addEventListener('click', () => window.neonSettings?.open());
   const title = el('b', { text: 'Neon' });
   const grab = el('div', { class: 'neon-grab', tabindex: '0', role: 'group', 'aria-label': 'Neon chat. Drag this bar to move the window, or use the arrow keys.' }, neonSprite(neonNow), title, el('span', { class: 'neon-sp' }), runner, gear, collapse);
+  const chatSelect = el('select', { 'aria-label': 'Chat conversation', title: 'Choose a conversation' });
+  const chatNew = el('button', { type: 'button', 'aria-label': 'New conversation', title: 'Start a new conversation in this topic', text: '+' });
+  const chatManage = el('button', { type: 'button', 'aria-label': 'Manage topics and chat', title: 'Rename chat, move category, or manage topics', text: '⋯' });
+  const chatControls = el('span', { class: 'neon-topic-controls' }, chatSelect, chatNew, chatManage);
+  grab.insertBefore(chatControls, runner);
+  document.head.append(el('style', { text: `
+    .neon-topic-controls{display:inline-flex;align-items:center;gap:3px;min-width:0}
+    .neon-topic-controls[hidden]{display:none}
+    .neon-topic-controls select{max-width:135px;min-width:70px;height:28px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);font-size:.72rem}
+    .neon-topic-controls button{height:28px;min-width:28px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);cursor:pointer}
+    @media(max-width:600px){.neon-topic-controls select{max-width:90px}}
+    .neon-topic-suggest{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:color-mix(in srgb,var(--accent,#6366f1) 12%,var(--panel));border-bottom:1px solid color-mix(in srgb,var(--accent,#6366f1) 35%,var(--line));font-size:.8rem}
+    .neon-topic-suggest[hidden]{display:none}
+    .neon-topic-suggest-a{display:inline-flex;gap:6px;flex:none}
+    .neon-topic-suggest-a .btn{min-height:28px;padding:3px 9px;font-size:.76rem}
+    .neon-topic-drawer{display:flex;flex-direction:column;gap:8px;padding:9px 10px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:.78rem}
+    .neon-topic-drawer[hidden]{display:none}
+    .neon-topic-drawer-h{font:700 .66rem var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;justify-content:space-between}
+    .neon-topic-drawer-row{display:flex;gap:5px;align-items:center}
+    .neon-topic-drawer-row input,.neon-topic-drawer-row select{flex:1 1 auto;min-width:0;height:30px;padding:0 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg);font:inherit}
+    .neon-topic-drawer-row .btn{height:30px;min-height:30px;padding:0 9px;font-size:.74rem;flex:none}
+    .neon-topic-cat-list{display:flex;flex-direction:column;gap:5px;max-height:140px;overflow:auto}
+    .neon-topic-cat-note{font-size:.7rem;color:var(--muted)}
+  ` }));
+  let topicData = { categories: [{ id: 'general', name: 'General' }], conversations: [{ id: 'main', categoryId: 'general', title: 'Original chat' }] };
+  const topicSuggestCard = el('div', { class: 'neon-topic-suggest', role: 'region', 'aria-label': 'Topic category suggestion', hidden: '' });
+  const topicDrawer = el('div', { class: 'neon-topic-drawer', role: 'region', 'aria-label': 'Manage topics and conversations', hidden: '' });
+  let topicDrawerOpen = false;
+
+  async function topicReq(url, method, body) {
+    const opts = { method, credentials: 'same-origin' };
+    if (body !== undefined) {
+      opts.headers = { 'content-type': 'application/json' };
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(url, opts);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    return data;
+  }
+
+  function renderSuggestCard() {
+    const sug = cur.suggestion;
+    if (!sug || !cur.conversation || !cur.conversation.startsWith('chat-')) {
+      topicSuggestCard.hidden = true;
+      topicSuggestCard.replaceChildren();
+      return;
+    }
+    const targetConv = cur.conversation;
+    const cat = sug.category;
+    const moveBtn = el('button', {
+      class: 'btn pri',
+      type: 'button',
+      text: cat.id ? `Move to ${cat.name}` : `Create & move`,
+      onclick: async () => {
+        moveBtn.disabled = true;
+        try {
+          const chosen = cat.id ? cat : (await topicReq('/chat/topics', 'POST', { name: cat.name })).category;
+          await topicReq(`/chat/conversations/${encodeURIComponent(targetConv)}/category`, 'POST', { categoryId: chosen.id });
+          if (views.get(targetConv)) views.get(targetConv).suggestion = null;
+          await refreshTopics();
+          renderSuggestCard();
+          note(`Moved to ${chosen.name}.`);
+        } catch (err) {
+          moveBtn.disabled = false;
+          note(err.message, true);
+        }
+      },
+    });
+    const dismissBtn = el('button', {
+      class: 'btn',
+      type: 'button',
+      text: 'Dismiss',
+      onclick: () => {
+        cur.suggestion = null;
+        renderSuggestCard();
+      },
+    });
+    topicSuggestCard.replaceChildren(
+      el('span', { text: `Put this chat in “${cat.name}”?` }),
+      el('span', { class: 'neon-topic-suggest-a' }, moveBtn, dismissBtn)
+    );
+    topicSuggestCard.hidden = false;
+  }
+
+  function renderTopicDrawer() {
+    if (!topicDrawerOpen || chatControls.hidden) {
+      topicDrawer.hidden = true;
+      return;
+    }
+    const activeId = selectedChat.conversation || 'main';
+    const activeConv = topicData.conversations.find((c) => c.id === activeId);
+    const isCustomConv = activeId.startsWith('chat-') && activeConv;
+    const customCats = topicData.categories.filter((c) => c.id !== 'general');
+
+    const closeBtn = el('button', { class: 'btn', type: 'button', text: 'Done', onclick: () => { topicDrawerOpen = false; renderTopicDrawer(); } });
+    const kids = [];
+
+    if (isCustomConv) {
+      const titleInput = el('input', { type: 'text', value: activeConv.title, maxlength: '72', 'aria-label': 'Conversation title', placeholder: 'Conversation title' });
+      const renameBtn = el('button', {
+        class: 'btn pri',
+        type: 'button',
+        text: 'Rename',
+        onclick: async () => {
+          const next = titleInput.value.trim();
+          if (!next) return;
+          renameBtn.disabled = true;
+          try {
+            await topicReq(`/chat/conversations/${encodeURIComponent(activeId)}`, 'PATCH', { title: next });
+            await refreshTopics();
+            renderTopicDrawer();
+            note('Conversation renamed.');
+          } catch (err) { note(err.message, true); } finally { renameBtn.disabled = false; }
+        },
+      });
+      const moveSel = el('select', { 'aria-label': 'Move conversation to category' }, ...topicData.categories.map((c) => el('option', { value: c.id, text: c.name })));
+      moveSel.value = activeConv.categoryId;
+      moveSel.addEventListener('change', async () => {
+        try {
+          await topicReq(`/chat/conversations/${encodeURIComponent(activeId)}/category`, 'POST', { categoryId: moveSel.value });
+          await refreshTopics();
+          renderTopicDrawer();
+          note('Conversation moved.');
+        } catch (err) { note(err.message, true); }
+      });
+      kids.push(
+        el('div', { class: 'neon-topic-drawer-h' }, el('span', { text: 'This conversation' }), closeBtn),
+        el('div', { class: 'neon-topic-drawer-row' }, titleInput, renameBtn),
+        el('div', { class: 'neon-topic-drawer-row' }, el('span', { class: 'neon-topic-cat-note', text: 'Topic:' }), moveSel)
+      );
+    } else {
+      kids.push(el('div', { class: 'neon-topic-drawer-h' }, el('span', { text: 'Topic categories' }), closeBtn));
+    }
+
+    const newCatInput = el('input', { type: 'text', maxlength: '60', 'aria-label': 'New topic category name', placeholder: 'New topic category…' });
+    const newCatBtn = el('button', {
+      class: 'btn pri',
+      type: 'button',
+      text: 'Add topic',
+      onclick: async () => {
+        const name = newCatInput.value.trim();
+        if (!name) return;
+        newCatBtn.disabled = true;
+        try {
+          const { category } = await topicReq('/chat/topics', 'POST', { name });
+          const { conversation } = await topicReq('/chat/conversations', 'POST', { categoryId: category.id });
+          newCatInput.value = '';
+          topicDrawerOpen = false;
+          await refreshTopics();
+          selectChat(conversation.id);
+          renderTopicDrawer();
+        } catch (err) { note(err.message, true); } finally { newCatBtn.disabled = false; }
+      },
+    });
+    newCatInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); newCatBtn.click(); } });
+    kids.push(
+      isCustomConv ? el('div', { class: 'neon-topic-drawer-h' }, el('span', { text: 'Topic categories' })) : null,
+      el('div', { class: 'neon-topic-drawer-row' }, newCatInput, newCatBtn)
+    );
+
+    if (customCats.length) {
+      const catList = el('div', { class: 'neon-topic-cat-list' });
+      for (const cat of customCats) {
+        const inp = el('input', { type: 'text', value: cat.name, maxlength: '60', 'aria-label': `Rename ${cat.name}` });
+        const saveCat = el('button', {
+          class: 'btn',
+          type: 'button',
+          text: 'Save',
+          onclick: async () => {
+            const next = inp.value.trim();
+            if (!next || next === cat.name) return;
+            saveCat.disabled = true;
+            try {
+              await topicReq(`/chat/topics/${encodeURIComponent(cat.id)}`, 'PATCH', { name: next });
+              await refreshTopics();
+              renderTopicDrawer();
+            } catch (err) { note(err.message, true); } finally { saveCat.disabled = false; }
+          },
+        });
+        const rmCat = el('button', {
+          class: 'btn',
+          type: 'button',
+          text: '×',
+          title: `Remove "${cat.name}" (its chats stay in General)`,
+          'aria-label': `Remove category ${cat.name}`,
+          onclick: async () => {
+            rmCat.disabled = true;
+            try {
+              await topicReq(`/chat/topics/${encodeURIComponent(cat.id)}`, 'DELETE');
+              await refreshTopics();
+              renderTopicDrawer();
+              note(`Removed "${cat.name}". Its conversations stay in General.`);
+            } catch (err) { note(err.message, true); rmCat.disabled = false; }
+          },
+        });
+        catList.append(el('div', { class: 'neon-topic-drawer-row' }, inp, saveCat, rmCat));
+      }
+      kids.push(catList, el('div', { class: 'neon-topic-cat-note', text: 'Removing a topic never deletes chats — they move back to General.' }));
+    }
+
+    topicDrawer.replaceChildren(...kids.filter(Boolean));
+    topicDrawer.hidden = false;
+  }
+
+  async function refreshTopics() {
+    const r = await fetch('/chat/topics', { credentials: 'same-origin' });
+    if (!r.ok) throw new Error('Could not load topic chats');
+    topicData = await r.json();
+    const groups = topicData.categories.map((category) => {
+      const group = el('optgroup', { label: category.name });
+      for (const c of topicData.conversations.filter((item) => item.categoryId === category.id)) group.append(el('option', { value: c.id, text: c.title }));
+      return group;
+    });
+    const voiceGroup = el('optgroup', { label: 'Phone' }, el('option', { value: 'voice', text: 'Voice' }));
+    chatSelect.replaceChildren(...groups, voiceGroup);
+    chatSelect.value = selectedChat.conversation || 'main';
+    let remembered = null;
+    try { remembered = localStorage.getItem('neon.chat.selected'); } catch {}
+    if (selectedChat === mainView && remembered && (remembered === 'voice' || topicData.conversations.some((c) => c.id === remembered))) {
+      selectChat(remembered);
+    }
+    if (topicDrawerOpen) renderTopicDrawer();
+  }
+  async function suggestCategoryFor(v, text) {
+    if (!v.conversation || !v.conversation.startsWith('chat-') || text.startsWith('/')) return;
+    const current = topicData.conversations.find((item) => item.id === v.conversation);
+    if (current?.title !== 'New chat') return;
+    await refreshTopics();
+    const { category } = await topicReq('/chat/topics/suggest', 'POST', { text });
+    if (!category?.name || category.name === 'General' || (category.id && category.id === current.categoryId)) return;
+    v.suggestion = { category };
+    if (v === cur) renderSuggestCard();
+  }
+  function selectChat(id) {
+    if (id === 'voice') {
+      selectedChat = voiceView;
+    } else {
+      const c = topicData.conversations.find((item) => item.id === id);
+      if (!c) return;
+      selectedChat = id === 'main' ? mainView : views.get(id) ?? makeView(id, null, null, id);
+    }
+    try { localStorage.setItem('neon.chat.selected', id); } catch {}
+    if (cur === mainView || cur === voiceView || cur.conversation?.startsWith('chat-')) switchTo(selectedChat);
+    chatSelect.value = id;
+    if (topicDrawerOpen) renderTopicDrawer();
+  }
+  chatSelect.addEventListener('change', () => selectChat(chatSelect.value));
+  chatNew.addEventListener('click', async () => {
+    try {
+      const current = topicData.conversations.find((c) => c.id === (selectedChat.conversation || 'main'));
+      const { conversation } = await topicReq('/chat/conversations', 'POST', { categoryId: current?.categoryId || 'general' });
+      await refreshTopics(); selectChat(conversation.id);
+    } catch (err) { note(err.message, true); }
+  });
+  chatManage.addEventListener('click', () => {
+    topicDrawerOpen = !topicDrawerOpen;
+    renderTopicDrawer();
+  });
+  window.neonActiveConversation = () => selectedChat.conversation || 'main';
+  window.neonVisibleChatScope = () => cur.session || (cur.project ? `proj-${cur.project}` : cur.conversation || 'main');
+  refreshTopics().catch(() => {});
   const ta = el('textarea', { class: 'neon-ta', rows: '1', placeholder: 'Ask, or tell it what to do…', 'aria-label': 'Message to Neon', maxlength: '8000' });
   const autoGrowTa = () => {
     ta.style.height = 'auto';
@@ -75,15 +351,29 @@
   const scopeText = el('span', { class: 'neon-scope-t' }), scopeBtn = el('button', { class: 'btn neon-scope-b', type: 'button' });
   const documentScopeLabel = el('div', { class: 'neon-status neon-scope', role: 'status', hidden: '' }, scopeText, scopeBtn);
   panel.insertBefore(documentScopeLabel, mainView.log);
+  panel.insertBefore(topicDrawer, mainView.log);
+  panel.insertBefore(topicSuggestCard, mainView.log);
   scopeBtn.addEventListener('click', () => { forceMain = !forceMain; syncView(); ta.focus(); });
-  // Keeps the visible conversation in step with the open document: called every second while the panel is open, when it opens, on focus and before every send.
+  // Keeps the visible conversation in step with the open document, project, or Money page.
   const updateDocumentScope = () => {
     const open = window.neonActiveDocument?.(), doc = open && typeof open.path === 'string' && open.path ? open : null;
     if ((doc?.path ?? null) !== lastDocPath) { lastDocPath = doc?.path ?? null; forceMain = false; } // a different document starts on its own chat
-    // The Projects tab on screen with a project open: that project's own conversation (web/projects.js), whatever document is open elsewhere.
     const proj = window.neonActiveProject?.() ?? null;
-    const sel = proj ? { key: `proj:${proj.id}`, path: null } : route.select(doc, forceMain);
-    if (sel.key !== cur.key) switchTo(views.get(sel.key) ?? makeView(sel.key, sel.path, proj));
+    const onMoney = location.hash.replace(/^#\/?/, '').split('?')[0] === 'money';
+    const sel = proj
+      ? { key: `proj:${proj.id}`, path: null }
+      : doc
+        ? route.select(doc, forceMain)
+        : onMoney
+          ? { key: 'money', path: null }
+          : { key: selectedChat.key, path: null };
+    if (sel.key === 'main') sel.key = selectedChat.key;
+    if (sel.key !== cur.key) {
+      const next = sel.key === 'money' ? moneyView : (views.get(sel.key) ?? makeView(sel.key, sel.path, proj));
+      switchTo(next);
+    }
+    chatControls.hidden = !!proj || !!cur.path || cur.conversation === 'money';
+    if (chatControls.hidden && topicDrawerOpen) { topicDrawerOpen = false; renderTopicDrawer(); }
     const name = doc?.path.split('/').pop();
     documentScopeLabel.hidden = !doc || !!proj;
     if (doc) {
@@ -108,7 +398,7 @@
     if (innerWidth - (st.x + st.w) < SNAP + EDGE) st.x = innerWidth - st.w - EDGE; if (innerHeight - (st.y + st.h) < SNAP + EDGE) st.y = innerHeight - st.h - EDGE;
   };
   let drag = null, docked = null;
-  grab.addEventListener('pointerdown', (e) => { if (docked || e.target.closest('button')) return; drag = { dx: e.clientX - st.x, dy: e.clientY - st.y }; grab.setPointerCapture(e.pointerId); grab.classList.add('drag'); });
+  grab.addEventListener('pointerdown', (e) => { if (docked || e.target.closest('button, select')) return; drag = { dx: e.clientX - st.x, dy: e.clientY - st.y }; grab.setPointerCapture(e.pointerId); grab.classList.add('drag'); });
   grab.addEventListener('pointermove', (e) => { if (!drag) return; st.x = e.clientX - drag.dx; st.y = e.clientY - drag.dy; place(); });
   grab.addEventListener('pointerup', () => { if (!drag) return; drag = null; grab.classList.remove('drag'); snap(); place(); persist(); });
   grab.addEventListener('keydown', (e) => {
@@ -292,7 +582,7 @@
   };
   // The header chip: which role, engine and model answered ("coder · OpenCode · local/deep"), coloured private or cloud. `d` is the run.started
   // data (role, engine, model, class), or the manager's current/lastRun record. It stays after the run so the header always says who answered last.
-  const idlePlaceholder = () => (cur.path ? 'Ask about this document, or say what to change…' : cur.project ? `Message ${cur.projectName} (stays in this project)…` : 'Ask, or tell it what to do…');
+  const idlePlaceholder = () => (cur.path ? 'Ask about this document, or say what to change…' : cur.project ? `Message ${cur.projectName} (stays in this project)…` : cur.conversation === 'voice' ? 'Continue your Voice conversation…' : cur.conversation === 'money' ? 'Ask about Money Matters…' : 'Ask, or tell it what to do…');
   const paintDelivery = () => {
     const queued = st.delivery === 'queue';
     deliveryBtn.hidden = !(cur.s.running && cur.engine?.d?.class === 'local');
@@ -333,35 +623,54 @@
     if (pick.selectedIndex < 0 || pick.value === '') { st.explicit = false; pick.value = st.runner; }
     window.dispatchEvent(new CustomEvent('neon:pick-updated'));
   }
-  pick.addEventListener('change', () => { st.explicit = pick.value.startsWith('engine:'); st.runner = pick.value.replace(/^engine:/, ''); persist(); hint(); pushPick(); window.dispatchEvent(new CustomEvent('neon:pick-updated')); });
-  // The pick follows the user across devices: it is saved on the server (PUT /chat/pick, chat/chat-pick.mjs) and read back when a chat loads, when Neon
-  // comes back into view, when the message box gets focus, every 30 s while the chat is open, and just before a send. So Claude, OpenCode, Private or plain
-  // Neon picked on the desktop is what the phone shows and sends, and the other way round. localStorage only paints the first frame. A change made here that
-  // has not reached the server yet (offline) is pushed on the next sync instead of being overwritten by the older shared one.
+  pick.addEventListener('change', () => {
+    st.explicit = pick.value.startsWith('engine:');
+    st.runner = pick.value.replace(/^engine:/, '');
+    cur.pick = { runner: st.runner, explicit: st.explicit };
+    persist(); hint(); pushPick(cur); window.dispatchEvent(new CustomEvent('neon:pick-updated'));
+  });
+  // Each conversation owns its own engine pick, persisted per scope via GET/PUT /chat/pick.
   const samePick = (a, b) => !!a && !!b && a.runner === b.runner && !!a.explicit === !!b.explicit;
-  const takePick = (p) => { st.serverPick = p; st.runner = p.runner; st.explicit = p.explicit; persist(); };
-  const applyPick = (p) => { // true when the shared pick changed since this device last saw it
-    if (!p || st.pickDirty || samePick(p, st.serverPick)) return false;
-    takePick(p); if (st.runners.length) fillPicker({ runners: st.runners }); hint();
+  const takePick = (p, v = cur) => {
+    v.pick = { runner: p.runner || 'auto', explicit: !!p.explicit };
+    if (v === cur) {
+      st.serverPick = v.pick;
+      st.runner = v.pick.runner;
+      st.explicit = v.pick.explicit;
+      persist();
+    }
+  };
+  const applyPick = (p, v = cur) => {
+    if (!p || v.pickDirty || samePick(p, v.pick)) return false;
+    takePick(p, v);
+    if (v === cur) {
+      if (st.runners.length) fillPicker({ runners: st.runners });
+      hint();
+    }
     return true;
   };
-  async function pushPick() {
-    st.pickDirty = true; const want = { runner: st.runner, explicit: st.explicit };
+  async function pushPick(v = cur) {
+    v.pickDirty = true;
+    const want = { runner: v.pick?.runner || st.runner || 'auto', explicit: Boolean(v.pick ? v.pick.explicit : st.explicit) };
     try {
-      const r = await api('/chat/pick', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(want) });
-      if (r.ok) { st.serverPick = (await r.json()).pick; if (samePick(want, st)) st.pickDirty = false; }
-      else if (r.status === 400 || r.status === 404) st.pickDirty = false; // refused (an engine this Neon lacks) or an older server: nothing to retry
-    } catch {} // offline: stays dirty and goes up on the next sync
+      const r = await api(`/chat/pick${query(v)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(want) });
+      if (r.ok) {
+        const savedPick = (await r.json()).pick;
+        v.pick = savedPick;
+        if (v === cur) st.serverPick = savedPick;
+        if (samePick(want, v.pick)) v.pickDirty = false;
+      } else if (r.status === 400 || r.status === 404) v.pickDirty = false;
+    } catch {}
   }
   let pickSync = null;
-  const syncPick = () => pickSync ??= (async () => {
-    if (st.pickDirty) return pushPick();
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 2500); // a slow server never holds up a send for long
+  const syncPick = (v = cur) => pickSync ??= (async () => {
+    if (v.pickDirty) return pushPick(v);
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 2500);
     try {
-      const r = await api('/chat/pick', { signal: ctl.signal }); if (!r.ok) return;
+      const r = await api(`/chat/pick${query(v)}`, { signal: ctl.signal }); if (!r.ok) return;
       const { pick: p } = await r.json();
-      if (!p) return pushPick(); // nothing shared yet: this device's pick becomes the shared one
-      if (applyPick(p)) note(`Now answering: ${pick.selectedOptions[0]?.text ?? 'Neon'} (picked on another device).`);
+      if (!p) return pushPick(v);
+      if (applyPick(p, v) && v === cur) note(`Now answering: ${pick.selectedOptions[0]?.text ?? 'Neon'} (picked on another device).`);
     } catch {} finally { clearTimeout(t); }
   })().finally(() => { pickSync = null; });
   // Running state belongs to the conversation: Stop, the working note and Neon's face follow the one on screen only.
@@ -467,7 +776,7 @@
           try {
             const r = await api(`/chat/recover${query(view)}`, { method: 'POST' }); const j = await r.json(); // this conversation's own fresh start (a document's, or the main chat's)
             if (!r.ok) throw new Error(j.error || 'Could not start fresh.');
-            note('Fresh conversation ready. Your visible history is kept.');
+            note('Fresh segment ready. Your visible history is kept.');
           } catch (e) { note(e.message, true); }
           finally { this.disabled = false; }
         } }));
@@ -488,7 +797,7 @@
       case 'session.segment':
         if (d.action === 'student') add(el('p', { class: 'sub', text: d.student ? 'This segment is marked private: only the private model answers it, and cloud assistants never see it. /student off to undo.' : 'Private mark removed from this segment.' }));
         if (d.action === 'start' && (d.previous || d.gapSeconds)) {
-          const det = el('details', { class: 'neon-seg' }, el('summary', { text: `New session${d.gapSeconds ? ` · last spoke ${human(d.gapSeconds)}` : ''}` }), d.brief ? el('p', { text: d.brief.text }) : null,
+          const det = el('details', { class: 'neon-seg' }, el('summary', { text: `New segment${d.gapSeconds ? ` · last spoke ${human(d.gapSeconds)}` : ''}` }), d.brief ? el('p', { text: d.brief.text }) : null,
             d.brief?.openQuestions?.length ? el('p', { class: 'sub', text: `Open: ${d.brief.openQuestions.join(' · ')}` }) : null);
           add(det);
         }
@@ -568,21 +877,30 @@
   // The unread badge and read cursor are the main chat's; a document session marks itself read while it is the one on screen.
   const markRead = () => { clearTimeout(readTimer); readTimer = setTimeout(async () => { const v = cur; if (panel.hidden || document.hidden || !v.s.lastSeq || !v.session) return; try { const r = await api(`/sessions/${encodeURIComponent(v.session)}/read`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ upTo: v.s.lastSeq }) }); if (r.ok && !v.path) setBadge((await r.json()).unread); } catch {} }, 400); };
   const setBadge = (n) => { badge.textContent = n > 9 ? '9+' : String(n); badge.hidden = !n; bubble.setAttribute('aria-label', n ? `Open Neon chat, ${n} unread` : 'Open Neon chat'); };
-  const refreshBadge = async () => { try { const r = await api('/sessions'); if (r.ok) setBadge((await r.json()).find((s) => s.session === 'main')?.unread ?? 0); } catch {} };
+  const refreshBadge = async () => {
+    try {
+      const r = await api('/sessions');
+      if (!r.ok) return;
+      const list = await r.json();
+      const total = list.reduce((sum, s) => sum + (Number(s.unread) || 0), 0);
+      setBadge(total);
+    } catch {}
+  };
 
-  // Loads one conversation (its server state, then its recent events) and follows its stream. The main chat boots at once; a document's the first time it is shown.
+  // Loads one conversation (its server state, then its recent events) and follows its stream.
   async function bootView(v) {
     if (v.booted || Date.now() < v.retryAt) return;
     v.booted = true;
     v.s.opening = true; if (v === cur) paintProgress();
     try {
       const sr = await api(`/chat/state${query(v)}`); if (!sr.ok) throw new Error((await sr.json().catch(() => ({}))).error || `failed (${sr.status})`);
-      const cs = await sr.json(); v.session = cs.session ?? 'main';
+      const cs = await sr.json(); v.session = cs.session ?? v.session ?? 'main';
+      if (v === cur) window.dispatchEvent(new CustomEvent('neon:conversation-changed', { detail: { scope: v.session } }));
       const r = await api(`/sessions/${encodeURIComponent(v.session)}/tail?n=500`); if (!r.ok) throw new Error(`failed (${r.status})`);
       const { events } = await r.json(); for (const e of events) renderTo(v, e);
-      if (cs.pick && !st.pickDirty) takePick(cs.pick); // the pick shared by all devices wins over this browser's saved one
-      fillPicker(cs);
-      if ('pick' in cs && !cs.pick && isMain(v)) pushPick(); // nothing shared yet: this device's pick becomes the shared one
+      if (cs.pick && !v.pickDirty) takePick(cs.pick, v);
+      if (v === cur) fillPicker(cs);
+      else if (cs.runners?.length && !st.runners.length) st.runners = cs.runners;
       withView(v, () => { setRunning(!!cs.running); if (cs.running && cs.runner) showEngine(cs.runner, cs.current ?? {}); else if (cs.lastRun?.runner) showEngine(cs.lastRun.runner, cs.lastRun); });
       scrollEnd(v);
       v.s.opening = false; if (v === cur) paintProgress();
@@ -606,28 +924,34 @@
       });
     }
   }
-  // Puts another conversation on screen: its own log, running state, header chip, draft and files; the one it replaces keeps its own.
+  // Puts another conversation on screen: its own log, running state, header chip, engine pick, suggestion card, draft and files.
   function switchTo(v) {
     if (v === cur) return;
     cur.draft = ta.value; cur.pending = pending.splice(0);
     panel.replaceChild(v.log, cur.log); cur = v;
     ta.value = v.draft; pending.push(...v.pending); v.pending = [];
-    title.textContent = v.path ? 'Neon · Document' : v.project ? `Neon · ${v.projectName}` : 'Neon'; panel.setAttribute('aria-label', v.path ? 'Neon document chat' : v.project ? `Neon chat for ${v.projectName}` : 'Neon chat');
-    renderChips(); paintEngine(); paintRunning();
+    if (v.pick) {
+      st.serverPick = v.pick; st.runner = v.pick.runner; st.explicit = v.pick.explicit;
+      if (st.runners.length) fillPicker({ runners: st.runners });
+    }
+    title.textContent = v.path ? 'Neon · Document' : v.project ? `Neon · ${v.projectName}` : v.conversation === 'voice' ? 'Neon · Voice' : v.conversation === 'money' ? 'Neon · Money' : 'Neon';
+    panel.setAttribute('aria-label', v.path ? 'Neon document chat' : v.project ? `Neon chat for ${v.projectName}` : v.conversation === 'voice' ? 'Neon voice chat' : v.conversation === 'money' ? 'Neon money chat' : 'Neon chat');
+    renderChips(); renderSuggestCard(); paintEngine(); paintRunning();
     if (v.booted) scrollEnd(v); else bootView(v);
+    window.dispatchEvent(new CustomEvent('neon:conversation-changed', { detail: { scope: v.session } }));
     markRead();
   }
 
   // ---- attachments: the paperclip, drag and drop onto the panel, and paste (a screenshot from the clipboard). Each file uploads at once, so a refused
   // one (wrong type, too big) says so right on its chip. Any engine may see a file unless the user presses its label to keep it private.
   const MAX_FILES = 6, kb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
-  const drop = (p) => { if (p.url) URL.revokeObjectURL(p.url); if (p.id && p.state === 'ready' && !p.sent) api(`/chat/attachment/${p.id}`, { method: 'DELETE' }).catch(() => {}); };
+  const drop = (p) => { if (p.url) URL.revokeObjectURL(p.url); if (p.id && p.state === 'ready' && !p.sent) api(`/chat/attachment/${p.id}${query(p.view || cur)}`, { method: 'DELETE' }).catch(() => {}); };
   function chip(p) {
     const rm = el('button', { class: 'neon-chip-x', type: 'button', 'aria-label': `Remove ${p.name}`, title: 'Remove', text: '×', onclick: () => { drop(p); pending.splice(pending.indexOf(p), 1); renderChips(); ta.focus(); } });
     const mark = p.state === 'ready' ? el('button', { class: `neon-chip-p${p.student ? '' : ' open'}`, type: 'button', 'aria-pressed': String(!p.student), text: p.student ? 'Private only' : 'Any engine',
       title: p.student ? 'Only the private model can see this file. Press to let any engine see it.' : 'Any engine can see this file. Press to keep it to the private model.',
       onclick: async (ev) => { const b = ev.currentTarget, want = !p.student; b.disabled = true;
-        try { const r = await api(`/chat/attachment/${p.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ student: want }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `failed (${r.status})`); p.student = want; renderChips(); }
+        try { const r = await api(`/chat/attachment/${p.id}${query(p.view || cur)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ student: want }) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `failed (${r.status})`); p.student = want; renderChips(); }
         catch (err) { b.disabled = false; note(`Could not change "${p.name}": ${err.message}`, true); } } }) : null;
     return el('span', { class: `neon-chip ${p.state}`, title: p.name },
       p.url ? el('img', { class: 'neon-chip-t', src: p.url, alt: '' }) : el('span', { class: 'neon-chip-t ico', 'aria-hidden': 'true', text: p.kind === 'pdf' ? '📕' : '📄' }),
@@ -635,21 +959,22 @@
       el('span', { class: 'neon-chip-m', role: p.state === 'failed' ? 'alert' : null, text: p.state === 'uploading' ? 'uploading…' : p.state === 'failed' ? p.error : kb(p.size) }), mark, rm);
   }
   function renderChips() { chips.replaceChildren(...pending.map(chip)); chips.hidden = !pending.length; if (!pending.some((p) => p.state === 'failed')) hint(); }
-  async function upload(p) { // the file belongs to the conversation it is attached in (query() is the one on screen)
+  async function upload(p) { // the file belongs to the conversation it is attached in
+    const targetView = p.view || cur;
     try {
-      const r = await api(`/chat/upload?name=${encodeURIComponent(p.name)}${query().replace('?', '&')}`, { method: 'POST', headers: { 'content-type': p.file.type || 'application/octet-stream' }, body: p.file });
+      const r = await api(`/chat/upload?name=${encodeURIComponent(p.name)}${query(targetView).replace('?', '&')}`, { method: 'POST', headers: { 'content-type': p.file.type || 'application/octet-stream' }, body: p.file });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `upload failed (${r.status})`);
       Object.assign(p, { id: j.id, kind: j.kind, size: j.size, student: j.student === true, state: 'ready', file: null });
-    } catch (err) { Object.assign(p, { state: 'failed', error: err.message || 'upload failed' }); note(`Could not attach "${p.name}": ${p.error}`, true); }
-    renderChips();
+    } catch (err) { Object.assign(p, { state: 'failed', error: err.message || 'upload failed' }); if (targetView === cur) note(`Could not attach "${p.name}": ${p.error}`, true); }
+    if (targetView === cur) renderChips();
   }
   function addFiles(list) {
     const files = [...list].filter((f) => f && f.size !== undefined);
     for (const f of files) {
       if (pending.length >= MAX_FILES) { note(`At most ${MAX_FILES} files per message.`, true); break; }
       const name = f.name || (f.type.startsWith('image/') ? 'pasted-image.png' : 'file');
-      const p = { name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.docx$/i.test(name) ? 'docx' : 'text', file: f, student: false, state: 'uploading' };
+      const p = { name, size: f.size, kind: f.type.startsWith('image/') ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.docx$/i.test(name) ? 'docx' : 'text', file: f, view: cur, student: false, state: 'uploading' };
       if (p.kind === 'image') p.url = URL.createObjectURL(f);
       pending.push(p); upload(p);
     }
@@ -678,11 +1003,11 @@
     await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
     const isAuth = /^\/authorize(\s|$)/i.test(text); // the admin code line: the shell handles it and never forwards it; it is cleared from the box whatever the answer
     try {
-      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, delivery: st.delivery, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}) }) });
+      const r = await api('/chat/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, runner: st.runner, delivery: st.delivery, attachments: pending.map((p) => p.id), clientContext: window.neonClientContext?.(), ...(doc ? { document: doc } : {}), ...(v.project ? { project: v.project } : {}), ...(v.conversation ? { conversation: v.conversation } : {}) }) });
       const j = await r.json().catch(() => ({}));
       awaitingRun = r.ok && !text.startsWith('/') && j.handled !== 'override' && !j.steered;
       if (isAuth) { if (cur === v) { ta.value = ''; autoGrowTa(); hint(); } else v.draft = ''; note(r.ok ? j.text || 'Authorized.' : j.error || `Could not authorize (${r.status})`, !r.ok); window.neonElevation?.refresh?.(); return; }
-      if (r.ok) { if (cur === v) { ta.value = ''; autoGrowTa(); for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); if (j.steered) note(j.delivery === 'queue' ? 'Queued. It will be read when this turn ends.' : 'Added. It will be read after the current step.'); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
+      if (r.ok) { if (cur === v) { ta.value = ''; autoGrowTa(); for (const p of pending.splice(0)) { p.sent = true; drop(p); } renderChips(); hint(); if (j.handled === 'override') note(j.text); if (j.steered) note(j.delivery === 'queue' ? 'Queued. It will be read when this turn ends.' : 'Added. It will be read after the current step.'); } else { v.draft = ''; for (const p of v.pending.splice(0)) { p.sent = true; drop(p); } } suggestCategoryFor(v, text).catch(() => {}); } else note(j.error || `Could not send (${r.status})`, true); // files stay on their chips so nothing is lost
     } catch (err) { note(`Could not send: ${err.message}`, true); } finally { send.disabled = false; if (!awaitingRun) v.s.sending = false; else setTimeout(() => { v.s.sending = false; paintProgress(); }, 30000); paintProgress(); ta.focus(); }
   });
   // Phone: a tap on a button must not pull focus off the message box. Otherwise the first tap on Send only dismisses the keyboard (the
@@ -739,6 +1064,9 @@
     },
     openMainChat(draft = '', opts = {}) {
       const clean = typeof draft === 'string' ? draft.trim() : '';
+      selectedChat = mainView;
+      chatSelect.value = 'main';
+      try { localStorage.setItem('neon.chat.selected', 'main'); } catch {}
       if (location.hash === '#/chat') {
         forceMain = true;
         switchTo(mainView);
@@ -767,6 +1095,9 @@
     referenceCard(text) {
       if (typeof text !== 'string' || text.length > 2000) return;
       forceMain = true;
+      selectedChat = mainView;
+      chatSelect.value = 'main';
+      try { localStorage.setItem('neon.chat.selected', 'main'); } catch {}
       switchTo(mainView); // saves the document conversation's draft and attachments
       const url = text.split('\n').at(-1);
       if (!ta.value.includes(url)) {

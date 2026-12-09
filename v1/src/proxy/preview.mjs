@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import { stripNeonAuthCookies } from './writing.mjs';
 
 function stripFrameAncestors(csp) {
   if (!csp) return '';
@@ -127,6 +128,11 @@ export function createPreviewProxy({ projectRegistry }) {
     const headers = { ...req.headers };
     headers.host = targetUrl.host;
     headers['accept-encoding'] = 'identity';
+    if (headers.cookie) {
+      const cleaned = stripNeonAuthCookies(headers.cookie);
+      if (cleaned) headers.cookie = cleaned;
+      else delete headers.cookie;
+    }
     if (headers.origin) headers.origin = targetUrl.origin;
     if (headers.referer) {
       try {
@@ -214,7 +220,15 @@ export function createPreviewProxy({ projectRegistry }) {
     const upstream = net.connect(port, targetUrl.hostname, () => {
       const pathAndQuery = `${targetUrl.pathname}${targetUrl.search || ''}`;
       const headerLines = Object.entries(req.headers)
-        .map(([k, v]) => `${k}: ${k.toLowerCase() === 'host' ? targetUrl.host : v}`)
+        .flatMap(([k, v]) => {
+          const lower = k.toLowerCase();
+          if (lower === 'host') return [`${k}: ${targetUrl.host}`];
+          if (lower === 'cookie') {
+            const cleaned = stripNeonAuthCookies(v);
+            return cleaned ? [`${k}: ${cleaned}`] : [];
+          }
+          return [`${k}: ${v}`];
+        })
         .join('\r\n');
       upstream.write(`${req.method} ${pathAndQuery} HTTP/${req.httpVersion}\r\n${headerLines}\r\n\r\n`);
       if (head && head.length) upstream.write(head);

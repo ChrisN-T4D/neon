@@ -9,6 +9,8 @@ import { createCoreMcpHandler } from './mcp/core-server.mjs';
 import { createRelayMcpHandler } from './mcp/relay.mjs';
 import { MemoryClient } from './mcp/memory-client.mjs';
 import { SessionHub } from './sessions/manager.mjs';
+import { TopicStore } from './sessions/topics.mjs';
+import { validateScope } from './sessions/scopes.mjs';
 import { AttachmentStore } from './sessions/attachments.mjs';
 import { ProjectRegistry } from './projects/registry.mjs';
 import { getGitState, formatProjectStatePrompt } from './projects/state.mjs';
@@ -93,9 +95,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const mcpResolver = new McpResolver({ configDir, tokenStore });
   const memoryClient = new MemoryClient(cfg.neon.memory);
   const projectRegistry = new ProjectRegistry({ configDir });
+  const topicStore = new TopicStore({ dataDir });
+  const knownDocScopes = new Set();
   const checklists = new ChecklistStore({ dataDir });
   const plans = new PlanStore({ dataDir });
-  const jobs = new JobManager({ dataDir, projectRegistry, registry, router, mcpResolver, serverBaseUrl, tokenStore, broker });
+  const renderSoul = () => soulHome.renderSoul(cfg.neon.owner?.name);
+  const jobs = new JobManager({ dataDir, projectRegistry, registry, router, mcpResolver, serverBaseUrl, tokenStore, broker, getSoul: renderSoul });
   const terminals = new TerminalManager({ projectRegistry });
   const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
   const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });
@@ -117,7 +122,9 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     localModel: cfg.neon.localModel,
     serverBaseUrl,
     projectRegistry,
-    getSoul: () => soulHome.renderSoul(cfg.neon.owner?.name),
+    ownerName: cfg.neon.owner?.name || cfg.neon.owner?.user || null,
+    memoryClient,
+    getSoul: renderSoul,
     getProjectContext: async (project) => {
       if (!project) return { state: '', checklist: '', plan: '' };
       const gitState = getGitState(project.path);
@@ -136,6 +143,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     registry,
     localModel: cfg.neon.localModel,
     plans,
+    getSoul: renderSoul,
   });
 
   // SSE fanout for live desktop + mobile updates
@@ -159,9 +167,17 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     return mgr;
   };
 
+  const checkScope = (scopeId) => validateScope(scopeId, {
+    topicStore,
+    projectRegistry,
+    knownDocScopes,
+    hasSession: (id) => sessionHub.hasSession(id),
+  });
+
   const phoneHandler = createPhoneHandler({
     phoneConfig: cfg.neon.phone,
     getWiredSession,
+    resolveScope: checkScope,
     approvals,
   });
 
@@ -212,6 +228,9 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     soulHome,
     schedules,
     attachments,
+    topicStore,
+    knownDocScopes,
+    validateScope: checkScope,
     getWiredSession,
     sendJson,
     readJsonBody,
@@ -307,8 +326,9 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       }
 
       // Browser authentication gate (when Authelia OIDC is enabled): sign in before seeing Neon
+      let authUser = null;
       if (oidc) {
-        const authUser = oidc.userFrom(req);
+        authUser = oidc.userFrom(req);
         if (!authUser) {
           const wantsHtml = method === 'GET' && String(req.headers.accept || '').includes('text/html');
           if (wantsHtml) {
@@ -344,8 +364,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
 
       const termKeyMatch = pathname.match(/^\/api\/terminal\/([^/]+)\/keys$/);
       if (termKeyMatch && method === 'POST') {
+        const key = decodeURIComponent(termKeyMatch[1]);
+        if (key !== 'main' && !projectRegistry.get(key)) {
+          return sendJson(res, 404, { error: `Unknown project terminal: ${key}` });
+        }
         const body = await readJsonBody(req);
-        const out = await terminals.sendKeys(decodeURIComponent(termKeyMatch[1]), body);
+        const out = await terminals.sendKeys(key, body);
         return sendJson(res, 200, out);
       }
 
@@ -604,7 +628,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       // Sessions API
       const sessMatch = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(send|prefs|cancel|new))?$/);
       if (sessMatch) {
-        const scopeId = decodeURIComponent(sessMatch[1]);
+        const scopeId = checkScope(decodeURIComponent(sessMatch[1]));
         const action = sessMatch[2] || '';
         const mgr = getWiredSession(scopeId);
 
@@ -616,6 +640,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
               serverBaseUrl,
               scopeId,
               engineTier: mgr.state.localOnly ? 'local' : 'frontier',
+              localOnly: mgr.state.localOnly,
             })
           );
           return sendJson(res, 200, {
@@ -673,9 +698,13 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         if (!sub && method === 'PATCH') {
           const body = await readJsonBody(req);
           const updated = projectRegistry.update(pid, body);
-          // Refresh cached session project reference if loaded
+          // Refresh cached session project reference and sync localOnly default if loaded
           if (sessionHub.sessions.has(`proj-${pid}`)) {
-            sessionHub.sessions.get(`proj-${pid}`).project = updated;
+            const projMgr = sessionHub.sessions.get(`proj-${pid}`);
+            projMgr.project = updated;
+            if (typeof body.localOnly === 'boolean') {
+              projMgr.setPreferences({ localOnly: updated.localOnly });
+            }
           }
           return sendJson(res, 200, { project: updated });
         }
@@ -795,7 +824,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       }
 
       // Legacy Neon UI compatibility routes (/auth/me, /home, /chat/*, /sessions/*, /projects*, /pipeline/jobs*)
-      if (await handleLegacyUi(req, res, urlObj)) {
+      if (await handleLegacyUi(req, res, urlObj, { authUser })) {
         return;
       }
 
@@ -866,7 +895,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, { error: err.message });
+      sendJson(res, err.status || 500, { error: err.message });
     }
   });
 

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
@@ -27,7 +28,7 @@ function slugify(text) {
  * NEVER creates side repos, sibling folders, or external worktrees.
  */
 export class JobManager extends EventEmitter {
-  constructor({ dataDir = DATA_DIR, projectRegistry, registry, router, mcpResolver, serverBaseUrl = 'http://127.0.0.1:8900', tokenStore = null, broker = null }) {
+  constructor({ dataDir = DATA_DIR, projectRegistry, registry, router, mcpResolver, serverBaseUrl = 'http://127.0.0.1:8900', tokenStore = null, broker = null, getSoul = null }) {
     super();
     this.dir = ensureDir(path.join(dataDir, 'jobs'));
     this.projectRegistry = projectRegistry;
@@ -36,8 +37,33 @@ export class JobManager extends EventEmitter {
     this.mcpResolver = mcpResolver;
     this.tokenStore = tokenStore;
     this.broker = broker;
+    this.getSoul = getSoul;
     this.serverBaseUrl = serverBaseUrl;
     this.running = new Map(); // jobId -> { cancel }
+    this.#reconcileOrphanedJobs();
+  }
+
+  /** On startup no child processes from a prior Neon process exist; release any stuck 'running' jobs. */
+  #reconcileOrphanedJobs() {
+    let files = [];
+    try { files = fs.readdirSync(this.dir).filter((f) => f.endsWith('.json')); } catch { return; }
+    const now = new Date().toISOString();
+    for (const f of files) {
+      const full = path.join(this.dir, f);
+      const data = readJson(full, { jobs: [] });
+      if (!Array.isArray(data.jobs)) continue;
+      let changed = false;
+      for (const job of data.jobs) {
+        if (job && job.status === 'running') {
+          job.status = 'failed';
+          job.error = 'Interrupted by server restart';
+          job.currentStep = 'Interrupted by server restart';
+          job.finishedAt = now;
+          changed = true;
+        }
+      }
+      if (changed) writeJsonAtomic(full, { jobs: data.jobs.slice(0, 50) });
+    }
   }
 
   #file(projectId) {
@@ -147,9 +173,12 @@ export class JobManager extends EventEmitter {
       serverBaseUrl: this.serverBaseUrl,
       scopeId: `proj-${project.id}`,
       engineTier: runner.tier,
+      localOnly: Boolean(project.localOnly),
     });
 
+    const soul = this.getSoul ? String(this.getSoul() || '').trim() : '';
     const systemPrompt = [
+      ...(soul ? [soul, ''] : []),
       `You are executing an approved Neon 1.0 branch job on project "${project.name}" (${project.path}).`,
       `Current git branch: ${job.branch} (base: ${job.baseBranch}).`,
       'STRICT RULES:',

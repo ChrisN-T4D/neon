@@ -45,6 +45,81 @@ export class MemoryClient {
     return r.ok ? [...r.text.matchAll(/^\S+\s+\[[^\]]*\]\s+(.+)$/gm)].map((m) => m[1]) : [];
   }
 
+  /** Read-only search over approved knowledge and non-private archives via qmd MCP. */
+  async search(query, { limit = 5, minScore = 0.15, timeoutMs = 2500 } = {}) {
+    const clean = String(query || '').trim().slice(0, 400);
+    if (!clean || !this.qmdUrl) return { ok: false, text: '', error: 'empty query' };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const lexTerms = clean
+        .replace(/[^\p{L}\p{N}\s_-]+/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter((w) => w.length >= 3)
+        .slice(0, 10)
+        .join(' ');
+      const searches = [];
+      if (lexTerms) searches.push({ type: 'lex', query: lexTerms });
+      searches.push({ type: 'vec', query: clean });
+
+      const res = await fetch(this.qmdUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'query',
+            arguments: {
+              searches,
+              limit,
+              minScore,
+              rerank: false,
+            },
+          },
+        }),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) return { ok: false, text: '', error: `HTTP ${res.status}` };
+      const raw = await res.text();
+      let data = null;
+      const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+      if (ctype.includes('text/event-stream')) {
+        const dataLines = raw
+          .split('\n')
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trim())
+          .filter(Boolean);
+        for (let i = dataLines.length - 1; i >= 0; i--) {
+          try {
+            const parsed = JSON.parse(dataLines[i]);
+            if (parsed && (parsed.result || parsed.error)) { data = parsed; break; }
+          } catch {}
+        }
+      } else {
+        try { data = JSON.parse(raw); } catch {}
+      }
+      if (!data || data.error || data.result?.isError) {
+        return { ok: false, text: '', error: data?.error?.message || 'search error' };
+      }
+      const text = (Array.isArray(data.result?.content) ? data.result.content : [])
+        .filter((c) => c?.type === 'text' && c.text)
+        .map((c) => c.text)
+        .join('\n')
+        .trim();
+      return { ok: true, text };
+    } catch (err) {
+      return { ok: false, text: '', error: err.message };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async curator(op, payload = {}, timeoutMs = 5000) {
     const token = readTokenFile(this.curatorTokenFile);
     const ctrl = new AbortController();

@@ -32,14 +32,15 @@ export class EngineRouter {
 
   /**
    * Local-first 2-tier quota-aware auto-routing:
-   * - Hard localOnly / writing -> local engine (opencode)
+   * - Active localOnly -> local engine (opencode)
    * - Explicit manual engine pick -> honored directly (unless localOnly forces local)
+   * - Writing (auto) -> defaults to local engine unless owner explicitly picked another
    * - Voice -> local-first unless user asks for deep/claude/antigravity
    * - Chat & Projects/Jobs (auto) -> routes mechanical/grunt/quick tasks straight to local engine,
    *   reserving Frontier (Claude / Antigravity) for architecture, brainstorming/grilling, debugging, and complex builds.
    */
   pick({ requested = 'auto', page = 'chat', localOnly = false, prompt = '' } = {}) {
-    if (localOnly || page === 'writing') {
+    if (localOnly) {
       return { engineId: this.localEngine, reason: 'local_only' };
     }
 
@@ -50,6 +51,10 @@ export class EngineRouter {
       if (this.registry.getSpec(requested)) {
         return { engineId: requested, reason: 'manual' };
       }
+    }
+
+    if (page === 'writing') {
+      return { engineId: this.localEngine, reason: 'writing_local_default' };
     }
 
     const text = String(prompt || '').trim();
