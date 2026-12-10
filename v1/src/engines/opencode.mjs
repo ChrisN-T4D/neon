@@ -454,11 +454,22 @@ export function createOpenCodeRunner(spec) {
         },
         model: `local/${modelId}`,
         mcp,
+        // Ordinary chat should answer directly and avoid retrying a failed tool indefinitely.
+        ...(nativeTools === false ? {
+          agents: {
+            build: {
+              mode: 'primary',
+              system: 'Answer the user directly. Use the supplied MCP tools only when needed. After getting enough information, stop calling tools and give the answer. If a tool fails, explain the limitation instead of repeatedly retrying it.',
+            },
+          },
+        } : {}),
         // There is no way to answer a question dialog from Neon: the model asks in its reply instead.
         // Outside project scopes (nativeTools === false), deny host shell/file tools while keeping MCPs available.
-        permission: nativeTools === false
-          ? { question: 'deny', bash: 'deny', edit: 'deny', write: 'deny', read: 'deny', glob: 'deny', grep: 'deny', webfetch: 'deny' }
-          : { question: 'deny' },
+        // Use current tool policies: legacy `permission.bash` misses the CLI's `shell` tool.
+        policies: [
+          'question',
+          ...(nativeTools === false ? ['shell', 'bash', 'read', 'edit', 'write', 'glob', 'grep', 'webfetch', 'subagent'] : []),
+        ].map((resource) => ({ action: 'tool.use', resource, effect: 'deny' })),
       };
       const ocConfigPath = path.join(configDir, 'opencode.json');
       fs.writeFileSync(ocConfigPath, JSON.stringify(ocConfig, null, 2), { mode: 0o600 });
