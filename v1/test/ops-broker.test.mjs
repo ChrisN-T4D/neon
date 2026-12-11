@@ -54,6 +54,33 @@ test('classifyGraphql: reads run, mutations are act, anything that can return a 
   assert.equal(classifyGraphql('mutation { variableUpsert(input:{name:"A"}) }').ok, true);
 });
 
+test('classifyGraphql: input types and values only send data, so setting variables is allowed and waits for a tap', () => {
+  for (const q of [
+    'mutation($input: VariableUpsertInput!) { variableUpsert(input: $input) }',
+    'mutation($input: VariableCollectionUpsertInput!) { variableCollectionUpsert(input: $input) }',
+    'mutation($variables: EnvironmentVariables!) { variableCollectionUpsert(input:{variables: $variables}) }',
+    'mutation { a: variableCollectionUpsert(input:{variables:{JWT_SECRET:"${{api.JWT_SECRET}}"}}) b: variableUpsert(input:{name:"B"}) }',
+  ]) assert.deepEqual(classifyGraphql(q), { ok: true, tier: 'act' }, q);
+  // the same words as something to read back are still refused
+  for (const q of [
+    'query($id: String!) { variables(projectId: $id) }',
+    '{ variableUpsert: variables(projectId:"p") }',
+    'mutation { projectTokenCreate(input:{name:"x"}) }',
+  ]) assert.equal(classifyGraphql(q).ok, false, q);
+});
+
+test('classifyGraphql: a comment or string cannot hide part of the request from the check', () => {
+  const del = 'fragment F on Mutation { __typename } # """\nmutation { serviceDelete(id:"x") ...F }\n# """';
+  assert.deepEqual(classifyGraphql(del), { ok: true, tier: 'act' });
+  for (const q of [
+    'query { __typename # x\r variables(projectId:"p") }',
+    'query { # """\n variables(projectId:"p")\n # """\n }',
+    'query { me { name } } "unterminated',
+    'query { a(x: 1)) { variables } }',
+    '{ me { name } } ~',
+  ]) assert.equal(classifyGraphql(q).ok, false, JSON.stringify(q));
+});
+
 test('a group-writable registry switches every credential off', () => {
   const { dir, broker } = setup({ t: printenv() });
   assert.equal(broker.list(null).items.length, 1);

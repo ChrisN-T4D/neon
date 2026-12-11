@@ -74,17 +74,39 @@ export function scrub(text, values) {
   return t;
 }
 
-/** Railway GraphQL gate: reads run, mutations are act tier, anything that can return a secret value is refused. */
+/**
+ * Railway GraphQL gate: reads run, mutations are act tier, anything that can return a secret value is refused.
+ * Only names outside parentheses can bring data back. Inside them are arguments, variable types and input values,
+ * which only send data, so `$input: VariableUpsertInput!` is fine. The text is read in one pass, as the server reads
+ * it: a comment ends at \n or \r, and neither a comment nor a string can open the other. Anything unknown is refused.
+ */
 const VARIABLE_MUTATIONS = new Set(['variableupsert', 'variablecollectionupsert', 'variabledelete']);
+const SECRET_NAME = /variable|token|secret|credential|password|privatekey/i;
+// skipped | string | name | punctuation and number characters
+const GQL_TOKEN = /([ \t\r\n,\uFEFF]+|#[^\r\n]*)|("""(?:\\"""|(?!""")[\s\S])*"""|(?!""")"(?:\\[^\r\n]|[^"\\\r\n])*")|([A-Za-z_][A-Za-z0-9_]*)|([!$&()\-+.:=@[\]{|}0-9])/y;
+function graphqlNames(query) {
+  const names = [];
+  let depth = 0, first = null;
+  for (let at = 0; at < query.length; at = GQL_TOKEN.lastIndex) {
+    GQL_TOKEN.lastIndex = at;
+    const m = GQL_TOKEN.exec(query);
+    if (!m) return null;
+    if (m[1]) continue;
+    first ??= m[3] ?? m[4] ?? '"';
+    if (m[3]) names.push({ name: m[3], inside: depth > 0 });
+    else if (m[4] === '(') depth += 1;
+    else if (m[4] === ')' && --depth < 0) return null;
+  }
+  return depth ? null : { names, first };
+}
 export function classifyGraphql(query) {
   if (typeof query !== 'string' || !query.trim() || query.length > 20000) return { ok: false, why: 'the query must be 1 to 20000 characters of GraphQL' };
-  const doc = query.replace(/"""[\s\S]*?"""/g, '""').replace(/"(?:[^"\\\n]|\\.)*"/g, '""').replace(/#[^\n]*/g, ' ');
-  if (!/^\s*(\{|query\b|mutation\b|fragment\b)/.test(doc)) return { ok: false, why: 'that is not a query or mutation' };
-  if (/\bsubscription\b/.test(doc)) return { ok: false, why: 'subscriptions are not supported' };
-  const sensitive = (doc.match(/[A-Za-z_]*(?:variable|token|secret|credential|password|privatekey)[A-Za-z_]*/gi) ?? [])
-    .filter((w) => !VARIABLE_MUTATIONS.has(w.toLowerCase()));
-  if (sensitive.length) return { ok: false, why: `${sensitive[0]} can return secret values (variables, tokens, credentials), so it is never read through a session; the owner reads those themselves` };
-  return { ok: true, tier: /\bmutation\b/.test(doc) ? 'act' : 'read' };
+  const doc = graphqlNames(query);
+  if (!doc || !['{', 'query', 'mutation', 'fragment'].includes(doc.first)) return { ok: false, why: 'that is not a query or mutation' };
+  if (doc.names.some((n) => n.name === 'subscription')) return { ok: false, why: 'subscriptions are not supported' };
+  const sensitive = doc.names.find((n) => !n.inside && SECRET_NAME.test(n.name) && !VARIABLE_MUTATIONS.has(n.name.toLowerCase()));
+  if (sensitive) return { ok: false, why: `${sensitive.name} can return secret values (variables, tokens, credentials), so it is never read through a session; the owner reads those themselves` };
+  return { ok: true, tier: doc.names.some((n) => n.name === 'mutation') ? 'act' : 'read' };
 }
 
 /** Split ONE plain command into words: quotes group, but no pipes, redirects, expansion or chaining. */
