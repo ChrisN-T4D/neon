@@ -37,10 +37,16 @@ function eventQueue() {
 
 function serverClient(base, password) {
   const headers = { authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` };
+  const requests = new Set();
+  const track = (req) => {
+    requests.add(req);
+    req.on('close', () => requests.delete(req));
+    return req;
+  };
 
   const call = (method, route, body, timeout = CALL_TIMEOUT_MS) => new Promise((resolve, reject) => {
     const data = body === undefined ? null : JSON.stringify(body);
-    const req = http.request(base + route, {
+    const req = track(http.request(base + route, {
       method,
       agent: false,
       headers: data ? { ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : headers,
@@ -54,7 +60,7 @@ function serverClient(base, password) {
         try { json = text ? JSON.parse(text) : null; } catch {}
         resolve({ status: res.statusCode, data: json?.data ?? null, text });
       });
-    });
+    }));
     req.setTimeout(timeout, () => req.destroy(new Error(`OpenCode did not answer ${method} ${route}`)));
     req.on('error', reject);
     req.end(data ?? undefined);
@@ -62,7 +68,8 @@ function serverClient(base, password) {
 
   // This stream stays open for the whole turn. node:http sets no overall limit (fetch gives up after about 5 minutes).
   const subscribe = (onEvent, onClose) => new Promise((resolve, reject) => {
-    const req = http.get(`${base}/api/event`, { agent: false, headers }, (res) => {
+    const req = track(http.get(`${base}/api/event`, { agent: false, headers }, (res) => {
+      req.setTimeout(0);
       if (res.statusCode !== 200) {
         res.resume();
         reject(new Error(`OpenCode event stream returned HTTP ${res.statusCode}`));
@@ -72,26 +79,41 @@ function serverClient(base, password) {
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
         buf += chunk;
+        buf = buf.replace(/\r\n/g, '\n');
+        if (buf.length > 8 * 1024 * 1024) { req.destroy(new Error('OpenCode event frame is too large')); return; }
         let end;
         while ((end = buf.indexOf('\n\n')) >= 0) {
           const frame = buf.slice(0, end);
           buf = buf.slice(end + 2);
-          for (const line of frame.split('\n')) {
-            if (!line.startsWith('data:')) continue;
-            let ev;
-            try { ev = JSON.parse(line.slice(5)); } catch { continue; }
-            onEvent(ev);
-          }
+          const data = frame.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+          let ev;
+          try { ev = JSON.parse(data); } catch { continue; }
+          onEvent(ev);
         }
       });
       res.on('error', () => {});
       res.on('close', onClose);
       resolve(() => req.destroy());
-    });
+    }));
+    req.setTimeout(START_TIMEOUT_MS, () => req.destroy(new Error('OpenCode event stream did not open in time')));
     req.on('error', reject);
   });
 
-  return { call, subscribe };
+  return { call, subscribe, close() { for (const req of requests) req.destroy(); } };
+}
+
+function formText(form) {
+  const lines = [];
+  for (const field of Array.isArray(form?.fields) ? form.fields : []) {
+    if (!field || field.hidden || field.type === 'external') continue;
+    const question = String(field.description || field.title || field.key || '').trim();
+    if (question) lines.push(question);
+    for (const option of Array.isArray(field.options) ? field.options : []) {
+      const label = String(option?.label ?? option?.value ?? '').trim();
+      if (label) lines.push(`- ${label}${option.description ? ` (${option.description})` : ''}`);
+    }
+  }
+  return `${lines.join('\n') || form?.title || 'OpenCode asked a question'}\n\nReply here with your answer.`.slice(0, 4000);
 }
 
 // MCP servers connect after the server starts. A prompt sent before then goes to the model without their tools. "Connected" is not enough:
@@ -127,6 +149,18 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
   let lastMcpEvent = Date.now();
   let thinkStreamed = false;
   let textStreamed = false;
+  let lastError = null;
+  let terminalError = null;
+  let asked = false;
+  let revision = 0;
+  let settling = null;
+  let reconnecting = false;
+  let textKey = null;
+  let anonymousBlock = 0;
+  let streamHasGap = false;
+  const startsAfterGap = new Set();
+  const blocks = new Map();
+  const previousMessages = new Set();
   const family = new Set(); // this session and the subagent sessions under it
   const inflight = new Set(); // added messages still being posted
   const pending = new Set(); // added messages the server accepted but has not given to the model yet
@@ -138,6 +172,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
 
   const shutdown = () => {
     dropStream?.();
+    client?.close();
     try { child.stdin.end(); } catch {}
     setTimeout(() => { try { child.kill('SIGTERM'); } catch {} }, 3000).unref();
     setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 5000).unref();
@@ -167,7 +202,32 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
   const settle = async () => {
     while (inflight.size) await Promise.allSettled([...inflight]);
     if (closed || stopping || executing) return;
-    if (!pending.size) { finish(); return; }
+    if (!pending.size) {
+      if (settling) return settling;
+      const version = revision;
+      settling = (async () => {
+        try {
+          const res = await client.call('GET', `/api/session/${sessionId}/message`);
+          while (inflight.size) await Promise.allSettled([...inflight]);
+          if (closed || stopping || executing || revision !== version) return;
+          if (pending.size) { queueMicrotask(() => { void settle(); }); return; }
+          if (res.status !== 200 || !Array.isArray(res.data)) throw new Error(`Could not read OpenCode's saved answer (HTTP ${res.status})`);
+          for (const message of res.data) {
+            if (message.type !== 'assistant' || previousMessages.has(message.id)) continue;
+            // SSE ordinals count text parts, not every part (reasoning/tool parts
+            // also appear in the persisted content array).
+            let ordinal = 0;
+            for (const part of message.content || []) {
+              if (part.type === 'text') completeText(`${message.id}:${ordinal++}`, part.text);
+            }
+          }
+          finish(terminalError || (!reply.trim() && !asked ? `OpenCode ended without an answer${lastError ? `: ${lastError}` : '.'}` : null));
+        } catch (err) {
+          if (!closed && !stopping && !executing && revision === version) finish(terminalError || err.message);
+        } finally { settling = null; }
+      })();
+      return settling;
+    }
     clearTimeout(timer);
     timer = setTimeout(() => {
       const unread = pending.size;
@@ -189,6 +249,58 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     textStreamed = true;
     reply += chunk;
     out.push({ type: 'text_delta', text: chunk });
+  };
+
+  const appendText = (key, text) => {
+    if (!text) return;
+    if (textKey !== key) textStreamed = false;
+    textKey = key;
+    blocks.set(key, (blocks.get(key) || '') + text);
+    say(text);
+  };
+  const completeText = (key, text) => {
+    if (typeof text !== 'string') return;
+    const seen = blocks.get(key) || '';
+    if (text.startsWith(seen)) appendText(key, text.slice(seen.length));
+  };
+  const keyOf = (d) => `${d.assistantMessageID || 'live'}:${d.ordinal ?? anonymousBlock}`;
+
+  // Reconnect the stream without re-posting the prompt. The independent wait request
+  // recovers completion even if its terminal SSE event was lost while disconnected.
+  const recoverStream = async () => {
+    if (closed || stopping || reconnecting) return;
+    reconnecting = true;
+    streamHasGap = true;
+    startsAfterGap.clear();
+    thinkStreamed = false;
+    think('Connection to OpenCode interrupted; reconnecting.');
+    if (sessionId) {
+      (async () => {
+        await ready;
+        if (closed || stopping) return;
+        const res = await client.call('POST', `/api/experimental/session/${sessionId}/wait`, undefined, 0);
+        if (closed || stopping || res.status !== 200) return;
+        const version = revision;
+        const inbox = await client.call('GET', `/api/session/${sessionId}/inbox`);
+        if (closed || stopping || version !== revision || inbox.status !== 200 || !Array.isArray(inbox.data)) return;
+        const unread = new Set(inbox.data.map((item) => item.id));
+        for (const id of pending) if (!unread.has(id)) pending.delete(id);
+        executing = false;
+        await settle();
+      })().catch(() => {});
+    }
+    for (let attempt = 1; attempt <= 5 && !closed && !stopping; attempt++) {
+      try {
+        dropStream = await client.subscribe(onEvent, () => { void recoverStream(); });
+        reconnecting = false;
+        if (closed || stopping) dropStream();
+        return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+      }
+    }
+    reconnecting = false;
+    if (!closed && !stopping) finish('Could not reconnect to OpenCode after five attempts. The turn could not be monitored.');
   };
 
   const toolUse = (id, input) => {
@@ -216,15 +328,21 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
       client.call('POST', `/api/session/${owner}/permission/${d.id}/reply`, { decision: autoApprove ? 'once' : 'reject' }).catch(() => {});
       return;
     }
-    // Nobody can fill in a form from here, so cancel it instead of waiting forever.
+    // Show the question before dismissing the unsupported dialog.
     if (ev.type === 'form.created') {
-      client.call('DELETE', `/api/session/${owner}/form/${d.form.id}`).catch(() => {});
+      asked = true;
+      appendText(`form:${d.form.id}`, formText(d.form));
+      client.call('DELETE', `/api/session/${owner}/form/${d.form.id}`).then((res) => {
+        if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+      }).catch((err) => finish(`Could not dismiss OpenCode's question: ${err.message}`));
       return;
     }
     if (owner !== sessionId) return;
 
     switch (ev.type) {
       case 'session.execution.started':
+        revision++;
+        terminalError = null;
         began = true;
         executing = true;
         clearTimeout(timer);
@@ -239,13 +357,13 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
         break;
       case 'session.execution.failed':
         executing = false;
-        out.push({ type: 'error', message: d.error?.message || 'OpenCode could not finish the turn' });
+        terminalError = d.error?.message || lastError || 'OpenCode could not finish the turn';
         settle();
         break;
       case 'session.execution.interrupted':
         executing = false;
         if (stopping) break;
-        out.push({ type: 'error', message: 'OpenCode interrupted the turn' });
+        terminalError = asked ? null : `OpenCode interrupted the turn${d.reason ? ` (${d.reason})` : ''}${lastError ? `: ${lastError}` : ''}`;
         settle();
         break;
       case 'session.reasoning.started':
@@ -258,13 +376,27 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
         if (!thinkStreamed) think(d.text);
         break;
       case 'session.text.started':
+        if (!d.assistantMessageID) anonymousBlock++;
+        startsAfterGap.add(keyOf(d));
         textStreamed = false;
         break;
       case 'session.text.delta':
-        say(d.delta);
+        // A continuation after reconnect may be missing its middle. Keep the
+        // known prefix and recover from the complete block rather than corrupt it.
+        if (!streamHasGap || startsAfterGap.has(keyOf(d))) appendText(keyOf(d), d.delta);
         break;
       case 'session.text.ended':
-        if (!textStreamed) say(d.text);
+        completeText(keyOf(d), d.text);
+        break;
+      case 'session.step.failed':
+        lastError = d.error?.message || d.error?.type || 'OpenCode step failed';
+        thinkStreamed = false;
+        think(`OpenCode step failed: ${lastError}`);
+        break;
+      case 'session.retry.scheduled':
+        lastError = d.error?.message || lastError;
+        thinkStreamed = false;
+        think(`OpenCode is retrying${lastError ? `: ${lastError}` : '.'}`);
         break;
       case 'session.tool.input.started':
         toolNames.set(d.id, d.name);
@@ -314,7 +446,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     const base = await serverUrl;
     if (closed || stopping) return;
     client = serverClient(base, password);
-    dropStream = await client.subscribe(onEvent, () => { if (!stopping) finish('Lost the connection to OpenCode'); });
+    dropStream = await client.subscribe(onEvent, () => { void recoverStream(); });
     if (closed) { dropStream(); return; }
 
     let existing = null;
@@ -331,7 +463,11 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
       sessionId = existing.id;
       // A message left behind by a stopped or crashed turn would otherwise be answered now.
       await dropInbox();
-      await client.call('POST', `/api/session/${sessionId}/model`, { model });
+      const changed = await client.call('POST', `/api/session/${sessionId}/model`, { model });
+      if (changed.status < 200 || changed.status > 299) throw new Error(`OpenCode refused the model (HTTP ${changed.status})`);
+      const messages = await client.call('GET', `/api/session/${sessionId}/message`);
+      if (messages.status !== 200 || !Array.isArray(messages.data)) throw new Error('Could not read the existing OpenCode session');
+      for (const message of messages.data) previousMessages.add(message.id);
     } else {
       const res = await client.call('POST', '/api/session', { model, location: { directory } });
       if (res.status !== 200 || !res.data?.id) throw new Error(`OpenCode could not create a session (HTTP ${res.status})`);
@@ -454,15 +590,18 @@ export function createOpenCodeRunner(spec) {
         },
         model: `local/${modelId}`,
         mcp,
-        // Ordinary chat should answer directly and avoid retrying a failed tool indefinitely.
-        ...(nativeTools === false ? {
-          agents: {
+        agents: {
+          // Neon never shows OpenCode's session title, and writing one is a model call that goes ahead of the answer
+          // on a model that serves one request at a time.
+          title: { disabled: true },
+          // Ordinary chat should answer directly and avoid retrying a failed tool indefinitely.
+          ...(nativeTools === false ? {
             build: {
               mode: 'primary',
               system: 'Answer the user directly. Use the supplied MCP tools only when needed. After getting enough information, stop calling tools and give the answer. If a tool fails, explain the limitation instead of repeatedly retrying it.',
             },
-          },
-        } : {}),
+          } : {}),
+        },
         // There is no way to answer a question dialog from Neon: the model asks in its reply instead.
         // Outside project scopes (nativeTools === false), deny host shell/file tools while keeping MCPs available.
         // Use current tool policies: legacy `permission.bash` misses the CLI's `shell` tool.

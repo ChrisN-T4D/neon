@@ -13,16 +13,30 @@ const streams = new Set();
 let inbox = [];
 let running = false;
 let nextId = 0;
+let nextAssistant = 0;
+const mode = process.env.FAKE_OC_MODE;
+const messages = mode === 'resume' ? [{ id: 'old', type: 'assistant', content: [{ type: 'text', text: 'OLD ANSWER' }] }] : [];
+const waits = new Set();
+let disconnected = false;
 const lag = Boolean(process.env.FAKE_MCP_LAG);
 let mcpConnected = !lag;
 let toolsRegistered = !lag;
 
 const emit = (type, data = {}) => {
-  for (const res of streams) res.write(`data: ${JSON.stringify({ type, data: { sessionID: sid, ...data } })}\n\n`);
+  const event = { type, data: { sessionID: sid, ...data } };
+  const frame = mode === 'wire-format'
+    ? JSON.stringify(event, null, 2).split('\n').map((line) => `data: ${line}`).join('\r\n') + '\r\n\r\n'
+    : `data: ${JSON.stringify(event)}\n\n`;
+  for (const res of streams) res.write(frame);
 };
 const say = (text) => {
-  emit('session.text.started');
-  emit('session.text.delta', { delta: text });
+  const id = `assistant_${++nextAssistant}`;
+  messages.push({ id, type: 'assistant', content: [{ type: 'reasoning', text: 'hmm' }, { type: 'text', text }] });
+  if (mode === 'missing-text' || mode === 'disconnect-complete') return;
+  const key = { assistantMessageID: id, ordinal: 0 };
+  emit('session.text.started', key);
+  emit('session.text.delta', { ...key, delta: mode === 'partial-text' ? text.slice(0, 3) : text });
+  if (mode !== 'partial-text') emit('session.text.ended', { ...key, text });
 };
 const read = (item) => {
   inbox = inbox.filter((i) => i !== item);
@@ -39,6 +53,7 @@ const finish = () => {
     read(queued);
     finish();
   }
+  if (!running) { for (const wait of waits) wait(); waits.clear(); }
 };
 
 function prompt({ text, delivery }) {
@@ -49,6 +64,41 @@ function prompt({ text, delivery }) {
       emit('session.execution.started');
       emit('session.reasoning.started');
       emit('session.reasoning.delta', { delta: 'hmm' });
+      if (mode === 'retry' || mode === 'failed') {
+        emit('session.step.failed', { error: { message: 'upstream disconnected' } });
+        emit('session.retry.scheduled', { error: { message: 'upstream disconnected' } });
+      }
+      if (mode === 'failed') {
+        running = false;
+        emit('session.execution.failed');
+        return;
+      }
+      if (mode === 'form') {
+        emit('form.created', { form: { id: 'form1', sessionID: sid, fields: [
+          { title: 'Choose a destination', options: [{ label: 'Here' }, { label: 'There' }] },
+          { title: 'HIDDEN', hidden: true }, { title: 'EXTERNAL', type: 'external' },
+        ] } });
+        return;
+      }
+      if (mode === 'disconnect-partial') {
+        const id = `assistant_${++nextAssistant}`;
+        const key = { assistantMessageID: id, ordinal: 0 };
+        messages.push({ id, type: 'assistant', content: [{ type: 'text', text: 'complete answer' }] });
+        emit('session.text.started', key);
+        emit('session.text.delta', { ...key, delta: 'comp' });
+        for (const stream of streams) stream.end();
+        setTimeout(() => {
+          emit('session.text.delta', { ...key, delta: 'answer' });
+          finish();
+        }, 100);
+        return;
+      }
+      if ((mode === 'disconnect' || mode === 'disconnect-complete' || mode === 'offline-complete') && !disconnected) {
+        disconnected = true;
+        for (const stream of streams) stream.end();
+        setTimeout(() => { say('answer'); finish(); }, mode === 'disconnect-complete' ? 0 : 150);
+        return;
+      }
       if (!text.includes('HOLD')) {
         say(lag ? (toolsRegistered ? 'tools-ready' : 'NO-TOOLS') : 'answer');
         finish();
@@ -76,6 +126,7 @@ const server = http.createServer(async (req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
 
   if (pathname === '/api/event') {
+    if (mode === 'offline-complete' && disconnected) return reply(503, null);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(': open\n\n');
     if (lag && !streams.size) {
@@ -83,11 +134,25 @@ const server = http.createServer(async (req, res) => {
       setTimeout(() => { toolsRegistered = true; }, 300);
     }
     streams.add(res);
+    res.on('close', () => streams.delete(res));
     return;
   }
   if (pathname === '/api/mcp') return reply(200, mcpNames.map((name) => ({ name, status: { status: mcpConnected ? 'connected' : 'pending' } })));
   if (pathname === '/api/session' && req.method === 'POST') return reply(200, { id: sid });
   if (pathname === `/api/session/${sid}`) return reply(200, { id: sid });
+  if (pathname === `/api/session/${sid}/message`) return reply(200, messages);
+  // Real OpenCode 2.0.32 answers a model change with an empty 204.
+  if (pathname === `/api/session/${sid}/model`) { res.writeHead(204); return res.end(); }
+  if (pathname === `/api/experimental/session/${sid}/wait`) {
+    if (!running) return reply(200, null);
+    waits.add(() => reply(200, null));
+    return;
+  }
+  if (pathname === `/api/session/${sid}/form/form1`) {
+    running = false;
+    emit('session.execution.interrupted', { reason: 'form_cancelled' });
+    return reply(200, null);
+  }
   if (pathname === `/api/session/${sid}/prompt`) return reply(200, prompt(body));
   if (pathname === `/api/session/${sid}/inbox`) return reply(200, inbox);
   if (pathname.startsWith(`/api/session/${sid}/inbox/`)) {
