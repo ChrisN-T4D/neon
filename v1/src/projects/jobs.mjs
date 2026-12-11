@@ -137,6 +137,7 @@ export class JobManager extends EventEmitter {
       projectName: project.name,
       title: (title || prompt).trim().slice(0, 90),
       prompt: prompt.trim(),
+      requestedEngine: engine || 'auto',
       engineId: pick.engineId,
       engineReason: pick.reason,
       baseBranch,
@@ -166,77 +167,126 @@ export class JobManager extends EventEmitter {
   }
 
   async #runAsync(project, job) {
-    const runner = this.registry.createRunner(job.engineId);
-    const mcpConfig = this.mcpResolver.resolveFor({
-      page: 'projects',
-      project,
-      serverBaseUrl: this.serverBaseUrl,
-      scopeId: `proj-${project.id}`,
-      engineTier: runner.tier,
-      localOnly: Boolean(project.localOnly),
-    });
-
-    const soul = this.getSoul ? String(this.getSoul() || '').trim() : '';
-    const systemPrompt = [
-      ...(soul ? [soul, ''] : []),
-      `You are executing an approved Neon 1.0 branch job on project "${project.name}" (${project.path}).`,
-      `Current git branch: ${job.branch} (base: ${job.baseBranch}).`,
-      'STRICT RULES:',
-      '1. Work ONLY inside this canonical repo path. NEVER create sibling repos, clones, or external worktrees.',
-      '2. Execute the approved task cleanly in auto mode, run relevant checks/tests, and leave clean changes on this branch.',
-      runner.tier === 'frontier'
-        ? '3. ALWAYS delegate mechanical grunt work (repo scouting, large file/log summaries, boilerplate, repetitive edits, docs/tests) to the `local_worker` MCP tool to minimize frontier subscription usage.'
-        : '3. You are running locally — execute the task cleanly and verify your changes.',
-      '4. End with a crisp 3-5 bullet summary of what changed and what you verified.',
-      ...(this.broker?.namesFor(project.id).length ? [`5. The ops tools (list_credentials, run_command) give you these credentials without holding them: ${this.broker.namesFor(project.id).join(', ')}. A deploy or push waits for the owner to tap Approve; never deploy production unless the approved task says so, and back up the database first if it migrates.`] : []),
-    ].join('\n');
-
-    const handle = runner.start({
-      prompt: job.prompt,
-      cwd: project.path,
-      systemPrompt,
-      mcpConfig,
-      nativeTools: true,
-      env: this.tokenStore?.envFor(project.env) || {},
-    });
-
-    this.running.set(job.id, handle);
-    let outputText = '';
+    // Ensure live plan quotas are fresh before starting an auto-routed branch job
+    if (job.requestedEngine === 'auto' && !project.localOnly) {
+      await this.router.refreshQuotas?.().catch(() => {});
+      const freshPick = this.router.pick({
+        requested: 'auto',
+        page: 'projects',
+        localOnly: Boolean(project.localOnly),
+        prompt: job.prompt,
+      });
+      if (freshPick.engineId !== job.engineId) {
+        job.engineId = freshPick.engineId;
+        job.engineReason = freshPick.reason;
+        job.currentStep = `Starting ${job.engineId} on branch ${job.branch}...`;
+        this.#upsert(project.id, job);
+      }
+    }
 
     const pushLog = (line) => {
       job.log.push({ ts: new Date().toISOString(), text: String(line).slice(0, 600) });
       if (job.log.length > 120) job.log = job.log.slice(-120);
     };
 
-    try {
-      for await (const ev of handle.events) {
-        if (ev.type === 'tool_use') {
-          job.toolsUsed.push(ev.name);
-          job.currentStep = `Running ${ev.name}...`;
-          pushLog(`tool: ${ev.name}`);
-          this.#upsert(project.id, job);
-        } else if (ev.type === 'text_delta') {
-          outputText += ev.text;
-          this.emit('job_delta', { jobId: job.id, projectId: project.id, text: ev.text });
-        } else if (ev.type === 'error') {
-          job.error = ev.message;
-          pushLog(`error: ${ev.message}`);
+    const runWithEngine = async (engineId) => {
+      const runner = this.registry.createRunner(engineId);
+      const mcpConfig = this.mcpResolver.resolveFor({
+        page: 'projects',
+        project,
+        serverBaseUrl: this.serverBaseUrl,
+        scopeId: `proj-${project.id}`,
+        engineTier: runner.tier,
+        localOnly: Boolean(project.localOnly),
+      });
+
+      const soul = this.getSoul ? String(this.getSoul() || '').trim() : '';
+      const systemPrompt = [
+        ...(soul ? [soul, ''] : []),
+        `You are executing an approved Neon 1.0 branch job on project "${project.name}" (${project.path}).`,
+        `Current git branch: ${job.branch} (base: ${job.baseBranch}).`,
+        'STRICT RULES:',
+        '1. Work ONLY inside this canonical repo path. NEVER create sibling repos, clones, or external worktrees.',
+        '2. Execute the approved task cleanly in auto mode, run relevant checks/tests, and leave clean changes on this branch.',
+        runner.tier === 'frontier'
+          ? '3. ALWAYS delegate mechanical grunt work (repo scouting, large file/log summaries, boilerplate, repetitive edits, docs/tests) to the `local_worker` MCP tool to minimize frontier subscription usage.'
+          : '3. You are running locally — execute the task cleanly and verify your changes.',
+        '4. End with a crisp 3-5 bullet summary of what changed and what you verified.',
+        ...(this.broker?.namesFor(project.id).length ? [`5. The ops tools (list_credentials, run_command) give you these credentials without holding them: ${this.broker.namesFor(project.id).join(', ')}. A deploy or push waits for the owner to tap Approve; never deploy production unless the approved task says so, and back up the database first if it migrates.`] : []),
+      ].join('\n');
+
+      const handle = runner.start({
+        prompt: job.prompt,
+        cwd: project.path,
+        systemPrompt,
+        mcpConfig,
+        nativeTools: true,
+        env: this.tokenStore?.envFor(project.env) || {},
+      });
+
+      this.running.set(job.id, handle);
+      let outputText = '';
+      let rateLimited = false;
+      let errMsg = null;
+
+      try {
+        for await (const ev of handle.events) {
+          if (ev.type === 'tool_use') {
+            job.toolsUsed.push(ev.name);
+            job.currentStep = `Running ${ev.name}...`;
+            pushLog(`tool: ${ev.name}`);
+            this.#upsert(project.id, job);
+          } else if (ev.type === 'text_delta') {
+            outputText += ev.text;
+            this.emit('job_delta', { jobId: job.id, projectId: project.id, text: ev.text });
+          } else if (ev.type === 'error') {
+            errMsg = ev.message;
+            if (ev.rateLimited) rateLimited = true;
+            pushLog(`error: ${ev.message}`);
+          }
         }
+      } finally {
+        this.running.delete(job.id);
       }
 
-      const postGit = getGitState(project.path);
-      job.filesChanged = postGit.dirtyFiles;
-      job.summary = outputText.trim().slice(-4000);
-      job.status = job.error ? 'failed' : 'completed';
-      job.currentStep = job.error
-        ? `Failed: ${job.error}`
-        : `Done (${postGit.dirtyCount} changed file${postGit.dirtyCount === 1 ? '' : 's'} on ${job.branch})`;
-      job.finishedAt = new Date().toISOString();
-      this.router.recordUse(job.engineId);
-      this.#upsert(project.id, job);
-    } finally {
-      this.running.delete(job.id);
+      return { outputText, rateLimited, errMsg };
+    };
+
+    let res = await runWithEngine(job.engineId);
+    if (res.rateLimited) {
+      this.router.markRateLimited(job.engineId, res.errMsg || undefined);
+      if (job.requestedEngine === 'auto' && !project.localOnly && job.toolsUsed.length === 0) {
+        const nextPick = this.router.pick({
+          requested: 'auto',
+          page: 'projects',
+          localOnly: false,
+          prompt: job.prompt,
+        });
+        if (nextPick.engineId !== job.engineId) {
+          pushLog(`${job.engineId} hit quota/rate-limit — switching to ${nextPick.engineId}`);
+          job.engineId = nextPick.engineId;
+          job.engineReason = 'auto_failover';
+          job.currentStep = `Quota failover to ${job.engineId} on branch ${job.branch}...`;
+          this.#upsert(project.id, job);
+          res = await runWithEngine(job.engineId);
+          if (res.rateLimited) {
+            this.router.markRateLimited(job.engineId, res.errMsg || undefined);
+          }
+        }
+      }
     }
+
+    job.error = res.errMsg;
+    const postGit = getGitState(project.path);
+    job.filesChanged = postGit.dirtyFiles;
+    job.summary = res.outputText.trim().slice(-4000);
+    job.status = job.error ? 'failed' : 'completed';
+    job.currentStep = job.error
+      ? `Failed: ${job.error}`
+      : `Done (${postGit.dirtyCount} changed file${postGit.dirtyCount === 1 ? '' : 's'} on ${job.branch})`;
+    job.finishedAt = new Date().toISOString();
+    this.router.recordUse(job.engineId);
+    this.#upsert(project.id, job);
   }
 
   cancel(projectId, jobId) {

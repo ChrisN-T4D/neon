@@ -89,6 +89,7 @@ export function createLegacyUiAdapter({
   cfg,
   registry,
   router,
+  quotaCollector: sharedQuotaCollector = null,
   mcpResolver,
   memoryClient,
   projectRegistry,
@@ -111,7 +112,7 @@ export function createLegacyUiAdapter({
   const ownerName = cfg.neon.owner?.name || ownerUser;
   const hostName = os.hostname();
   const localLabel = cfg.neon.localModel?.label || 'Local Model';
-  const quotaCollector = createQuotaCollector();
+  const quotaCollector = sharedQuotaCollector || createQuotaCollector();
   const pausedBuiltins = new Set();
 
   // Per-session SSE client sets for `/sessions/:id/stream`
@@ -229,7 +230,7 @@ export function createLegacyUiAdapter({
             model: spec?.model || ev.engineId,
             class: klass,
             klass,
-            notice: ev.reason ? `${ev.engineId} (${ev.reason})` : '',
+            notice: ev.notice || (ev.reason ? `${ev.engineId} (${ev.reason})` : ''),
           },
         });
       } else if (ev.type === 'text_delta') {
@@ -656,7 +657,8 @@ export function createLegacyUiAdapter({
             note: s.version || '',
           };
         });
-      const curId = st.activeEngine || (st.localOnly ? 'opencode' : st.preferredEngine === 'auto' ? 'claude' : st.preferredEngine);
+      const autoId = router.pick({ requested: 'auto', page: mgr.page, localOnly: st.localOnly, prompt: '' }).engineId;
+      const curId = st.activeEngine || (st.localOnly ? router.localEngine : st.preferredEngine === 'auto' ? autoId : st.preferredEngine);
       const curSpec = registry.getSpec(curId) || registry.list()[0];
       sendJson(res, 200, {
         session: scopeId,

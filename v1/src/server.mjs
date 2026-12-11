@@ -24,6 +24,7 @@ import { createPhoneHandler } from './phone/routes.mjs';
 import { createServiceProxy } from './proxy/writing.mjs';
 import { createPreviewProxy } from './proxy/preview.mjs';
 import { collectLabStatus } from './lab/status.mjs';
+import { createQuotaCollector } from './lab/quotas.mjs';
 import { createLegacyUiAdapter } from './compat/legacy-ui-api.mjs';
 import { TokenStore } from './tokens/store.mjs';
 import { createBroker } from './ops/broker.mjs';
@@ -66,7 +67,7 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined } = {}) {
+export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined, quotaCollector: explicitQuotaCollector = null, quotaPollMs = 5 * 60_000 } = {}) {
   const cfg = loadConfig(configDir);
   const listenPort = port ?? cfg.neon.port ?? 8900;
   const listenHost = host ?? cfg.neon.host ?? '0.0.0.0';
@@ -91,7 +92,9 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const broker = createBroker({ file: path.join(configDir, 'credentials.json'), tokenStore, dataDir, approvals, nodeHub });
   const soulHome = new SoulHomeStore({ dataDir, configDir });
   const registry = new EngineRegistry({ configDir, localModel: cfg.neon.localModel });
-  const router = new EngineRouter({ registry, defaults: cfg.neon.defaults });
+  const quotaCollector = explicitQuotaCollector || createQuotaCollector();
+  const tz = cfg.neon.owner?.timezone || SYSTEM_TZ;
+  const router = new EngineRouter({ registry, defaults: cfg.neon.defaults, quotaCollector, tz });
   const mcpResolver = new McpResolver({ configDir, tokenStore });
   const memoryClient = new MemoryClient(cfg.neon.memory);
   const projectRegistry = new ProjectRegistry({ configDir });
@@ -104,7 +107,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const terminals = new TerminalManager({ projectRegistry });
   const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
   const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });
-  const previewProxy = createPreviewProxy({ projectRegistry });
+  const allowedSsoUsers = process.env.NEON_ALLOWED_USERS
+    ? process.env.NEON_ALLOWED_USERS.split(',').map((x) => x.trim()).filter(Boolean)
+    : Array.isArray(cfg.neon.auth?.allowed) && cfg.neon.auth.allowed.length
+      ? cfg.neon.auth.allowed
+      : [cfg.neon.owner?.user || 'owner'];
+  const previewProxy = createPreviewProxy({ projectRegistry, tokenStore, allowedSsoUsers });
   const attachments = new AttachmentStore({ dataDir });
   const attachmentSweepTimer = setInterval(() => {
     try { attachments.sweep(14); } catch {}
@@ -191,7 +199,6 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   nodeHub.on('devices', (devices) => broadcast('devices', devices));
 
   const probeDevice = createRegistryProbe({ spec: mcpResolver.servers.lab_registry, tokenStore });
-  const tz = cfg.neon.owner?.timezone || SYSTEM_TZ;
   const tasks = createTasks({ cfg, dataDir, memoryClient, projectRegistry, registry, tokenStore });
   const brief = createMorningBrief({
     cfg,
@@ -217,6 +224,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     cfg,
     registry,
     router,
+    quotaCollector,
     mcpResolver,
     memoryClient,
     projectRegistry,
@@ -382,7 +390,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       // Same-origin Project Preview reverse proxy (/preview/<projectId>/* -> project.previewUrl)
       // Strips X-Frame-Options & frame-ancestors so local dev servers embed cleanly over HTTP/HTTPS/Tailscale.
       if (pathname.startsWith('/preview/')) {
-        return previewProxy.proxyHttp(req, res, urlObj);
+        return previewProxy.proxyHttp(req, res, urlObj, authUser);
       }
 
       // Live SSE stream
@@ -900,8 +908,10 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   });
 
   server.on('upgrade', (req, socket, head) => {
+    let authUser = null;
     if (oidc) {
-      if (!oidc.userFrom(req)) {
+      authUser = oidc.userFrom(req);
+      if (!authUser) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
@@ -915,16 +925,21 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     if ((req.url || '').startsWith('/term')) {
       terminals.proxyUpgrade(req, socket, head);
     } else if ((req.url || '').startsWith('/preview/')) {
-      previewProxy.proxyUpgrade(req, socket, head);
+      previewProxy.proxyUpgrade(req, socket, head, authUser);
     } else {
       socket.destroy();
     }
   });
 
+  let quotaAbort = null;
+  let quotaWarmupTimer = null;
+  let quotaRefreshTimer = null;
+
   return {
     server,
     registry,
     router,
+    quotaCollector,
     mcpResolver,
     memoryClient,
     projectRegistry,
@@ -944,6 +959,18 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       await registry.scan();
       broker.sweepTunnels().catch(() => {}); // close any database tunnel a crash left open
       schedules.start();
+      if (quotaPollMs > 0) {
+        quotaAbort = new AbortController();
+        quotaWarmupTimer = setTimeout(() => {
+          quotaWarmupTimer = null;
+          router.refreshQuotas({ signal: quotaAbort?.signal }).catch(() => {});
+        }, 250);
+        quotaWarmupTimer.unref();
+        quotaRefreshTimer = setInterval(() => {
+          router.refreshQuotas({ signal: quotaAbort?.signal }).catch(() => {});
+        }, quotaPollMs);
+        quotaRefreshTimer.unref();
+      }
       return new Promise((resolve) => {
         server.listen(listenPort, listenHost, () => {
           resolve({ port: listenPort, host: listenHost });
@@ -952,6 +979,18 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     },
     stop() {
       clearInterval(attachmentSweepTimer);
+      if (quotaWarmupTimer) {
+        clearTimeout(quotaWarmupTimer);
+        quotaWarmupTimer = null;
+      }
+      if (quotaRefreshTimer) {
+        clearInterval(quotaRefreshTimer);
+        quotaRefreshTimer = null;
+      }
+      if (quotaAbort) {
+        quotaAbort.abort();
+        quotaAbort = null;
+      }
       schedules.stop();
       terminals.stopAll();
       nodeHub.closeAll();

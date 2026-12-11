@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { isQuotaError } from '../lab/quotas.mjs';
 
 /**
  * Fallback driver for any future CLI added via `neon1 engines add`.
@@ -39,7 +40,7 @@ export function createGenericCliRunner(spec) {
         });
         if (code !== 0) {
           const msg = stderr.trim() || `${spec.id} exited with code ${code}`;
-          yield { type: 'error', message: msg, rateLimited: /rate.?limit|quota|429/i.test(msg) };
+          yield { type: 'error', message: msg, rateLimited: isQuotaError(msg) };
         }
         yield { type: 'done', threadId: null, text, contextTokens: 0 };
       })();

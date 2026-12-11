@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { isQuotaError } from '../lab/quotas.mjs';
 
-const RATE_LIMIT_RE = /rate.?limit|quota|429|capacity|exhausted/i;
 const NON_ANSWER_STEPS = new Set(['user_input', 'system_message', 'tool', 'thinking', 'checkpoint']);
 
 // agy reads MCP servers once at startup from ~/.gemini/config/mcp_config.json (not --settings).
@@ -357,7 +357,7 @@ export function createAgyRunner(spec) {
               if (isErr) {
                 sawError = true;
                 const msg = String(r.error || r.response || 'Antigravity returned an error');
-                yield { type: 'error', message: msg, rateLimited: RATE_LIMIT_RE.test(msg) };
+                yield { type: 'error', message: msg, rateLimited: isQuotaError(msg) };
               }
 
               pendingTurns = Math.max(0, pendingTurns - 1);
@@ -385,7 +385,7 @@ export function createAgyRunner(spec) {
           });
           if (code !== 0 && !sawError) {
             const msg = stderr.trim() || plainLines.join('\n').trim() || `Antigravity exited with code ${code}`;
-            yield { type: 'error', message: msg, rateLimited: RATE_LIMIT_RE.test(msg) };
+            yield { type: 'error', message: msg, rateLimited: isQuotaError(msg) };
           }
           yield { type: 'done', threadId, text: lastText, contextTokens };
         } finally {

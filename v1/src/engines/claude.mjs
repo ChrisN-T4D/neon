@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
+import { isQuotaError } from '../lab/quotas.mjs';
 
 export function createClaudeRunner(spec) {
   return {
@@ -173,7 +174,7 @@ export function createClaudeRunner(spec) {
                   if (isSub) {
                     const snippet = block.text.trim().replace(/\s+/g, ' ').slice(0, 110);
                     if (snippet) yield { type: 'thinking_delta', text: `[subagent] ${snippet}\n` };
-                  } else if (!lastText) {
+                  } else if (!obj.error && !lastText) {
                     lastText = block.text;
                     yield { type: 'text_delta', text: block.text };
                   }
@@ -203,12 +204,12 @@ export function createClaudeRunner(spec) {
               const u = obj.usage || {};
               const resultTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
               contextTokens = lastTurnContextTokens || resultTokens;
-              if (obj.result && !lastText) {
+              if (obj.is_error) {
+                const msg = obj.result || 'Claude returned an error';
+                yield { type: 'error', message: msg, rateLimited: isQuotaError(msg) };
+              } else if (obj.result && !lastText) {
                 lastText = obj.result;
                 yield { type: 'text_delta', text: obj.result };
-              }
-              if (obj.is_error) {
-                yield { type: 'error', message: obj.result || 'Claude returned an error', rateLimited: /rate.?limit|quota|429|usage limit/i.test(obj.result || '') };
               }
               try { child.stdin.end(); } catch {}
               yield { type: 'done', threadId, text: lastText, contextTokens };
@@ -222,7 +223,7 @@ export function createClaudeRunner(spec) {
           });
           if (code !== 0) {
             const msg = stderr.trim() || `Claude exited with code ${code}`;
-            yield { type: 'error', message: msg, rateLimited: /rate.?limit|quota|429|usage limit/i.test(msg) };
+            yield { type: 'error', message: msg, rateLimited: isQuotaError(msg) };
           }
           yield { type: 'done', threadId, text: lastText, contextTokens };
         } finally {

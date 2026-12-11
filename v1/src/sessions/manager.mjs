@@ -215,6 +215,19 @@ export class SessionManager extends EventEmitter {
     return true;
   }
 
+  #lastFrontierEngine() {
+    let bestId = null;
+    let bestSeq = -1;
+    for (const [id, seq] of Object.entries(this.state.seg?.seen || {})) {
+      if (this.registry.getSpec(id)?.tier !== 'frontier') continue;
+      if (Number(seq) > bestSeq) {
+        bestSeq = Number(seq);
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
   prepareSend(text, { engine = null, mode = null, pageOverride = null, attachments: attIds = [], scheduled = false } = {}) {
     const trimmed = String(text || '').trim();
     const ids = Array.isArray(attIds) ? attIds.filter(Boolean) : [];
@@ -261,6 +274,7 @@ export class SessionManager extends EventEmitter {
       page: activePage,
       localOnly: effectiveLocalOnly,
       prompt: trimmed,
+      lastEngine: this.#lastFrontierEngine(),
     });
 
     if (held.length) {
@@ -376,7 +390,29 @@ export class SessionManager extends EventEmitter {
 
   async #runTurn(prep, onEvent) {
     const { trimmed, atts } = prep;
-    const { activePage, activeMode, requestedEngine, effectiveLocalOnly, pick } = prep;
+    const { activePage, activeMode, requestedEngine, effectiveLocalOnly } = prep;
+    let pick = prep.pick;
+
+    // Ensure live plan quotas are fresh before auto-routing a frontier-bound turn
+    const localAutoReasons = new Set([
+      'local_only',
+      'manual',
+      'manual_local',
+      'writing_local_default',
+      'voice_local_first',
+      'auto_local_grunt',
+      'auto_local_quick',
+    ]);
+    if (requestedEngine === 'auto' && !effectiveLocalOnly && !localAutoReasons.has(pick.reason)) {
+      await this.router.refreshQuotas?.().catch(() => {});
+      pick = this.router.pick({
+        requested: requestedEngine,
+        page: activePage,
+        localOnly: effectiveLocalOnly,
+        prompt: trimmed,
+        lastEngine: this.#lastFrontierEngine(),
+      });
+    }
 
     const spec = this.registry.getSpec(pick.engineId);
     const rolloverReason = this.#shouldRollover(spec?.contextCap || 125000);
@@ -409,7 +445,7 @@ export class SessionManager extends EventEmitter {
     });
     this.emit('event', userEv);
 
-    const runAttempt = async (engineId, pickReason) => {
+    const runAttempt = async (engineId, pickReason, pickNotice = null) => {
       const runner = this.registry.createRunner(engineId);
       const seg = this.state.seg;
       const resumeId = seg.threads[engineId] || null;
@@ -486,8 +522,16 @@ export class SessionManager extends EventEmitter {
       this.activeRun = { engineId, tier: runner.tier, cancel: handle.cancel, steer: handle.steer, privacy };
       this.state.active = { engineId, startedAt: Date.now(), userSeq: userEv.seq };
       this.#saveState();
-      this.emit('stream', { type: 'run_start', scopeId: this.scopeId, engineId, reason: pickReason, mode: activeMode, mcps: Object.keys(mcpConfig) });
-      if (onEvent) onEvent({ type: 'run_start', engineId, reason: pickReason });
+      this.emit('stream', {
+        type: 'run_start',
+        scopeId: this.scopeId,
+        engineId,
+        reason: pickReason,
+        ...(pickNotice ? { notice: pickNotice } : {}),
+        mode: activeMode,
+        mcps: Object.keys(mcpConfig),
+      });
+      if (onEvent) onEvent({ type: 'run_start', engineId, reason: pickReason, ...(pickNotice ? { notice: pickNotice } : {}) });
 
       let finalText = '';
       let finalThreadId = resumeId;
@@ -556,24 +600,27 @@ export class SessionManager extends EventEmitter {
       return { engineId, finalText, finalThreadId, contextTokens, rateLimited, errorMsg, toolLog, blocks: cleanBlocks };
     };
 
-    let result = await runAttempt(pick.engineId, pick.reason);
+    let result = await runAttempt(pick.engineId, pick.reason, pick.notice || null);
 
-    // Automatic quota failover if auto-routed engine hit rate limit
-    if (result.rateLimited && requestedEngine === 'auto' && !effectiveLocalOnly) {
-      this.router.markRateLimited(result.engineId);
-      const nextPick = this.router.pick({
-        requested: 'auto',
-        page: activePage,
-        localOnly: effectiveLocalOnly,
-        prompt: trimmed,
-      });
-      if (nextPick.engineId !== result.engineId) {
-        this.emit('stream', {
-          type: 'notice',
-          scopeId: this.scopeId,
-          text: `${result.engineId} hit quota/rate-limit — automatically switching to ${nextPick.engineId}.`,
+    // Record cooldown whenever any engine hits a quota/rate limit, and auto-failover if auto-routed
+    if (result.rateLimited) {
+      this.router.markRateLimited(result.engineId, result.errorMsg || undefined);
+      if (requestedEngine === 'auto' && !effectiveLocalOnly) {
+        const nextPick = this.router.pick({
+          requested: 'auto',
+          page: activePage,
+          localOnly: effectiveLocalOnly,
+          prompt: trimmed,
         });
-        result = await runAttempt(nextPick.engineId, 'auto_failover');
+        if (nextPick.engineId !== result.engineId) {
+          const failoverNotice = `${result.engineId} hit quota/rate-limit — automatically switching to ${nextPick.engineId}.`;
+          this.emit('stream', {
+            type: 'notice',
+            scopeId: this.scopeId,
+            text: failoverNotice,
+          });
+          result = await runAttempt(nextPick.engineId, 'auto_failover', failoverNotice);
+        }
       }
     }
 
