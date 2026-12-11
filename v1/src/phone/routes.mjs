@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { readTokenFile } from '../config.mjs';
+import { createSpokenStream } from './spoken-stream.mjs';
 
 function normalizeToken(value) {
   if (value == null) return '';
@@ -92,6 +93,7 @@ export function createPhoneHandler({
   getWiredSession,
   resolveScope = null,
   approvals = null,
+  voiceTiming = {},
 }) {
   const gatewayUrl = normalizeBaseUrl(
     phoneConfig.gatewayUrl || 'http://127.0.0.1:11410'
@@ -303,10 +305,8 @@ export function createPhoneHandler({
       res.status(200);
     }
 
-    let doneEmitted = false;
-
     function emit(type, payload = {}) {
-      if (res.writableEnded) return;
+      if (res.writableEnded || res.destroyed) return;
 
       const line = JSON.stringify({
         type,
@@ -315,6 +315,8 @@ export function createPhoneHandler({
 
       res.write(`${line}\n`);
     }
+
+    let spoken = null;
 
     try {
       const session = getWiredSession(scopeId);
@@ -327,6 +329,12 @@ export function createPhoneHandler({
         return;
       }
 
+      spoken = createSpokenStream(emit, voiceTiming);
+      // The run itself carries on if the phone goes away; only the filler stops.
+      res.on?.('close', spoken.stop);
+
+      let result = null;
+
       const sent = await session.send(text, {
         pageOverride: 'voice',
         mode: 'direct_action',
@@ -334,55 +342,74 @@ export function createPhoneHandler({
           const type = event?.type;
 
           if (type === 'text') {
-            emit('text', {
-              text: event.text ?? event.message ?? ''
-            });
+            spoken.add(event.text ?? event.message ?? '');
             return;
           }
 
           if (type === 'tool') {
-            emit('tool', {
+            spoken.toolBreak();
+            spoken.line('tool', {
               name: event.name ?? event.tool ?? '',
               args: event.args ?? event.input ?? null
             });
             return;
           }
 
+          // Sent last, after anything that still has to be said about how the turn ended.
           if (type === 'done') {
-            doneEmitted = true;
-            emit('done', {
-              result: event.result ?? event.data ?? null
-            });
+            result = event.result ?? event.data ?? null;
             return;
           }
 
           if (type === 'error') {
-            emit('error', {
+            spoken.flush();
+            spoken.line('error', {
               message: event.message ?? event.error ?? 'Unknown wired session error'
             });
             return;
           }
 
-          emit(type ?? 'event', event);
+          spoken.line(type ?? 'event', event);
         }
       });
 
-      if (sent?.steered) {
-        emit('text', { text: 'I added that to what I am already working on.' });
-      }
-
-      if (!doneEmitted) {
-        emit('done', {
-          result: null
+      spoken.flush();
+      sayOutcome(spoken, sent);
+      emit('done', { result });
+    } catch (error) {
+      spoken?.flush();
+      // "Still busy with your last message" is something to hear, not a broken model.
+      if (spoken && error?.code === 'busy') {
+        spoken.say(error.message);
+        emit('done', { result: null });
+      } else {
+        emit('error', {
+          message: error?.message || String(error)
         });
       }
-    } catch (error) {
-      emit('error', {
-        message: error?.message || String(error)
-      });
+    } finally {
+      spoken?.stop();
     }
 
     res.end();
+  }
+
+  // How a turn ended, when the streamed text does not already say it.
+  function sayOutcome(spoken, sent) {
+    if (sent?.steered) {
+      spoken.say('I added that to what I am already working on.');
+      return;
+    }
+    const reply = sent?.assistantEvent;
+    if (reply?.error) {
+      const why = String(reply.error).split('\n')[0].slice(0, 160);
+      spoken.say(`${spoken.answered ? 'That stopped early' : 'That did not work'}: ${why}`);
+      return;
+    }
+    if (spoken.answered) return;
+    // Some engines hand over their whole reply at the end, and slash commands answer with a notice.
+    const whole = String(reply?.text || sent?.event?.text || '').trim();
+    spoken.say(whole && whole !== '(no output)' ? whole : 'I finished, but I have nothing to report.');
   }
 
   async function handlePair(req, res, body) {
