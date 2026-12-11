@@ -41,16 +41,18 @@ export class ProjectRegistry {
     return this.projects.find((p) => p.id === id) || null;
   }
 
-  add({ id, name, path: repoPath, previewUrl = '', mcps = [], env = {}, localOnly = false, description = '' }) {
+  add({ id, name, path: repoPath, previewUrl = '', previewSsoToken = '', mcps = [], env = {}, localOnly = false, description = '' }) {
     const cleanId = (id || name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
     if (!cleanId) throw new Error('Project id or name is required');
     if (!repoPath) throw new Error('Canonical repo path is required');
     if (this.get(cleanId)) throw new Error(`Project already exists: ${cleanId}`);
+    const cleanSsoToken = typeof previewSsoToken === 'string' ? previewSsoToken.trim().toLowerCase() : '';
     const entry = {
       id: cleanId,
       name: name || cleanId,
       path: path.resolve(repoPath),
       previewUrl: previewUrl || '',
+      ...(cleanSsoToken ? { previewSsoToken: cleanSsoToken } : {}),
       mcps: Array.isArray(mcps) ? [...new Set(mcps)] : [],
       env: cleanEnvMap(env),
       localOnly: Boolean(localOnly),
@@ -66,6 +68,11 @@ export class ProjectRegistry {
     if (!proj) throw new Error(`Unknown project: ${id}`);
     if (typeof patch.name === 'string') proj.name = patch.name;
     if (typeof patch.previewUrl === 'string') proj.previewUrl = patch.previewUrl;
+    if (typeof patch.previewSsoToken === 'string') {
+      const cleanSsoToken = patch.previewSsoToken.trim().toLowerCase();
+      if (cleanSsoToken) proj.previewSsoToken = cleanSsoToken;
+      else delete proj.previewSsoToken;
+    }
     if (typeof patch.localOnly === 'boolean') proj.localOnly = patch.localOnly;
     if (typeof patch.description === 'string') proj.description = patch.description;
     if (Array.isArray(patch.mcps)) proj.mcps = [...new Set(patch.mcps)];

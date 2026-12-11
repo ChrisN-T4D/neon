@@ -3,6 +3,23 @@ import https from 'node:https';
 import net from 'node:net';
 import { stripNeonAuthCookies } from './writing.mjs';
 
+const MIN_SSO_KEY_LEN = 32;
+const STRIPPED_SSO_HEADERS = new Set([
+  'x-lab-sso-key',
+  'x-authenticated-user',
+  'x-authenticated-email',
+  'x-neon-user',
+]);
+
+function isStrippedInboundHeader(name) {
+  const lower = String(name || '').toLowerCase();
+  return (
+    STRIPPED_SSO_HEADERS.has(lower) ||
+    lower.startsWith('remote-') ||
+    lower.startsWith('x-auth-')
+  );
+}
+
 function stripFrameAncestors(csp) {
   if (!csp) return '';
   return String(csp)
@@ -77,7 +94,35 @@ function errorHtml(projectName, previewUrl, message) {
   </div></body></html>`;
 }
 
-export function createPreviewProxy({ projectRegistry }) {
+export function createPreviewProxy({ projectRegistry, tokenStore = null, allowedSsoUsers = [] }) {
+  const allowedUsers = new Set(
+    (Array.isArray(allowedSsoUsers) ? allowedSsoUsers : [])
+      .map((u) => String(u || '').trim())
+      .filter(Boolean),
+  );
+
+  function resolveDevSsoHeaders(proj, authUser) {
+    const tokenName = typeof proj?.previewSsoToken === 'string' ? proj.previewSsoToken.trim() : '';
+    const user = typeof authUser?.user === 'string' ? authUser.user.trim() : '';
+    if (!tokenName || !tokenStore || !user || !allowedUsers.has(user) || /[\r\n]/.test(user)) {
+      return null;
+    }
+    let key = '';
+    try {
+      key = String(tokenStore.get(tokenName) || '').trim();
+    } catch {
+      return null;
+    }
+    if (key.length < MIN_SSO_KEY_LEN || /[\r\n]/.test(key)) {
+      return null;
+    }
+    return {
+      'x-lab-sso-key': key,
+      'remote-email': user,
+      'remote-groups': 'admins',
+    };
+  }
+
   function resolveTarget(pathname, search = '') {
     const m = pathname.match(/^\/preview\/([^/]+)(\/.*)?$/);
     if (!m) return null;
@@ -101,7 +146,7 @@ export function createPreviewProxy({ projectRegistry }) {
     return { projectId, proj, targetUrl, prefix };
   }
 
-  function proxyHttp(req, res, urlObj) {
+  function proxyHttp(req, res, urlObj, authUser = null) {
     const resolved = resolveTarget(urlObj.pathname, urlObj.search);
     if (!resolved) {
       res.writeHead(404, { 'content-type': 'text/plain' });
@@ -125,7 +170,11 @@ export function createPreviewProxy({ projectRegistry }) {
     const mod = targetUrl.protocol === 'https:' ? https : http;
     const isHttpsReq = req.socket?.encrypted || req.headers['x-forwarded-proto'] === 'https';
 
-    const headers = { ...req.headers };
+    const headers = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (isStrippedInboundHeader(k)) continue;
+      headers[k] = v;
+    }
     headers.host = targetUrl.host;
     headers['accept-encoding'] = 'identity';
     if (headers.cookie) {
@@ -142,6 +191,10 @@ export function createPreviewProxy({ projectRegistry }) {
       } catch {
         headers.referer = `${targetUrl.origin}/`;
       }
+    }
+    const ssoHeaders = resolveDevSsoHeaders(proj, authUser);
+    if (ssoHeaders) {
+      Object.assign(headers, ssoHeaders);
     }
 
     const proxyReq = mod.request(
@@ -202,7 +255,7 @@ export function createPreviewProxy({ projectRegistry }) {
     req.pipe(proxyReq);
   }
 
-  function proxyUpgrade(req, socket, head) {
+  function proxyUpgrade(req, socket, head, authUser = null) {
     let urlObj;
     try {
       urlObj = new URL(req.url || '/', 'http://localhost');
@@ -215,22 +268,28 @@ export function createPreviewProxy({ projectRegistry }) {
       socket.destroy();
       return;
     }
-    const { targetUrl } = resolved;
+    const { proj, targetUrl } = resolved;
+    const ssoHeaders = resolveDevSsoHeaders(proj, authUser);
     const port = Number(targetUrl.port) || (targetUrl.protocol === 'https:' ? 443 : 80);
     const upstream = net.connect(port, targetUrl.hostname, () => {
       const pathAndQuery = `${targetUrl.pathname}${targetUrl.search || ''}`;
       const headerLines = Object.entries(req.headers)
         .flatMap(([k, v]) => {
           const lower = k.toLowerCase();
+          if (isStrippedInboundHeader(lower)) return [];
           if (lower === 'host') return [`${k}: ${targetUrl.host}`];
           if (lower === 'cookie') {
             const cleaned = stripNeonAuthCookies(v);
             return cleaned ? [`${k}: ${cleaned}`] : [];
           }
           return [`${k}: ${v}`];
-        })
-        .join('\r\n');
-      upstream.write(`${req.method} ${pathAndQuery} HTTP/${req.httpVersion}\r\n${headerLines}\r\n\r\n`);
+        });
+      if (ssoHeaders) {
+        for (const [k, v] of Object.entries(ssoHeaders)) {
+          headerLines.push(`${k}: ${v}`);
+        }
+      }
+      upstream.write(`${req.method} ${pathAndQuery} HTTP/${req.httpVersion}\r\n${headerLines.join('\r\n')}\r\n\r\n`);
       if (head && head.length) upstream.write(head);
       upstream.pipe(socket);
       socket.pipe(upstream);
