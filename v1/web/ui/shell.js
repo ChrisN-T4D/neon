@@ -34,7 +34,9 @@
   function showOffice() {
     if (officeFrame) return;
     // path= tells the stream client where its websocket lives behind the proxy; resize=remote fits the desktop to this pane.
-    officeFrame = mk('iframe', { src: '/office/?autoconnect=true&resize=remote&reconnect=true&path=office/websockify', title: 'GenOffice desktop', allow: 'clipboard-read; clipboard-write; fullscreen' });
+    // The stream client treats being inside an iframe as embedded mode and then turns clipboard sync and its side panel off,
+    // unless show_control_bar is set; it reads that from the URL fragment, not the query string.
+    officeFrame = mk('iframe', { src: '/office/?autoconnect=true&resize=remote&reconnect=true&path=office/websockify#show_control_bar=true', title: 'GenOffice desktop', allow: 'clipboard-read; clipboard-write; fullscreen' });
     views.office.replaceChildren(officeFrame);
   }
   // ---- Job Board (the route id stays "code" so old links and open_workspace calls keep working)
