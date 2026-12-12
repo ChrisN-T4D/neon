@@ -33,6 +33,7 @@ export class SessionManager extends EventEmitter {
     broker = null,
     attachments = null,
     memoryClient = null,
+    quickLane = null,
   }) {
     super();
     this.scopeId = scopeId;
@@ -52,6 +53,7 @@ export class SessionManager extends EventEmitter {
     this.broker = broker;
     this.attachments = attachments;
     this.memoryClient = memoryClient;
+    this.quickLane = quickLane;
 
     this.store = new EventStore(this.dir);
     this.statePath = path.join(this.dir, 'state.json');
@@ -388,6 +390,15 @@ export class SessionManager extends EventEmitter {
     }
   }
 
+  // The last few spoken turns, for the quick lane. Private turns stay out when the lane may search the web.
+  #quickHistory(beforeSeq, allowWeb) {
+    return this.store
+      .readRecent(30)
+      .filter((e) => e.seq < beforeSeq && (e.type === 'user' || e.type === 'assistant') && e.text && !(allowWeb && e.private))
+      .slice(-6)
+      .map((e) => ({ role: e.type, text: String(e.text) }));
+  }
+
   async #runTurn(prep, onEvent) {
     const { trimmed, atts } = prep;
     const { activePage, activeMode, requestedEngine, effectiveLocalOnly } = prep;
@@ -445,10 +456,20 @@ export class SessionManager extends EventEmitter {
     });
     this.emit('event', userEv);
 
-    const runAttempt = async (engineId, pickReason, pickNotice = null) => {
-      const runner = this.registry.createRunner(engineId);
+    const runAttempt = async (engineId, pickReason, pickNotice = null, opts = {}) => {
+      // Spoken questions try the quick lane first: code picks a tier (time, home, weather, facts, chat) and loads
+      // only that tier's tools. Anything that needs the full agent comes back as a handoff and re-runs below.
+      const quick = !opts.skipQuick && activePage === 'voice' && (pickReason === 'voice_local_first' || pickReason === 'local_only')
+        && this.quickLane?.enabled && !atts.length
+        ? this.quickLane.start({
+          text: trimmed,
+          history: this.#quickHistory(userEv.seq, !effectiveLocalOnly),
+          allowWeb: !effectiveLocalOnly,
+        })
+        : null;
+      const runner = quick ? { tier: 'local' } : this.registry.createRunner(engineId);
       const seg = this.state.seg;
-      const resumeId = seg.threads[engineId] || null;
+      const resumeId = quick ? null : seg.threads[engineId] || null;
       const lastSeenSeq = seg.seen[engineId] || seg.startSeq;
 
       // Catch up only messages this engine hasn't seen yet (before the current user turn)
@@ -462,7 +483,7 @@ export class SessionManager extends EventEmitter {
 
       // On a fresh segment with no resumed engine thread, ask Memory for a concise request-aware continuity summary
       let memoryContext = '';
-      if (!resumeId && seg.turns === 0 && this.memoryClient && !prep.scheduled) {
+      if (!quick && !resumeId && seg.turns === 0 && this.memoryClient && !prep.scheduled) {
         memoryContext = await buildContinuityContext({
           prompt: trimmed,
           memoryClient: this.memoryClient,
@@ -472,7 +493,7 @@ export class SessionManager extends EventEmitter {
         });
       }
 
-      const projCtx = this.getProjectContext ? await this.getProjectContext(this.project) : { state: '', checklist: '', plan: '' };
+      const projCtx = this.getProjectContext && !quick ? await this.getProjectContext(this.project) : { state: '', checklist: '', plan: '' };
       const systemPrompt = buildSystemPrompt({
         page: activePage,
         mode: activeMode,
@@ -499,7 +520,7 @@ export class SessionManager extends EventEmitter {
       promptParts.push(trimmed || 'Please examine the attached file(s).');
       const composedPrompt = promptParts.join('\n\n');
 
-      const mcpConfig = this.mcpResolver.resolveFor({
+      const mcpConfig = quick ? {} : this.mcpResolver.resolveFor({
         page: activePage,
         project: this.project,
         serverBaseUrl: this.serverBaseUrl,
@@ -508,16 +529,18 @@ export class SessionManager extends EventEmitter {
         localOnly: effectiveLocalOnly,
       });
 
-      const handle = runner.start({
-        prompt: composedPrompt,
-        cwd: this.project?.path || os.homedir(),
-        systemPrompt,
-        resume: resumeId,
-        mcpConfig,
-        nativeTools: Boolean(this.project) || activePage === 'projects',
-        env: runEnv,
-        attachments: attCtx.deliver,
-      });
+      const handle = quick
+        ? { events: quick.events, cancel: quick.cancel, steer: async () => false }
+        : runner.start({
+          prompt: composedPrompt,
+          cwd: this.project?.path || os.homedir(),
+          systemPrompt,
+          resume: resumeId,
+          mcpConfig,
+          nativeTools: Boolean(this.project) || activePage === 'projects',
+          env: runEnv,
+          attachments: attCtx.deliver,
+        });
 
       this.activeRun = { engineId, tier: runner.tier, cancel: handle.cancel, steer: handle.steer, privacy };
       this.state.active = { engineId, startedAt: Date.now(), userSeq: userEv.seq };
@@ -530,14 +553,16 @@ export class SessionManager extends EventEmitter {
         ...(pickNotice ? { notice: pickNotice } : {}),
         mode: activeMode,
         mcps: Object.keys(mcpConfig),
+        ...(quick ? { lane: 'quick', tier: quick.tier } : {}),
       });
-      if (onEvent) onEvent({ type: 'run_start', engineId, reason: pickReason, ...(pickNotice ? { notice: pickNotice } : {}) });
+      if (onEvent) onEvent({ type: 'run_start', engineId, reason: pickReason, ...(quick ? { lane: 'quick', tier: quick.tier } : {}), ...(pickNotice ? { notice: pickNotice } : {}) });
 
       let finalText = '';
       let finalThreadId = resumeId;
       let contextTokens = 0;
       let rateLimited = false;
       let errorMsg = null;
+      let handoff = null;
       const toolLog = [];
       const blocks = [];
       const toolBlockById = new Map();
@@ -576,6 +601,8 @@ export class SessionManager extends EventEmitter {
               || [...blocks].reverse().find((b) => b.type === 'tool' && b.ok === null);
             if (tb) tb.ok = !ev.isError;
             this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, id: ev.id, isError: ev.isError, output: ev.output });
+          } else if (ev.type === 'handoff') {
+            handoff = ev.reason || 'needs the agent';
           } else if (ev.type === 'error') {
             errorMsg = ev.message;
             if (ev.rateLimited) rateLimited = true;
@@ -597,10 +624,18 @@ export class SessionManager extends EventEmitter {
         .map((b) => (b.type === 'text' ? { type: 'text', text: b.text.trim() } : { type: 'tool', name: b.name, ok: b.ok !== false }))
         .filter((b) => b.type !== 'text' || b.text.length > 0);
 
-      return { engineId, finalText, finalThreadId, contextTokens, rateLimited, errorMsg, toolLog, blocks: cleanBlocks };
+      return {
+        engineId, finalText, finalThreadId, contextTokens, rateLimited, errorMsg, toolLog, blocks: cleanBlocks,
+        quick: Boolean(quick), handoff,
+      };
     };
 
     let result = await runAttempt(pick.engineId, pick.reason, pick.notice || null);
+
+    // The quick lane steps aside when a question needs the full agent, or when it could not answer at all.
+    if (result.quick && !result.finalText.trim() && (result.handoff || result.errorMsg)) {
+      result = await runAttempt(pick.engineId, 'voice_handoff', null, { skipQuick: true });
+    }
 
     // Record cooldown whenever any engine hits a quota/rate limit, and auto-failover if auto-routed
     if (result.rateLimited) {
@@ -633,14 +668,18 @@ export class SessionManager extends EventEmitter {
       blocks: Array.isArray(result.blocks) && result.blocks.length ? result.blocks : null,
       tools: result.toolLog,
       error: result.errorMsg || null,
+      ...(result.quick ? { lane: 'quick' } : {}),
       ...privacy,
     });
 
-    if (result.finalThreadId) {
-      this.state.seg.threads[result.engineId] = result.finalThreadId;
+    // A quick-lane answer is not part of any engine thread: the agent's next turn catches up on it from the log.
+    if (!result.quick) {
+      if (result.finalThreadId) {
+        this.state.seg.threads[result.engineId] = result.finalThreadId;
+      }
+      this.state.seg.seen[result.engineId] = assistantEv.seq;
+      this.state.seg.turns += 1;
     }
-    this.state.seg.seen[result.engineId] = assistantEv.seq;
-    this.state.seg.turns += 1;
     if (result.contextTokens) this.state.seg.lastContextTokens = result.contextTokens;
     this.state.lastSpokeAt = Date.now();
     this.#saveState();
@@ -656,7 +695,7 @@ export class SessionManager extends EventEmitter {
 }
 
 export class SessionHub {
-  constructor({ dataDir = DATA_DIR, registry, router, mcpResolver, localModel, serverBaseUrl, projectRegistry, getProjectContext, getSoul, ownerName = null, tokenStore = null, broker = null, attachments = null, memoryClient = null }) {
+  constructor({ dataDir = DATA_DIR, registry, router, mcpResolver, localModel, serverBaseUrl, projectRegistry, getProjectContext, getSoul, ownerName = null, tokenStore = null, broker = null, attachments = null, memoryClient = null, quickLane = null }) {
     this.dataDir = ensureDir(path.join(dataDir, 'sessions'));
     this.registry = registry;
     this.router = router;
@@ -671,6 +710,7 @@ export class SessionHub {
     this.broker = broker;
     this.attachments = attachments;
     this.memoryClient = memoryClient;
+    this.quickLane = quickLane;
     this.sessions = new Map();
   }
 
@@ -710,6 +750,7 @@ export class SessionHub {
       broker: this.broker,
       attachments: this.attachments,
       memoryClient: this.memoryClient,
+      quickLane: this.quickLane,
     });
     this.sessions.set(scopeId, mgr);
     return mgr;

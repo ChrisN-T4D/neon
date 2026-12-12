@@ -1,0 +1,20 @@
+{
+  "_about": "What Neon says out loud after a home command. Each list is a set of lines, and Neon rotates through them. Placeholders: {name} what was changed, {is} is or are to match it, {value} a number or setting, {count} how many things, {failed} what did not answer, {answer} Home Assistant's yes or no. To change any list, copy the key into data/home-replies.json and edit it there; the file is read again on every reply, so no restart is needed.",
+  "on": ["{name} {is} on.", "Turned on {name}.", "Done, {name} on."],
+  "off": ["{name} {is} off.", "Turned off {name}.", "Done, {name} off."],
+  "open": ["{name} {is} open.", "Opened {name}."],
+  "close": ["{name} {is} closed.", "Closed {name}."],
+  "lock": ["{name} {is} locked.", "Locked {name}."],
+  "unlock": ["{name} {is} unlocked.", "Unlocked {name}."],
+  "set": ["{name} {is} set to {value}.", "{name}, {value}."],
+  "partial": ["Done, except {failed} did not answer."],
+  "failed": ["{failed} did not answer.", "That did not work."],
+  "not_found": ["I could not find anything called that.", "Nothing here by that name."],
+  "unsure": ["Home Assistant says {answer}, but it did not match a particular device, so I am not sure."],
+  "ambiguous": ["More than one thing matches that. Which one?"],
+  "unreachable": ["Home Assistant did not answer.", "I could not reach the house just now."],
+  "weather_unreachable": ["I could not get the weather just now."],
+  "search_unreachable": ["I could not search just now."],
+  "time": ["It is {time}."],
+  "date": ["Today is {date}."]
+}

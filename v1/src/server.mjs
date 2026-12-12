@@ -28,6 +28,7 @@ import { createQuotaCollector } from './lab/quotas.mjs';
 import { createLegacyUiAdapter } from './compat/legacy-ui-api.mjs';
 import { TokenStore } from './tokens/store.mjs';
 import { createBroker } from './ops/broker.mjs';
+import { createQuickLane } from './voice/quick-lane.mjs';
 import { ApprovalStore } from './ops/approvals.mjs';
 import { createOpsMcpHandler } from './mcp/ops-server.mjs';
 import { ScheduleManager } from './schedules/manager.mjs';
@@ -119,8 +120,26 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   }, 3600_000);
   attachmentSweepTimer.unref();
 
+  // Spoken questions: a code-picked tier loads only the tools it needs (clock, Home Assistant, weather, web search).
+  const quickLaneLog = (entry) => {
+    try {
+      fs.mkdirSync(path.join(dataDir, 'voice'), { recursive: true });
+      fs.appendFileSync(path.join(dataDir, 'voice', 'quick.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
+    } catch {}
+  };
+  const quickLane = createQuickLane({
+    localModel: cfg.neon.localModel || {},
+    voice: cfg.neon.voice || {},
+    homeUrl: cfg.neon.brief?.homeAssistant?.url || '',
+    getToken: () => tokenStore.get(cfg.neon.brief?.homeAssistant?.tokenName || 'homeassistant'),
+    getSoul: renderSoul,
+    tz,
+    log: quickLaneLog,
+  });
+
   const sessionHub = new SessionHub({
     dataDir,
+    quickLane,
     attachments,
     tokenStore,
     broker,
