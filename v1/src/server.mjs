@@ -22,6 +22,7 @@ import { createDeviceMcpHandler } from './devices/node-mcp.mjs';
 import { APK_NAME, PC_INSTALLER_NAME, createDownloadStore, buildNodeBundle, streamDownloadFile } from './devices/downloads.mjs';
 import { createPhoneHandler } from './phone/routes.mjs';
 import { createServiceProxy } from './proxy/writing.mjs';
+import { createStreamProxy } from './proxy/stream.mjs';
 import { createPreviewProxy } from './proxy/preview.mjs';
 import { collectLabStatus } from './lab/status.mjs';
 import { createQuotaCollector } from './lab/quotas.mjs';
@@ -108,6 +109,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
   const terminals = new TerminalManager({ projectRegistry });
   const handleDeviceMcp = createDeviceMcpHandler({ nodeHub, cadConfig: cfg.neon.devices?.cad });
   const serviceProxy = createServiceProxy({ writingConfig: cfg.neon.writing, moneyConfig: cfg.neon.money });
+  const streamProxy = createStreamProxy({ ...(cfg.neon.office || {}), loginEnforced: Boolean(oidc) });
   const allowedSsoUsers = process.env.NEON_ALLOWED_USERS
     ? process.env.NEON_ALLOWED_USERS.split(',').map((x) => x.trim()).filter(Boolean)
     : Array.isArray(cfg.neon.auth?.allowed) && cfg.neon.auth.allowed.length
@@ -404,6 +406,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       if (pathname === '/wb' || pathname.startsWith('/wb/')) {
         const stripped = pathname.slice(3) + (urlObj.search || '');
         return serviceProxy.proxyWriting(req, res, stripped || '/');
+      }
+
+      // GenOffice desktop stream (/office/* -> KasmVNC on loopback). Neon's sign-in gates it; the stream's own
+      // password is added by the proxy.
+      if (streamProxy.matches(pathname)) {
+        return streamProxy.proxyHttp(req, res, urlObj);
       }
 
       // Same-origin Project Preview reverse proxy (/preview/<projectId>/* -> project.previewUrl)
@@ -945,6 +953,8 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       terminals.proxyUpgrade(req, socket, head);
     } else if ((req.url || '').startsWith('/preview/')) {
       previewProxy.proxyUpgrade(req, socket, head, authUser);
+    } else if (streamProxy.matches((req.url || '').split('?')[0])) {
+      streamProxy.proxyUpgrade(req, socket, head);
     } else {
       socket.destroy();
     }

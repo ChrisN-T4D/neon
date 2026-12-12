@@ -6,11 +6,12 @@
   const BOARD = (window.NEON_UI?.boardUrl || '').replace(/\/?$/, '/'); // the Job Board's own address (behind the same sign-in)
   const $ = (id) => document.getElementById(id);
   if (new URLSearchParams(location.search).has('bare')) document.body.classList.add('bare'); // tray quick chat: just the chat, no tabs
-  const views = { home: $('view-home'), plans: $('view-plans'), write: $('view-write'), code: $('view-code'), money: $('view-money'), coding: $('view-coding'), chat: $('view-chat'), projects: $('view-projects'), mockup: $('view-mockup') };
-  const titles = { home: 'Home', plans: 'Plans and goals', write: 'Writing', code: 'Job Board', money: 'Money Matters', coding: 'Coding', chat: 'Chatting', projects: 'Projects', mockup: 'Mockup' };
+  const views = { home: $('view-home'), plans: $('view-plans'), write: $('view-write'), office: $('view-office'), code: $('view-code'), money: $('view-money'), coding: $('view-coding'), chat: $('view-chat'), projects: $('view-projects'), mockup: $('view-mockup') };
+  const titles = { home: 'Home', plans: 'Plans and goals', write: 'Writing', office: 'Office', code: 'Job Board', money: 'Money Matters', coding: 'Coding', chat: 'Chatting', projects: 'Projects', mockup: 'Mockup' };
   const mk = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (k === 'text') n.textContent = v; else if (k === 'class') n.className = v; else n.setAttribute(k, v); } n.append(...kids); return n; };
   // Tabs for modules that are off (or a Job Board that is not answering) are taken out, and their routes fall back to Home.
   if (!window.NEON_UI?.writing) { document.querySelector('.tab[data-view="write"]')?.remove(); delete views.write; }
+  if (!window.NEON_UI?.office) { document.querySelector('.tab[data-view="office"]')?.remove(); delete views.office; }
   if (!window.NEON_UI?.boardUrl) { document.querySelector('.tab[data-view="code"]')?.remove(); delete views.code; }
   if (!window.NEON_UI?.moneyMattersUrl) { document.querySelector('.tab[data-view="money"]')?.remove(); delete views.money; }
   const route = () => { const [name, qs] = location.hash.replace(/^#\/?/, '').split('?'); return { name: views[name] ? name : 'home', params: new URLSearchParams(qs || '') }; };
@@ -27,6 +28,14 @@
     } else if (doc && doc !== wbDoc) { // the workbench reads its link only when it loads, so a different document needs a reload
       wbDoc = doc; wbFrame.contentWindow.location.replace(`/wb/${hash}`); wbFrame.contentWindow.location.reload();
     }
+  }
+  // ---- Office (module): the GenOffice desktop on the Neon host, streamed through Neon's /office/ proxy (same sign-in; the stream's own password stays on the server)
+  let officeFrame = null;
+  function showOffice() {
+    if (officeFrame) return;
+    // path= tells the stream client where its websocket lives behind the proxy; resize=remote fits the desktop to this pane.
+    officeFrame = mk('iframe', { src: '/office/?autoconnect=true&resize=remote&reconnect=true&path=office/websockify', title: 'GenOffice desktop', allow: 'clipboard-read; clipboard-write; fullscreen' });
+    views.office.replaceChildren(officeFrame);
   }
   // ---- Job Board (the route id stays "code" so old links and open_workspace calls keep working)
   let boardFrame = null, boardUrl = null;
@@ -169,6 +178,7 @@
     document.body.classList.toggle('fill', name !== 'home'); // phone CSS: these views fill the screen between the top and bottom bars
     document.title = `${titles[name]} · Neon`;
     if (name === 'write' && window.NEON_UI?.writing) showWrite(params);
+    if (name === 'office' && window.NEON_UI?.office) showOffice();
     if (name === 'plans') window.neonPlans?.show();
     if (name === 'code') showCode(params);
     if (name === 'money' && window.NEON_UI?.moneyMattersUrl) showMoney();

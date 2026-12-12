@@ -8,7 +8,7 @@
     const browser = app ? 'android-webview' : /Edg(?:e|A|iOS)?\//.test(ua) ? 'edge' : /SamsungBrowser\//.test(ua) ? 'samsung-internet' : /Firefox\/|FxiOS\//.test(ua) ? 'firefox' : /Chrome\/|CriOS\//.test(ua) ? 'chrome' : /Safari\//.test(ua) ? 'safari' : 'other';
     const os = /Android/i.test(ua) ? 'android' : /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : /Windows/i.test(ua) ? 'windows' : /Macintosh|Mac OS/i.test(ua) ? 'macos' : /Linux/i.test(ua) ? 'linux' : 'other';
     const name = location.hash.replace(/^#\/?/, '').split('?')[0];
-    const workbench = { chat: 'chatting', coding: 'coding', write: 'writing', code: 'job-board', rental: 'rental', mockup: 'mockup', home: 'home' }[name] || 'home';
+    const workbench = { chat: 'chatting', coding: 'coding', write: 'writing', office: 'office', code: 'job-board', rental: 'rental', mockup: 'mockup', home: 'home' }[name] || 'home';
     const view = document.getElementById('view-' + ({chatting:'chat', 'job-board':'code', writing:'write'}[workbench] || workbench));
     const root = view?.querySelector('.chatsplit');
     const wide = innerWidth >= 1000;

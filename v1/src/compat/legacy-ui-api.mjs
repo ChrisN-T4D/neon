@@ -324,6 +324,7 @@ export function createLegacyUiAdapter({
     if (pathname === '/ui-config.js' && method === 'GET') {
       const js = `window.NEON_UI = ${JSON.stringify({
         writing: Boolean(cfg.neon.writing?.url),
+        office: Boolean(cfg.neon.office?.url),
         boardUrl: '',
         moneyMattersUrl: cfg.neon.money?.url || '',
         rentalUrl: '',
