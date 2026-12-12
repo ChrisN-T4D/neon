@@ -234,6 +234,8 @@ test('Tokens vault is write-only, Schedules CRUD works, Plans removed from radia
     // Plans removed from radial nav in /shell.js
     const shellJs = await fetch(`${base}/shell.js`).then((r) => r.text());
     assert.doesNotMatch(shellJs, /\['plans', '⚑', 'Plans and goals'\]/);
+    // Office has a radial slot, shown only when the Office tab is on
+    assert.match(shellJs, /window\.NEON_UI\?\.office \? \[\['office', '▤', 'Office'\]\] : \[\]/);
 
     // Per-project terminal URL in /projects.js
     const projJs = await fetch(`${base}/projects.js`).then((r) => r.text());

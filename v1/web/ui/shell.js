@@ -224,7 +224,7 @@
     const bridge = window.NeonVoice;
     if (!bridge || typeof bridge.start !== 'function' || typeof bridge.stop !== 'function') return;
     const workbenches = [
-      ['home', '⌂', 'Home'], ['plans', '⚑', 'Plans and goals'], ...(window.NEON_UI?.writing ? [['write', '✎', 'Write']] : []), ['chat', '◌', 'Chatting'], ['projects', '▦', 'Projects'], ...(window.NEON_UI?.moneyMattersUrl ? [['money', '$', 'Money']] : [])
+      ['home', '⌂', 'Home'], ['plans', '⚑', 'Plans and goals'], ...(window.NEON_UI?.writing ? [['write', '✎', 'Write']] : []), ...(window.NEON_UI?.office ? [['office', '▤', 'Office']] : []), ['chat', '◌', 'Chatting'], ['projects', '▦', 'Projects'], ...(window.NEON_UI?.moneyMattersUrl ? [['money', '$', 'Money']] : [])
     ];
     const radial = mk('div', { class: 'phone-radial', 'aria-label': 'Phone navigation and voice' });
     const scrim = mk('button', { class: 'phone-radial-scrim', type: 'button', 'aria-label': 'Close workbench menu' });
