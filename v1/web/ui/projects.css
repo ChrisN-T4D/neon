@@ -88,6 +88,17 @@
   color: var(--ok);
 }
 
+.pj-badge.plan {
+  background: var(--plan-soft);
+  color: var(--plan);
+}
+
+.pj-badge.paused {
+  background: var(--panel2);
+  color: var(--muted);
+  border: 1px dashed var(--line);
+}
+
 .pj-badge.local {
   background: var(--accent-soft);
   color: var(--accent);
@@ -108,6 +119,15 @@
 .pj-dot.run {
   background: var(--ok);
   animation: pj-pulse 1.4s infinite;
+}
+
+.pj-dot.plan {
+  background: var(--plan);
+}
+
+.pj-dot.paused {
+  background: transparent;
+  border: 2px solid var(--muted);
 }
 
 .pj-dot.idle {

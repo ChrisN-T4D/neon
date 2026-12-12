@@ -709,10 +709,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
 
       // Projects API
       if (pathname === '/api/projects' && method === 'GET') {
+        const pendingTaps = approvals.list({ pendingOnly: true });
         const list = projectRegistry.list().map((p) => ({
           ...p,
           git: getGitState(p.path),
           activeJobs: jobs.list(p.id).filter((j) => j.status === 'running').length,
+          pendingApprovals: pendingTaps.filter((a) => a.project === p.id).length,
           plan: plans.summaryFor(p.id),
         }));
         return sendJson(res, 200, { projects: list });

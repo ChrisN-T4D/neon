@@ -3,7 +3,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { DATA_DIR, ensureDir, readJson, writeJsonAtomic } from '../config.mjs';
 
-export const PLAN_STATUSES = ['draft', 'approved', 'building', 'done'];
+export const PLAN_STATUSES = ['draft', 'approved', 'building', 'attention', 'paused', 'done'];
 export const STEP_STATUSES = ['pending', 'in_progress', 'done', 'skipped'];
 
 function normalizeStep(raw, idx) {

@@ -29,7 +29,7 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
     description:
       'Read, propose, update, or archive the active project\'s Plan card in the Projects UI. ' +
       'Call action="propose" whenever proposing a plan in Plan-First mode, action="update_step" ' +
-      'as you work through steps, and action="set_status" to mark building/done.',
+      'as you work through steps, and action="set_status" to mark building/attention/paused/done.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -65,8 +65,8 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
         },
         status: {
           type: 'string',
-          enum: ['draft', 'approved', 'building', 'done'],
-          description: 'Plan status (propose defaults to "draft")',
+          enum: ['draft', 'approved', 'building', 'attention', 'paused', 'done'],
+          description: 'Plan status (propose defaults to "draft"). "attention" shows Needs you on the project: set it when you are blocked waiting on the user. "paused" shows Paused: set it when work is on hold; set "building" again to resume.',
         },
         stepNumber: {
           type: 'integer',

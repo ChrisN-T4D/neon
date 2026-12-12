@@ -1,12 +1,12 @@
 :root{ /* single column dashboard, cards flow in a responsive grid */
   --bg:#eef0f4; --panel:#fff; --panel2:#f5f6f9; --fg:#171b26; --muted:#5d6577; --line:#d5d9e2;
-  --accent:#2f5bea; --accent-soft:#e1e8fd; --agent:#b86a00; --agent-soft:#fbecd2;
+  --accent:#2f5bea; --accent-soft:#e1e8fd; --plan:#0a7fbf; --plan-soft:#d9eefb; --agent:#b86a00; --agent-soft:#fbecd2;
   --ok:#0f7a6b; --ok-soft:#d6f0eb; --bad:#b3261e; --bad-soft:#fbe0de;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --mono:ui-monospace,Menlo,Consolas,monospace}
 @media (prefers-color-scheme: dark){:root{--bg:#0e1118;--panel:#161a24;--panel2:#1d2230;--fg:#e7eaf2;--muted:#9aa3b8;--line:#2c3345;
-  --accent:#7d9bff;--accent-soft:#222f5c;--agent:#f0b04c;--agent-soft:#3a2c10;--ok:#4fd1bd;--ok-soft:#10332e;--bad:#ff8a80;--bad-soft:#3e1a18;color-scheme:dark}}
+  --accent:#7d9bff;--accent-soft:#222f5c;--plan:#6ccaf7;--plan-soft:#11364b;--agent:#f0b04c;--agent-soft:#3a2c10;--ok:#4fd1bd;--ok-soft:#10332e;--bad:#ff8a80;--bad-soft:#3e1a18;color-scheme:dark}}
 :root.dark{--bg:#0e1118;--panel:#161a24;--panel2:#1d2230;--fg:#e7eaf2;--muted:#9aa3b8;--line:#2c3345;
-  --accent:#7d9bff;--accent-soft:#222f5c;--agent:#f0b04c;--agent-soft:#3a2c10;--ok:#4fd1bd;--ok-soft:#10332e;--bad:#ff8a80;--bad-soft:#3e1a18;color-scheme:dark}
+  --accent:#7d9bff;--accent-soft:#222f5c;--plan:#6ccaf7;--plan-soft:#11364b;--agent:#f0b04c;--agent-soft:#3a2c10;--ok:#4fd1bd;--ok-soft:#10332e;--bad:#ff8a80;--bad-soft:#3e1a18;color-scheme:dark}
 *{box-sizing:border-box}html,body{margin:0}
 :root{--sab:env(safe-area-inset-bottom,0px);--bar-h:61px}.in-app{--sab:0px} /* --bar-h: the phone bottom bar (60px row + 1px border), without the safe-area inset */
 body{background:var(--bg);color:var(--fg);font:15px/1.5 var(--sans)}

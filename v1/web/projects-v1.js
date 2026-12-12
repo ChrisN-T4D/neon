@@ -26,6 +26,8 @@
     draft: { label: 'Draft — waiting for approval', cls: 'draft' },
     approved: { label: 'Approved', cls: 'approved' },
     building: { label: 'Building', cls: 'building' },
+    attention: { label: 'Needs you', cls: 'attention' },
+    paused: { label: 'Paused', cls: 'paused' },
     done: { label: 'Done', cls: 'done' },
   };
 
@@ -111,8 +113,10 @@
       /* Desktop panebar + badge dots */
       .pj-panebar button{display:inline-flex;align-items:center;gap:6px}
       .n1p-bdot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}
-      .n1p-bdot.draft{background:var(--agent,#f59e0b);box-shadow:0 0 6px color-mix(in srgb,var(--agent,#f59e0b) 70%,transparent)}
+      .n1p-bdot.draft{background:var(--plan,#38bdf8);box-shadow:0 0 6px color-mix(in srgb,var(--plan,#38bdf8) 70%,transparent)}
+      .n1p-bdot.needs{background:var(--agent,#f59e0b);box-shadow:0 0 6px color-mix(in srgb,var(--agent,#f59e0b) 70%,transparent)}
       .n1p-bdot.run{background:var(--ok,#22c55e);animation:n1p-pulse 1.4s infinite}
+      .n1p-bdot.paused{background:var(--muted,#8a93a6)}
       @keyframes n1p-pulse{0%{opacity:1}50%{opacity:.4}100%{opacity:1}}
 
       /* Mobile header + 5-tab bar (replaces old pj-phonebar) */
@@ -165,13 +169,17 @@
       /* Plan Card */
       .n1p-plan-wrap{display:flex;flex-direction:column;gap:12px;min-height:100%}
       .n1p-plan-card{border:1px solid var(--line);border-radius:13px;background:var(--panel2);padding:14px 15px;display:flex;flex-direction:column;gap:12px}
-      .n1p-plan-card.draft{border-color:color-mix(in srgb,var(--agent,#f59e0b) 55%,var(--line));box-shadow:0 0 0 1px color-mix(in srgb,var(--agent,#f59e0b) 18%,transparent)}
+      .n1p-plan-card.draft{border-color:color-mix(in srgb,var(--plan,#38bdf8) 55%,var(--line));box-shadow:0 0 0 1px color-mix(in srgb,var(--plan,#38bdf8) 18%,transparent)}
       .n1p-plan-card.building{border-color:color-mix(in srgb,var(--ok,#22c55e) 50%,var(--line))}
+      .n1p-plan-card.attention{border-color:color-mix(in srgb,var(--agent,#f59e0b) 55%,var(--line));box-shadow:0 0 0 1px color-mix(in srgb,var(--agent,#f59e0b) 18%,transparent)}
+      .n1p-plan-card.paused{border-color:color-mix(in srgb,var(--muted,#8a93a6) 45%,var(--line))}
       .n1p-plan-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
       .n1p-status{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;font:700 .74rem var(--sans);letter-spacing:.01em}
-      .n1p-status.draft{background:color-mix(in srgb,var(--agent,#f59e0b) 18%,transparent);color:var(--agent,#f59e0b);border:1px solid color-mix(in srgb,var(--agent,#f59e0b) 45%,transparent)}
+      .n1p-status.draft{background:color-mix(in srgb,var(--plan,#38bdf8) 18%,transparent);color:var(--plan,#38bdf8);border:1px solid color-mix(in srgb,var(--plan,#38bdf8) 45%,transparent)}
       .n1p-status.approved{background:var(--accent-soft);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent)}
       .n1p-status.building{background:color-mix(in srgb,var(--ok,#22c55e) 18%,transparent);color:var(--ok,#22c55e);border:1px solid color-mix(in srgb,var(--ok,#22c55e) 45%,transparent)}
+      .n1p-status.attention{background:color-mix(in srgb,var(--agent,#f59e0b) 18%,transparent);color:var(--agent,#f59e0b);border:1px solid color-mix(in srgb,var(--agent,#f59e0b) 45%,transparent)}
+      .n1p-status.paused{background:color-mix(in srgb,var(--muted,#8a93a6) 16%,transparent);color:var(--muted,#8a93a6);border:1px solid color-mix(in srgb,var(--muted,#8a93a6) 40%,transparent)}
       .n1p-status.done{background:color-mix(in srgb,var(--ok,#22c55e) 14%,transparent);color:var(--ok,#22c55e);border:1px solid color-mix(in srgb,var(--ok,#22c55e) 35%,transparent)}
       .n1p-plan-title{margin:0;font-size:1.05rem;font-weight:700;line-height:1.3}
       .n1p-plan-summary{margin:0;font-size:.88rem;color:var(--fg);opacity:.9;line-height:1.45;white-space:pre-wrap}
@@ -268,9 +276,13 @@
 
   function statusOf(p) {
     if (!p) return { kind: 'idle', badge: '' };
+    // A waiting Approve tap is live state and cannot go stale, so it comes first.
+    if (p.pendingApprovals > 0) return { kind: 'needs', badge: 'Needs you' };
     if (hasRunningJob(p)) return { kind: 'run', badge: 'Building' };
     const ps = projectPlanStatus(p);
-    if (ps === 'draft') return { kind: 'needs', badge: 'Plan' };
+    if (ps === 'attention') return { kind: 'needs', badge: 'Needs you' };
+    if (ps === 'paused') return { kind: 'paused', badge: 'Paused' };
+    if (ps === 'draft') return { kind: 'plan', badge: 'Plan' };
     if (ps === 'building') return { kind: 'run', badge: 'Building' };
     if (p.local) return { kind: 'idle', badge: 'Local' };
     if (p.status === 'dormant') return { kind: 'idle', badge: 'Dormant' };
@@ -407,6 +419,8 @@
       p?.local ? el('span', { class: 'pj-badge local', text: 'Local' }) : null);
 
     const planDraft = p ? projectPlanStatus(p) === 'draft' : false;
+    const planNeedsYou = p ? (projectPlanStatus(p) === 'attention' || p.pendingApprovals > 0) : false;
+    const planPaused = p ? projectPlanStatus(p) === 'paused' : false;
     const jobRunning = p ? hasRunningJob(p) : false;
 
     const tabBar = el('div', { class: 'n1p-mob-tabs', role: 'tablist', 'aria-label': 'Project sections' },
@@ -420,6 +434,8 @@
       },
       el('span', { text: label }),
       k === 'plan' && planDraft ? el('span', { class: 'n1p-bdot draft', title: 'Draft plan waiting for approval' }) : null,
+      k === 'plan' && planNeedsYou ? el('span', { class: 'n1p-bdot needs', title: 'Needs you' }) : null,
+      k === 'plan' && planPaused ? el('span', { class: 'n1p-bdot paused', title: 'Paused' }) : null,
       k === 'chat' && jobRunning ? el('span', { class: 'n1p-bdot run', title: 'Branch job running' }) : null)));
 
     mobChromeEl.replaceChildren(head, tabBar);
@@ -649,6 +665,8 @@
     const p = byId(st.active);
     const cur = paneOf(st.active);
     const planDraft = p ? projectPlanStatus(p) === 'draft' : false;
+    const planNeedsYou = p ? (projectPlanStatus(p) === 'attention' || p.pendingApprovals > 0) : false;
+    const planPaused = p ? projectPlanStatus(p) === 'paused' : false;
 
     panebar.replaceChildren(
       ...RIGHT_PANES.map(([k, label]) => el('button', {
@@ -664,7 +682,9 @@
         },
       },
       el('span', { text: label }),
-      k === 'plan' && planDraft ? el('span', { class: 'n1p-bdot draft', title: 'Draft plan waiting for approval' }) : null)),
+      k === 'plan' && planDraft ? el('span', { class: 'n1p-bdot draft', title: 'Draft plan waiting for approval' }) : null,
+      k === 'plan' && planNeedsYou ? el('span', { class: 'n1p-bdot needs', title: 'Needs you' }) : null,
+      k === 'plan' && planPaused ? el('span', { class: 'n1p-bdot paused', title: 'Paused' }) : null)),
     );
   }
 
@@ -759,7 +779,7 @@
     const cur = ps.plan;
     const titleInput = el('input', { type: 'text', value: cur?.title || '', placeholder: 'Plan title (e.g., Redesign mobile project switcher)', required: true });
     const statusSel = el('select', {},
-      ['draft', 'approved', 'building', 'done'].map((s) => el('option', { value: s, selected: (cur?.status || 'draft') === s, text: STATUS_META[s].label })));
+      ['draft', 'approved', 'building', 'attention', 'paused', 'done'].map((s) => el('option', { value: s, selected: (cur?.status || 'draft') === s, text: STATUS_META[s].label })));
     const summaryArea = el('textarea', { rows: 3, placeholder: 'Short summary of the approach…', text: cur?.summary || '' });
     summaryArea.value = cur?.summary || '';
     const stepsText = (cur?.steps || []).map((s) => `${s.done || s.status === 'done' ? '[x] ' : ''}${s.text}`).join('\n');
@@ -1430,6 +1450,7 @@
         if (!job.projectId) return;
         refresh();
       });
+      es.addEventListener('ops_approval', () => { refresh(); });
     } catch {}
   }
 

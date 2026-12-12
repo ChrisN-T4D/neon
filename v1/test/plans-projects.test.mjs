@@ -87,6 +87,61 @@ test('PlanStore persists per-project plans, tracks step progress, and archives/r
   }
 });
 
+test('Plans can be marked attention or paused, and step updates do not undo that', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-planstatus-'));
+  try {
+    const store = new PlanStore({ dataDir: dir });
+    store.set('demo-app', { title: 'Marker states', steps: ['one', 'two'], status: 'building' });
+
+    assert.equal(store.setStatus('demo-app', 'attention', 'claude').status, 'attention');
+    assert.equal(store.setStatus('demo-app', 'paused', 'user').status, 'paused');
+    assert.equal(store.summaryFor('demo-app').status, 'paused');
+
+    // A paused plan stays paused when a step moves; resuming is an explicit set to building
+    assert.equal(store.updateStep('demo-app', { stepNumber: 1, status: 'in_progress' }).status, 'paused');
+    assert.equal(store.setStatus('demo-app', 'building').status, 'building');
+
+    // set() takes the new states too, and unknown ones are still refused
+    assert.equal(store.set('demo-app', { title: 'Fresh', status: 'attention' }).status, 'attention');
+    assert.throws(() => store.setStatus('demo-app', 'stuck'), /Invalid plan status/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('GET /api/projects counts the Approve taps waiting on each project', async () => {
+  const { dir, cfg, data } = mkTempApp();
+  const app = createNeonApp({ configDir: cfg, dataDir: data, port: 0, host: '127.0.0.1' });
+  await app.start();
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const before = await fetch(`${base}/api/projects`).then((r) => r.json());
+    assert.equal(before.projects.find((p) => p.id === 'demo-app').pendingApprovals, 0);
+
+    const tap = app.approvals.request({ key: 'cmd:deploy:demo', kind: 'command', credential: 'railway-app', summary: 'Deploy demo-app', project: 'demo-app' });
+    app.approvals.request({ key: 'cmd:other', kind: 'command', credential: 'railway-app', summary: 'Some other project', project: 'elsewhere' });
+    const waiting = await fetch(`${base}/api/projects`).then((r) => r.json());
+    assert.equal(waiting.projects.find((p) => p.id === 'demo-app').pendingApprovals, 1);
+
+    app.approvals.deny(tap.id);
+    const cleared = await fetch(`${base}/api/projects`).then((r) => r.json());
+    assert.equal(cleared.projects.find((p) => p.id === 'demo-app').pendingApprovals, 0);
+
+    // The Projects page script carries the new markers
+    const projectsJs = await fetch(`${base}/projects.js`).then((r) => r.text());
+    assert.match(projectsJs, /badge: 'Needs you'/);
+    assert.match(projectsJs, /badge: 'Paused'/);
+    // A draft plan has its own kind (light blue), apart from Needs you (amber)
+    assert.match(projectsJs, /kind: 'plan', badge: 'Plan'/);
+    assert.match(projectsJs, /kind: 'needs', badge: 'Needs you'/);
+    assert.match(projectsJs, /class: 'n1p-bdot needs'/);
+    assert.doesNotMatch(projectsJs, /kind: 'needs', badge: 'Plan'/);
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('project_plan MCP tool is scoped to project sessions and updates Plan API & UI live', async () => {
   const { dir, cfg, data } = mkTempApp();
   const app = createNeonApp({ configDir: cfg, dataDir: data, port: 0, host: '127.0.0.1' });
