@@ -8,3 +8,6 @@ config/mcps.json
 config/pages.json
 config/projects.json
 config/credentials.json
+
+# Timestamped backups made while editing the configs above (credentials.json.bak-*, engines.json.bak-*)
+config/*.bak-*
