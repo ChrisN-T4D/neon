@@ -16,7 +16,7 @@ async function summarizeForRequest(prompt, rawMemory, localModel = {}, timeoutMs
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'X-Deep-Job': 'Neon continuity note' },
       body: JSON.stringify({
         model: localModel.briefModel || localModel.model || 'default',
         temperature: 0,

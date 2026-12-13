@@ -27,7 +27,7 @@ export async function generateBriefLLM(messages = [], localModel = {}) {
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'X-Deep-Job': 'Neon brief' },
       body: JSON.stringify({
         model,
         temperature: 0.1,

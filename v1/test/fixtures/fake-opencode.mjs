@@ -8,6 +8,8 @@ import http from 'node:http';
 
 const auth = `Basic ${Buffer.from(`opencode:${process.env.OPENCODE_SERVER_PASSWORD}`).toString('base64')}`;
 const mcpNames = Object.keys(JSON.parse(fs.readFileSync(process.env.OPENCODE_CONFIG, 'utf8')).mcp || {});
+// A test can ask for the config this server was started with: the runner deletes its temp dir when the turn ends.
+if (process.env.FAKE_OC_DUMP_CONFIG) fs.copyFileSync(process.env.OPENCODE_CONFIG, process.env.FAKE_OC_DUMP_CONFIG);
 const sid = 'ses_fake';
 const streams = new Set();
 let inbox = [];

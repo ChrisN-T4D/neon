@@ -141,7 +141,7 @@ export async function suggestTopic(text, categories, localModel = {}) {
     const baseUrl = (localModel.baseUrl || 'http://127.0.0.1:11434/v1').replace(/\/$/, '');
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'X-Deep-Job': 'Neon chat topic' },
       body: JSON.stringify({
         model: localModel.briefModel || localModel.model || 'default',
         temperature: 0,

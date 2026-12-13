@@ -29,7 +29,8 @@ export async function* streamChat({
     const res = await fetchFn(`${String(baseUrl).replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
       signal: ctrl.signal,
-      headers: { 'content-type': 'application/json', authorization: 'Bearer local' },
+      // A person is waiting on this answer: the broker lets it run between the steps of a long agent run.
+      headers: { 'content-type': 'application/json', authorization: 'Bearer local', 'X-Deep-Priority': 'high', 'X-Deep-Job': 'Neon voice quick lane' },
       body: JSON.stringify({
         model,
         messages,

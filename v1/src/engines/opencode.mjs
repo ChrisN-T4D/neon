@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { createLease, ModelBusyError } from './strata-lease.mjs';
 
 // Each turn gets its own private `opencode serve`. Server mode, unlike `opencode run`, streams thinking and replies as
 // they are written and accepts a message for a turn that is already running. `--stdio` ties the server to our stdin
@@ -130,7 +131,7 @@ async function waitForMcp(client, directory, names, stopped, quietFor) {
   }
 }
 
-function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files, modelId, mcpNames, autoApprove, cleanup }) {
+function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files, modelId, mcpNames, autoApprove, cleanup, lease }) {
   const out = eventQueue();
   const model = { providerID: 'local', id: modelId };
 
@@ -171,6 +172,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
   const ready = new Promise((resolve) => { markReady = resolve; });
 
   const shutdown = () => {
+    lease?.release();
     dropStream?.();
     client?.close();
     try { child.stdin.end(); } catch {}
@@ -477,6 +479,20 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     family.add(sessionId);
     out.push({ type: 'session', threadId: sessionId });
 
+    // The local model serves one request at a time: wait for our turn on it before the first request goes out.
+    if (lease) {
+      const note = setTimeout(() => think('Waiting for the local model to be free…'), 1500);
+      try {
+        await lease.ready;
+      } catch (err) {
+        if (err instanceof ModelBusyError) { finish(err.message); return; }
+        throw err;
+      } finally {
+        clearTimeout(note);
+      }
+      if (closed || stopping) return;
+    }
+
     const text = !existing && systemPrompt ? `${systemPrompt}\n\n---\n\n${prompt}` : prompt;
     const res = await client.call('POST', `/api/session/${sessionId}/prompt`, { text, ...(files.length ? { files } : {}) });
     if (res.status !== 200) throw new Error(`OpenCode refused the message (HTTP ${res.status}): ${res.text.slice(0, 300)}`);
@@ -535,11 +551,12 @@ export function createOpenCodeRunner(spec) {
   return {
     id: spec.id,
     label: spec.label,
+    baseUrl: spec.baseUrl,
     tier: spec.tier || 'local',
     contextCap: spec.contextCap || 48000,
     supportsSteer: true,
 
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true }) {
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true, lease: leaseOption }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-opencode-'));
       const configDir = path.join(tmpDir, 'opencode');
       fs.mkdirSync(configDir, { recursive: true });
@@ -547,6 +564,12 @@ export function createOpenCodeRunner(spec) {
       const baseUrl = spec.baseUrl || 'http://127.0.0.1:11434/v1';
       const targetModel = model || spec.model || 'local/default';
       const modelId = targetModel.includes('/') ? targetModel.split('/').slice(1).join('/') : targetModel;
+
+      // One reservation of the local model for the whole run. A caller can hand in one it already took (the delegated
+      // worker takes it first so it can say "busy" without starting anything); otherwise the run waits for its turn.
+      const lease = leaseOption === false || spec.lease === false
+        ? null
+        : leaseOption || createLease({ baseUrl, holder: 'neon-opencode', job: `Neon · ${spec.label || 'OpenCode'}` });
 
       const mcp = {};
       for (const [name, cfg] of Object.entries(mcpConfig || {})) {
@@ -577,6 +600,7 @@ export function createOpenCodeRunner(spec) {
               baseURL: baseUrl,
               apiKey: 'local',
               headerTimeout: false,
+              ...(lease ? { headers: lease.headers } : {}),
             },
             models: {
               [modelId]: {
@@ -611,22 +635,27 @@ export function createOpenCodeRunner(spec) {
         ].map((resource) => ({ action: 'tool.use', resource, effect: 'deny' })),
       };
       const ocConfigPath = path.join(configDir, 'opencode.json');
-      fs.writeFileSync(ocConfigPath, JSON.stringify(ocConfig, null, 2), { mode: 0o600 });
-
       const workdir = path.resolve(cwd || process.cwd());
       const password = crypto.randomBytes(24).toString('base64url');
-      const child = spawn(spec.bin, ['serve', '--stdio', '--port', '0'], {
-        cwd: workdir,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          ...env,
-          OPENCODE_CONFIG: ocConfigPath,
-          XDG_CONFIG_HOME: tmpDir,
-          OPENCODE_SERVER_PASSWORD: password,
-          OPENCODE_PASSWORD: password,
-        },
-      });
+      let child;
+      try {
+        fs.writeFileSync(ocConfigPath, JSON.stringify(ocConfig, null, 2), { mode: 0o600 });
+        child = spawn(spec.bin, ['serve', '--stdio', '--port', '0'], {
+          cwd: workdir,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: {
+            ...process.env,
+            ...env,
+            OPENCODE_CONFIG: ocConfigPath,
+            XDG_CONFIG_HOME: tmpDir,
+            OPENCODE_SERVER_PASSWORD: password,
+            OPENCODE_PASSWORD: password,
+          },
+        });
+      } catch (err) {
+        lease?.release(); // never leave the local model reserved for a run that did not start
+        throw err;
+      }
 
       return runTurn({
         child,
@@ -641,6 +670,7 @@ export function createOpenCodeRunner(spec) {
         modelId,
         mcpNames: Object.keys(mcp),
         autoApprove: spec.autoApprove !== false,
+        lease,
         cleanup: () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} },
       });
     },

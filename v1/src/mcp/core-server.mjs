@@ -6,6 +6,12 @@
  *                  to the configured local model via OpenCode CLI or direct OpenAI-compatible HTTP
  *  - project_plan: read/propose/update the active project's first-class Plan card (on Projects scopes)
  */
+import { createLease, readBusy, busyMessage, ModelBusyError } from '../engines/strata-lease.mjs';
+
+// The local model does one thing at a time. A frontier model that asks for it while it is busy is told to carry on itself
+// rather than wait: its own tokens are cheaper than a stalled turn.
+const busyForCaller = (info) => `Local worker busy. ${busyMessage(info)} Do this task yourself now instead of waiting or retrying.`;
+
 export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, plans = null, getSoul = null }) {
   const localLabel = localModel.label || 'Local Worker';
   const baseTools = [
@@ -128,7 +134,8 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
     try {
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        // X-Deep-NoQueue: answer "busy" at once instead of queueing behind whatever the model is doing.
+        headers: { 'content-type': 'application/json', 'X-Deep-NoQueue': '1', 'X-Deep-Job': 'local_worker (fast text)' },
         body: JSON.stringify({
           model,
           chat_template_kwargs: { enable_thinking: false },
@@ -140,6 +147,8 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
         }),
         signal: ctrl.signal,
       });
+      const busy = await readBusy(res);
+      if (busy) return busyForCaller(busy);
       if (!res.ok) throw new Error(`local model HTTP ${res.status}`);
       const data = await res.json();
       return data?.choices?.[0]?.message?.content || '(empty response)';
@@ -155,24 +164,44 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
       soul,
       'Execute this delegated subtask accurately inside the current repo. Do NOT create sibling repos or external worktrees. Return a concise summary of what you found or changed.',
     ].filter(Boolean).join('\n\n');
-    const run = runner.start({
-      prompt: task,
-      cwd: cwd || process.cwd(),
-      systemPrompt,
-      mcpConfig: {},
-    });
+    // Reserve the local model for the whole run, or say at once that it is busy.
+    const lease = createLease({ baseUrl: runner.baseUrl || localModel.baseUrl, holder: 'local_worker', job: 'local_worker (agent run)', waitSeconds: 0 });
+    try {
+      await lease.ready;
+    } catch (err) {
+      lease.release();
+      if (err instanceof ModelBusyError) return busyForCaller(err.info);
+      throw err;
+    }
+    let run;
+    try {
+      run = runner.start({
+        prompt: task,
+        cwd: cwd || process.cwd(),
+        systemPrompt,
+        mcpConfig: {},
+        lease,
+      });
+    } catch (err) {
+      lease.release();
+      throw err;
+    }
     let text = '';
     const tools = [];
-    for await (const ev of run.events) {
-      if (ev.type === 'text_delta') text += ev.text;
-      if (ev.type === 'tool_use') {
-        tools.push(ev.name);
-        if (emitProgress) emitProgress({ type: 'tool_use', name: `${localLabel} · ${ev.name}` });
+    try {
+      for await (const ev of run.events) {
+        if (ev.type === 'text_delta') text += ev.text;
+        if (ev.type === 'tool_use') {
+          tools.push(ev.name);
+          if (emitProgress) emitProgress({ type: 'tool_use', name: `${localLabel} · ${ev.name}` });
+        }
+        if (ev.type === 'thinking_delta' && emitProgress) {
+          emitProgress({ type: 'thinking_delta', text: ev.start ? `[${localLabel}] ${ev.text.replace(/^\n+/, '')}` : ev.text });
+        }
+        if (ev.type === 'error') text += `\n[error: ${ev.message}]`;
       }
-      if (ev.type === 'thinking_delta' && emitProgress) {
-        emitProgress({ type: 'thinking_delta', text: ev.start ? `[${localLabel}] ${ev.text.replace(/^\n+/, '')}` : ev.text });
-      }
-      if (ev.type === 'error') text += `\n[error: ${ev.message}]`;
+    } finally {
+      lease.release(); // the runner releases it too; this covers a caller that stops reading early
     }
     const header = tools.length ? `[local_worker via opencode | tools: ${tools.slice(0, 12).join(', ')}]\n` : '[local_worker via opencode]\n';
     return header + (text.trim() || '(no output)');

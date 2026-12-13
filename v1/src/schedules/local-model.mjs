@@ -6,7 +6,7 @@ export async function askLocal(localModel = {}, system, user, { maxTokens = 3000
   const unreachable = (err) => new Error(err.name === 'TimeoutError' ? 'The local model did not answer in time' : 'The local model is not reachable (is it switched off?)');
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'X-Deep-Job': 'Neon scheduled task' },
     body: JSON.stringify({
       model: localModel.model || 'default',
       temperature: 0.2,
