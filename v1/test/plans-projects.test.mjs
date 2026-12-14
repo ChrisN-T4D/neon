@@ -240,11 +240,15 @@ test('project_plan MCP tool is scoped to project sessions and updates Plan API &
     assert.match(overlayJs, /neon-input-row/);
     assert.match(overlayJs, /neon-act-group/);
     assert.match(overlayJs, /renderAssistantBlocks/);
+    assert.doesNotMatch(overlayJs, /neon-voice-btn/);
 
-    // 9. /v1-controls.js serves unified Mode+Engine pill & popover without legacy top .n1-bar
+    // 9. /v1-controls.js serves unified Mode+Engine+Voice pill & popover without legacy top .n1-bar
     const ctrlJs = await fetch(`${base}/v1-controls.js`).then((r) => r.text());
     assert.match(ctrlJs, /n1-combo-btn/);
     assert.match(ctrlJs, /n1-pop/);
+    assert.match(ctrlJs, /data-n1voice/);
+    assert.match(ctrlJs, /n1-pop-speed/);
+    assert.match(ctrlJs, /n1-combo-voice/);
     assert.doesNotMatch(ctrlJs, /class="n1-bar"/);
   } finally {
     await app.stop();

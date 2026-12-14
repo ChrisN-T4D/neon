@@ -1103,3 +1103,34 @@ body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
   .labgrid{grid-template-columns:1fr}
   .watchform input,.watchform select,.watchform .btn,.labgrid .btn.quiet{min-height:40px}
 }
+
+/* Reply parts (ui/reply-parts.js): once a reply is whole, its "Read the rest" is taken apart. Drafts and key details become cards under the
+   spoken head, what the assistant needs from you gets its own bubble, and anything left stays inside "Read the rest". */
+.neon-cards{display:flex;flex-direction:column;gap:6px;margin-top:6px;align-self:stretch;min-width:0}.neon-cards[hidden]{display:none}
+.neon-card{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;min-width:0}
+.neon-card-h{display:flex;align-items:center;gap:8px;padding:5px 6px 5px 10px;background:var(--panel2);border-bottom:1px solid var(--line)}
+.neon-card-kind{flex:none;font:700 .64rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--accent);background:var(--accent-soft);border-radius:99px;padding:1px 8px}
+.neon-card-title{flex:1;min-width:0;font:600 .84rem var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.neon-card-copy{flex:none;font:600 .72rem var(--sans);padding:2px 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--accent);cursor:pointer}
+.neon-card-copy:hover,.neon-card-copy:focus-visible{background:var(--accent-soft);border-color:var(--accent)}
+.neon-card-note{padding:4px 10px 0;font-size:.76rem;color:var(--muted)}
+.neon-card-body{padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.88rem;line-height:1.45}
+.neon-card-body.code{font:.8rem/1.4 var(--mono);overflow:auto;white-space:pre;overflow-wrap:normal}
+.neon-card-foot{padding:4px 10px 6px;font-size:.72rem;color:var(--muted);border-top:1px dashed var(--line)}
+.neon-card-facts .neon-fact{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border-top:1px solid var(--line)}.neon-card-facts .neon-card-h+.neon-fact{border-top:0}
+.neon-fact-label{flex:0 1 38%;min-width:0;font-size:.76rem;color:var(--muted)}
+.neon-fact-value{flex:1;min-width:0;font:.84rem var(--mono);overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+.neon-fact .neon-card-copy{padding:1px 8px}
+/* a blank the user has to fill in, and a value you can tap to copy */
+.neon-ph{background:var(--agent-soft);color:var(--agent);border-radius:4px;padding:0 3px;font-weight:600}
+.neon-chip{background:var(--accent-soft);color:var(--accent);border-radius:5px;padding:0 4px;cursor:pointer;font-family:var(--mono);font-size:.94em;overflow-wrap:anywhere;transition:background .12s}
+.neon-chip:hover{outline:1px solid var(--accent)}.neon-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.neon-chip.copied{background:var(--ok-soft);color:var(--ok)}.neon-chip.failed{background:var(--bad-soft);color:var(--bad)}
+.neon-rest{white-space:pre-wrap;overflow-wrap:anywhere}
+/* the "what I need from you" bubble */
+.neon-ask-slot:not(:empty){margin-top:6px;align-self:stretch}
+.neon-ask{border-color:var(--agent);background:var(--agent-soft);white-space:normal}
+.neon-ask-h{font:700 .68rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--agent);margin-bottom:3px}
+.neon-ask-one{white-space:pre-wrap}
+.neon-ask-list{margin:0;padding-left:1.25em}.neon-ask-list li{margin:2px 0}
+.neon-cards-all{display:flex}.neon-cards-all .neon-card-copy{padding:4px 12px;font-size:.76rem}

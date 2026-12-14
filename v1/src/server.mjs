@@ -30,6 +30,7 @@ import { createLegacyUiAdapter } from './compat/legacy-ui-api.mjs';
 import { TokenStore } from './tokens/store.mjs';
 import { createBroker } from './ops/broker.mjs';
 import { createQuickLane } from './voice/quick-lane.mjs';
+import { createSpeakService } from './voice/speak.mjs';
 import { ApprovalStore } from './ops/approvals.mjs';
 import { createOpsMcpHandler } from './mcp/ops-server.mjs';
 import { ScheduleManager } from './schedules/manager.mjs';
@@ -69,7 +70,7 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined, quotaCollector: explicitQuotaCollector = null, quotaPollMs = 5 * 60_000 } = {}) {
+export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined, quotaCollector: explicitQuotaCollector = null, quotaPollMs = 5 * 60_000, speakRequest = undefined } = {}) {
   const cfg = loadConfig(configDir);
   const listenPort = port ?? cfg.neon.port ?? 8900;
   const listenHost = host ?? cfg.neon.host ?? '0.0.0.0';
@@ -137,6 +138,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     getSoul: renderSoul,
     tz,
     log: quickLaneLog,
+  });
+
+  const speakService = createSpeakService({
+    config: cfg.neon.voice?.tts || {},
+    tokenStore,
+    ...(speakRequest ? { request: speakRequest } : {}),
   });
 
   const sessionHub = new SessionHub({
@@ -632,6 +639,39 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         }
       }
 
+      // Voice TTS API (provider-neutral: ElevenLabs -> optional self-hosted -> browser fallback)
+      if (pathname === '/api/voice/speak/config' && method === 'GET') {
+        return sendJson(res, 200, speakService.getPublicConfig());
+      }
+      if (pathname === '/api/voice/speak' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await speakService.synthesize({
+          text: body?.text,
+          replyId: body?.replyId,
+          speed: body?.speed,
+          voiceId: body?.voiceId,
+        });
+        if (result.ok) {
+          res.writeHead(200, {
+            'content-type': result.contentType || 'audio/mpeg',
+            'cache-control': 'no-store',
+            'x-voice-provider': result.provider,
+            ...(result.budgetRemaining != null ? { 'x-voice-budget-remaining': String(result.budgetRemaining) } : {}),
+          });
+          res.end(result.audio);
+          return;
+        }
+        return sendJson(res, result.status || 503, {
+          ok: false,
+          fallback: result.fallback,
+          code: result.code,
+          provider: result.provider,
+          providerStatus: result.providerStatus,
+          reason: result.reason,
+          ...(result.budgetChars != null ? { budgetChars: result.budgetChars, usedChars: result.usedChars } : {}),
+        });
+      }
+
       // Soul & Home Layout API
       if (pathname === '/api/soul' && method === 'GET') {
         return sendJson(res, 200, { soul: soulHome.getSoul(), layout: soulHome.getHomeLayout() });
@@ -986,6 +1026,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     terminals,
     attachments,
     sessionHub,
+    speakService,
     async start() {
       await registry.scan();
       broker.sweepTunnels().catch(() => {}); // close any database tunnel a crash left open
@@ -1025,6 +1066,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       schedules.stop();
       terminals.stopAll();
       nodeHub.closeAll();
+      speakService.close();
       for (const res of sseClients) {
         try { res.end(); } catch {}
       }

@@ -88,6 +88,15 @@ export function buildSystemPrompt({
     );
   }
 
+  if (page === 'chat' || page === 'voice' || page === 'projects' || page === 'money') {
+    const voiceExtra = page === 'voice'
+      ? ' Only the spoken head before <<<DETAIL>>> is read aloud on the phone, so make sure the head stands on its own.'
+      : '';
+    sections.push(
+      `SPOKEN REPLY SHAPE: Start every reply with a short spoken head: 2 to 4 plain conversational sentences (roughly 400 to 600 characters) that give the answer directly, with no markdown headings, code blocks, long lists, or raw URLs. When the reply also needs lists, code, file paths, tables, numbers, links, or longer specifics, put the exact marker <<<DETAIL>>> on its own line after the spoken head and place all specifics below it. Short replies that fit cleanly in 1 to 4 plain sentences need no <<<DETAIL>>> marker. Below the marker the chat turns some parts into cards, so write them in a fixed shape: put any draft letter, message or document inside a block quote (every line starting with "> ") under a bold title line, with [square brackets] for blanks the reader must fill in (real code still goes in code blocks, but prose never does); put every question you need ${ownerName} to answer in a final short list under a bold heading **What I need from you**, one question per item ending in "?", and do not repeat those questions elsewhere in the detail.${voiceExtra}`
+    );
+  }
+
   if (project) {
     sections.push(
       `ACTIVE PROJECT: ${project.name} (${project.id}) at canonical repo path ${project.path}.`,

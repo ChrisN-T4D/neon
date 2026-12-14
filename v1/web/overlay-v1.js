@@ -19,7 +19,7 @@
   const route = window.neonChatRoute ?? { select: () => ({ key: 'main', path: null }), query: () => '' };
   // One view per conversation: its own log, event state, stream, composer draft and attached files. `V` is the view an event is being drawn into, `cur` the one on screen.
   const ENDS_THINKING = new Set(['message', 'message.delta', 'tool.call', 'run.started', 'run.finished', 'run.error']);
-  const newState = () => ({ lastSeq: 0, running: false, stage: '', since: 0, userAt: 0, waiting: [], opening: false, sending: false, live: null, think: null, actGroup: null, streamedTurn: false, streamedAnyText: false, tools: new Map(), seen: new Set(), asks: new Map(), lastFace: null });
+  const newState = () => ({ lastSeq: 0, running: false, stage: '', since: 0, userAt: 0, waiting: [], opening: false, sending: false, live: null, pace: null, speaker: null, speakTarget: null, think: null, actGroup: null, streamedTurn: false, streamedAnyText: false, tools: new Map(), seen: new Set(), asks: new Map(), lastFace: null });
   const views = new Map();
   function makeView(key, path, project = null, conversation = null) {
     const isVoice = conversation === 'voice';
@@ -333,11 +333,19 @@
   const deliveryBtn = el('button', { class: 'btn neon-delivery', type: 'button', hidden: '' });
   const pick = el('select', { class: 'neon-pick', 'aria-label': 'Which assistant answers', title: 'Which assistant answers' });
   const mic = el('button', { class: 'btn neon-mic', type: 'button', title: 'Talk to Neon', 'aria-label': 'Talk to Neon', text: '🎙' });
+  const voicePrefs = window.NeonSpeaker?.createVoicePrefs({ neonVoice: window.NeonVoice }) ?? null;
+  if (voicePrefs) {
+    window.neonVoicePrefs = voicePrefs;
+    window.neonVoiceOutputRoute = (r) => voicePrefs.setOutputRoute(r);
+    voicePrefs.subscribe(() => {
+      if (!voicePrefs.shouldSpeak()) views.forEach((v) => v.s.speaker?.stop({ flush: true }));
+    });
+  }
   const status = el('div', { class: 'neon-status', role: 'status' });
   // What the run is doing right now, with a timer. Its own line, because hints and errors rewrite the status line below it.
   const progressText = el('span', { role: 'status' }), progressTime = el('span', { class: 'neon-progress-time', 'aria-hidden': 'true' });
   const progress = el('div', { class: 'neon-progress', hidden: '' }, el('i', { 'aria-hidden': 'true' }), progressText, progressTime);
-  document.head.append(el('style', { text: '.neon-progress{display:flex;align-items:center;gap:8px;padding:4px 12px;font-size:.84rem;color:var(--fg)}.neon-progress[hidden]{display:none}.neon-progress i{width:9px;height:9px;flex:none;border-radius:50%;background:var(--accent);animation:neon-progress-pulse .8s ease-in-out infinite alternate}.neon-progress-time{color:var(--muted);font-variant-numeric:tabular-nums}@keyframes neon-progress-pulse{from{opacity:.2}to{opacity:1}}@media (prefers-reduced-motion:reduce){.neon-progress i{animation:none}}' }));
+  document.head.append(el('style', { text: '.neon-progress{display:flex;align-items:center;gap:8px;padding:4px 12px;font-size:.84rem;color:var(--fg)}.neon-progress[hidden]{display:none}.neon-progress i{width:9px;height:9px;flex:none;border-radius:50%;background:var(--accent);animation:neon-progress-pulse .8s ease-in-out infinite alternate}.neon-progress-time{color:var(--muted);font-variant-numeric:tabular-nums}@keyframes neon-progress-pulse{from{opacity:.2}to{opacity:1}}@media (prefers-reduced-motion:reduce){.neon-progress i{animation:none}}.neon-detail{margin-top:6px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);font-size:.9rem}.neon-detail[hidden]{display:none}.neon-detail-btn{cursor:pointer;list-style:none;padding:6px 10px;font:600 .8rem var(--sans);color:var(--accent);user-select:none;display:flex;align-items:center;gap:6px}.neon-detail-btn::-webkit-details-marker{display:none}.neon-detail-btn::before{content:"▸";font-size:.74rem;transition:transform .12s}.neon-detail[open] .neon-detail-btn::before{transform:rotate(90deg)}.neon-detail-body{padding:0 10px 9px;white-space:pre-wrap;word-break:break-word;border-top:1px solid var(--line);padding-top:8px}' }));
   const note = (t, bad = false) => { status.textContent = t; status.classList.toggle('bad', bad); }; // the one line under the log: hints and errors
   const attach = el('button', { class: 'btn neon-attach', type: 'button', title: 'Attach images or files (you can also drop or paste them)', 'aria-label': 'Attach an image or file', text: '📎' });
   const picker = el('input', { type: 'file', multiple: '', hidden: '', tabindex: '-1', 'aria-hidden': 'true', accept: 'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,.txt,.md,.csv,.tsv,.json,.log,.yaml,.yml,.xml,.html,.tex,.bib,.py,.js,.sql' });
@@ -472,9 +480,21 @@
   const add = (node) => { const stick = nearEnd(); V.hello.remove(); V.log.append(node); if (stick) scrollEnd(V); return node; };
   // One assistant reply = a round face of the current pose + its bubble. Only the newest reply's face follows Neon's state (data-follow); older ones rest on idle.
   // Copy button under each message (the live text is rewritten while it streams, so selecting by hand is unreliable). Falls back to execCommand off https.
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); return true; } catch {
+      const t = el('textarea', { style: 'position:fixed;opacity:0' }); t.value = text; document.body.append(t); t.select();
+      let ok = false; try { ok = document.execCommand('copy'); } catch {} t.remove(); return ok;
+    }
+  };
+  // "Word" on a draft card: the .docx is built here in the browser (web/ui/docx.js) and downloaded, one page per draft.
+  const saveWord = window.NeonDocx ? async (name, pages) => {
+    const url = URL.createObjectURL(new Blob([window.NeonDocx.build(pages)], { type: window.NeonDocx.DOCX_TYPE }));
+    const a = el('a', { href: url, download: `${name}.docx`, hidden: '' });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+    return true;
+  } : null;
   const copyBtn = (getText) => el('button', { class: 'neon-copy', type: 'button', title: 'Copy message', 'aria-label': 'Copy message', text: 'Copy', onclick: async (e) => {
-    const btn = e.currentTarget, text = getText() ?? ''; let ok = false;
-    try { await navigator.clipboard.writeText(text); ok = true; } catch { const t = el('textarea', { style: 'position:fixed;opacity:0' }); t.value = text; document.body.append(t); t.select(); try { ok = document.execCommand('copy'); } catch {} t.remove(); }
+    const btn = e.currentTarget, ok = await copyText(getText() ?? '');
     btn.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
   } });
   // The thinking card: a collapsed <details> whose one-line summary shows the label and the tail of what was thought so far (aria-hidden: a live region must not
@@ -567,8 +587,39 @@
   const addReply = (cls, who, text = '') => {
     V.s.lastFace?.removeAttribute('data-follow'); V.s.lastFace?.setAttribute('data-state', 'idle');
     const face = neonSprite(neonNow); face.classList.add('face'); V.s.lastFace = face;
-    const bubble = el('div', { class: cls, title: `Answered by ${who}`, text });
-    add(el('div', { class: 'neon-r' }, face, el('div', { class: 'neon-mw' }, bubble, copyBtn(() => bubble.textContent))));
+    const split = text && window.NeonPacer?.splitReply ? window.NeonPacer.splitReply(text) : { head: text, detail: '', hasDetail: false };
+    const bubble = el('div', { class: cls, title: `Answered by ${who}`, text: split.head });
+    const detailBody = el('div', { class: 'neon-detail-body', text: split.detail });
+    const detailEl = el('details', { class: 'neon-detail', ...(split.hasDetail ? {} : { hidden: '' }) },
+      el('summary', { class: 'neon-detail-btn', text: 'Read the rest' }), detailBody);
+    // Once the reply is complete, its detail is taken apart (web/ui/reply-parts.js): drafts and key details become cards under the head, what the
+    // assistant needs from you becomes its own bubble after "Read the rest", and the remainder stays inside it. While it streams it is plain text.
+    const cards = el('div', { class: 'neon-cards', hidden: '' }), askSlot = el('div', { class: 'neon-ask-slot' });
+    let rawDetail = split.detail;
+    const paintParts = () => {
+      let parts = null;
+      try { parts = window.NeonReplyParts?.mount(rawDetail, bubble.textContent, { copy: copyText, word: saveWord }); } catch (e) { console.warn('reply parts', e); }
+      if (!parts) return; // no module (or it failed): the plain text stays exactly as it was
+      cards.replaceChildren(...parts.cards); cards.hidden = !parts.cards.length;
+      detailBody.replaceChildren(...(parts.rest ? [parts.rest] : [])); detailEl.hidden = !parts.rest;
+      askSlot.replaceChildren(...(parts.ask ? [parts.ask] : []));
+    };
+    bubble._detail = {
+      append(chunk) {
+        if (!chunk) return;
+        rawDetail += chunk;
+        detailEl.hidden = false;
+        detailBody.textContent += chunk;
+      },
+      text: () => rawDetail,
+      finish() { if (rawDetail.trim()) paintParts(); }, // the reply is sealed: no more text is coming
+    };
+    if (split.hasDetail) paintParts(); // a reply that arrives whole (history, a finished message) is split at once
+    const fullCopy = () => {
+      const d = rawDetail.trim();
+      return d ? `${bubble.textContent.trimEnd()}\n\n${d}` : bubble.textContent;
+    };
+    add(el('div', { class: 'neon-r' }, face, el('div', { class: 'neon-mw' }, bubble, cards, detailEl, askSlot, copyBtn(fullCopy))));
     return bubble;
   };
   const human = (s) => (s == null ? '' : s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`);
@@ -702,22 +753,99 @@
   };
 
   const fresh = (ev) => Date.now() - Date.parse(ev?.at) < 20000; // only live events move Neon's face; replayed history does not
+  // Streamed reply text goes on screen at reading pace (web/ui/pacer.js, 250 words a minute), a whole word at a time, not as fast as the engine sends it.
+  // The final message does not rewrite the bubble, so every event that ends or breaks the live text flushes the pacer first (PACE_FLUSH, below);
+  // replayed history, a conversation off screen, a hidden tab and prefers-reduced-motion all show text at once.
+  const PACE_FLUSH = new Set(['message', 'tool.call', 'thought.delta', 'ask.question', 'run.started', 'run.finished', 'run.error']);
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const speakerFor = (v) => v.s.speaker ??= (() => {
+    if (!window.NeonSpeaker || !voicePrefs) return null;
+    const reveal = (text) => {
+      const target = v.s.speakTarget || v.s.live;
+      if (!target || !text) return;
+      target.textContent += text;
+      if (nearEnd(v)) scrollEnd(v);
+    };
+    return window.NeonSpeaker.createSpeaker({
+      prefs: voicePrefs,
+      neonVoice: window.NeonVoice,
+      onReveal: reveal,
+      onNotice: (reason) => { if (v === cur && reason) note(reason); },
+      onState: (state) => {
+        if (v !== cur) return;
+        if (state === 'speaking') setNeonState('speaking');
+        else if (!v.s.running && neonNow === 'speaking') setNeonState('idle');
+      },
+    });
+  })();
+  const paceFor = (v) => v.s.pace ??= (() => {
+    const writeHead = (text) => { const live = v.s.live; if (!live || !text) return; live.textContent += text; if (nearEnd(v)) scrollEnd(v); };
+    const writeDetail = (text) => { const live = v.s.live; if (!live || !text) return; live._detail?.append(text); if (nearEnd(v)) scrollEnd(v); };
+    const wordPacer = window.NeonPacer?.createPacer({
+      write: writeHead,
+      wpm: () => voicePrefs?.get().wpm ?? 250,
+      instant: () => document.hidden || !!reduceMotion?.matches,
+    }) ?? { push: writeHead, pushNow: writeHead, flush: () => false, pending: () => false };
+    let mode = 'pace'; // 'pace' | 'speak' | 'now'
+    let splitter = null;
+    const ensureSplitter = () => {
+      if (splitter) return splitter;
+      splitter = window.NeonPacer?.createDetailSplitter
+        ? window.NeonPacer.createDetailSplitter({
+          onHead: (h) => {
+            if (mode === 'now') writeHead(h);
+            else if (mode === 'speak') speakerFor(v)?.push(h);
+            else wordPacer.push(h);
+          },
+          onDetail: writeDetail,
+          onSplit: () => {
+            if (mode === 'speak') speakerFor(v)?.finishHead();
+          },
+        })
+        : { push: (t) => (mode === 'now' ? writeHead(t) : mode === 'speak' ? speakerFor(v)?.push(t) : wordPacer.push(t)), flush: () => {} };
+      return splitter;
+    };
+    return {
+      push(text) {
+        const sp = speakerFor(v);
+        if (sp?.active()) {
+          if (v.s.live && v.s.speakTarget !== v.s.live) { v.s.speakTarget = v.s.live; sp.startReply(); }
+          mode = 'speak';
+        } else {
+          mode = 'pace';
+        }
+        ensureSplitter().push(text);
+      },
+      pushNow(text) {
+        mode = 'now';
+        ensureSplitter().push(text);
+      },
+      flush() {
+        if (splitter) { splitter.flush(); splitter = null; }
+        const hadWord = wordPacer.flush();
+        if (mode === 'speak') speakerFor(v)?.finishHead();
+        return hadWord;
+      },
+      pending: () => wordPacer.pending() || Boolean(speakerFor(v)?.pending?.()),
+    };
+  })();
   const renderTo = (v, ev) => withView(v, () => render(ev));
   function render(ev) {
     const st = V.s; // this conversation's own state (the name keeps the cases below readable)
     if (st.seen.has(ev.seq)) return; st.seen.add(ev.seq); st.lastSeq = Math.max(st.lastSeq, ev.seq);
     const d = ev.data ?? {}, view = V, face = V === cur; // `face`: only the conversation on screen moves Neon's face
     if (st.think && ENDS_THINKING.has(ev.type)) { st.think.done(); st.think = null; } // the assistant moved on (or the run ended): the live card stops pulsing
-    const sealLive = () => { if (st.live) { st.live.classList.remove('live'); st.live = null; } };
+    if (st.pace && PACE_FLUSH.has(ev.type)) st.pace.flush(); // before anything below seals the live bubble: the final message does not rewrite its text
+    const sealLive = () => { if (st.live) { st.live._detail?.finish(); st.live.classList.remove('live'); st.live = null; } };
     const sealActGroup = () => { if (st.actGroup) { st.actGroup.done(); st.actGroup = null; } };
     switch (ev.type) {
       case 'message':
-        if (d.role === 'user') { st.userAt = Date.parse(ev.at) || 0; sealLive(); sealActGroup(); if (!(d.steered && st.running)) { st.streamedTurn = false; st.streamedAnyText = false; } // a message added mid-run does not start a new reply
+        if (d.role === 'user') { st.userAt = Date.parse(ev.at) || 0; st.speaker?.stop({ flush: true }); st.speakTarget = null; sealLive(); sealActGroup(); if (!(d.steered && st.running)) { st.streamedTurn = false; st.streamedAnyText = false; } // a message added mid-run does not start a new reply
           const res = window.parseApprovalResult?.(d.text); // the assistant got the full text; the user sees one line, the output a click away
           if (res) add(resultView(res)); else if (!/^\[Answer to your question "/.test(d.text)) add(el('div', { class: 'neon-uw' }, el('div', { class: 'neon-m me', text: d.text }, d.attachments?.length ? attachmentsView(d.attachments) : null), copyBtn(() => d.text))); } // an answer is already shown on its card
         else if (st.streamedTurn) {
           sealActGroup();
-          if (st.live) { st.live.title = `Answered by ${labelOf(ev.actor?.id)}`; st.live.classList.remove('live'); st.live = null; }
+          if (st.live) { st.live.title = `Answered by ${labelOf(ev.actor?.id)}`; st.live._detail?.finish(); st.live.classList.remove('live'); st.live = null; }
           else if (!st.streamedAnyText && d.text) addReply('neon-m', labelOf(ev.actor?.id), d.text);
           st.streamedTurn = false; st.streamedAnyText = false;
         }
@@ -729,9 +857,10 @@
         sealActGroup();
         st.streamedTurn = true;
         if (!st.live) st.live = addReply('neon-m live', labelOf(ev.actor?.id));
-        { const chunk = !st.live.textContent ? String(d.text || '').replace(/^\n+/, '') : String(d.text || '');
-          if (chunk) { st.live.textContent += chunk; st.streamedAnyText = true; } }
-        if (nearEnd()) scrollEnd(view); break;
+        { const pace = paceFor(view), first = !st.live.textContent && !pace.pending(); // nothing shown or waiting yet: drop leading blank lines
+          const chunk = first ? String(d.text || '').replace(/^\n+/, '') : String(d.text || '');
+          if (chunk) { st.streamedAnyText = true; if (face && fresh(ev)) pace.push(chunk); else pace.pushNow(chunk); } }
+        break;
       case 'tool.call': {
         if (face && st.running && fresh(ev)) setNeonState('working');
         sealLive();
@@ -747,6 +876,10 @@
         if (st.running) { const i = st.waiting.indexOf(d.tool); if (i >= 0) st.waiting.splice(i, 1); setStage(st.waiting.length ? toolPhrase(st.waiting.at(-1)) : 'Thinking…'); }
         break;
       }
+      case 'voice.aside': {
+        if (face && fresh(ev) && d.text) speakerFor(view)?.speakAside(d.text);
+        break;
+      }
       // Thinking is one quiet, collapsed line ("▸ Thinking  …latest words"). It fills in live from thought.delta; the finished thought.summary has the final text
       // and settles the same card (or makes the card, for engines that only send the finished text). Anything else the assistant does ends the live one.
       case 'thought.delta': { if (face && st.running && fresh(ev)) setNeonState('thinking'); if (st.running) setStage('Thinking…'); sealLive(); const t = st.think ?? (st.think = thinkCard('', true)); if (!t.el.isConnected) add(t.el); t.set(t.text + d.text); if (nearEnd()) scrollEnd(view); break; }
@@ -754,10 +887,10 @@
       case 'plan.set': add(el('div', { class: 'neon-plan' }, d.steps.map((s) => el('span', { class: `step ${s.status ?? ''}`, text: s.text ?? s })))); break;
       case 'ask.question': { const c = askCard(ev); st.asks.set(d.askId, c); add(c.el); break; }
       case 'ask.answer': st.asks.get(d.askId)?.settle(d); break;
-      case 'run.started': st.sending = false; setRunning(true); st.waiting = []; setStage(`Starting ${labelOf(d.runner)}…`); sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; showEngine(d.runner, d); if (d.notice) add(el('div', { class: 'neon-act', text: d.notice })); break; // notice: quota moved this turn to another engine
+      case 'run.started': st.sending = false; setRunning(true); st.waiting = []; setStage(`Starting ${labelOf(d.runner)}…`); st.speakTarget = null; sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; showEngine(d.runner, d); if (d.notice) add(el('div', { class: 'neon-act', text: d.notice })); break; // notice: quota moved this turn to another engine
       case 'run.finished': st.sending = false; setRunning(false); sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; if (face && d.reason !== 'cancelled' && fresh(ev)) { setNeonState('done'); setTimeout(() => neonNow === 'done' && setNeonState('idle'), 3500); } if (d.reason === 'cancelled') add(el('div', { class: 'neon-act', text: 'stopped' })); break;
       case 'run.error': {
-        st.sending = false; setRunning(false); sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false;
+        st.sending = false; setRunning(false); st.speaker?.stop({ flush: true }); sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false;
         if (face && fresh(ev)) setNeonState('error');
         setTimeout(() => neonNow === 'error' && setNeonState('idle'), 6000);
         const card = el('div', { class: 'neon-err', role: 'alert' }, el('div', { text: d.message }));
@@ -907,7 +1040,7 @@
     } catch (e) { v.s.opening = false; if (v === cur) paintProgress(); v.booted = false; v.retryAt = Date.now() + 5000; if (v === cur) note(`Could not open this chat: ${e.message}`, true); return; } // tried again shortly
     if (isMain(v)) refreshBadge();
     const es = new EventSource(`/sessions/${encodeURIComponent(v.session)}/stream?since=${v.s.lastSeq}`); v.es = es;
-    for (const t of ['message', 'message.delta', 'tool.call', 'tool.result', 'plan.set', 'thought.delta', 'thought.summary', 'run.started', 'run.finished', 'run.error', 'session.segment', 'read.cursor', 'ask.question', 'ask.answer', 'workspace.open', 'diagram.set']) {
+    for (const t of ['message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary', 'run.started', 'run.finished', 'run.error', 'session.segment', 'read.cursor', 'ask.question', 'ask.answer', 'workspace.open', 'diagram.set']) {
       es.addEventListener(t, (m) => {
         const ev = JSON.parse(m.data);
         // A project's conversation shows its outline and mockups in that project's own Preview pane (web/projects.js);
@@ -927,6 +1060,7 @@
   // Puts another conversation on screen: its own log, running state, header chip, engine pick, suggestion card, draft and files.
   function switchTo(v) {
     if (v === cur) return;
+    cur.s.speaker?.stop({ flush: true });
     cur.draft = ta.value; cur.pending = pending.splice(0);
     panel.replaceChild(v.log, cur.log); cur = v;
     ta.value = v.draft; pending.push(...v.pending); v.pending = [];
@@ -998,6 +1132,7 @@
     if (pending.some((p) => p.state === 'uploading')) return note('Wait for the upload to finish, then send.');
     const failed = pending.find((p) => p.state === 'failed'); if (failed) return note(`"${failed.name}" did not upload. Remove it (×) to send the rest.`, true);
     if (!text && !pending.length) return;
+    v.s.speaker?.stop({ flush: true });
     send.disabled = true; v.s.sending = true; paintProgress();
     let awaitingRun = false; // the server accepts a message before the engine starts: keep "Sending…" until the run is announced
     await syncPick(); // a pick changed on another device since this one last looked: send with it (the note says so)
@@ -1037,8 +1172,8 @@
     mic.disabled = true; mic.title = 'This browser has no speech recognition. Use Chrome, or the Neon phone app; you can type.'; mic.setAttribute('aria-label', 'Voice input unavailable in this browser');
   }
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
-  stop.addEventListener('click', () => api(`/chat/cancel${query()}`, { method: 'POST' })); // stops the conversation on screen, not the other one
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { markRead(); syncPick(); } });
+  stop.addEventListener('click', () => { cur.s.pace?.flush(); cur.s.speaker?.stop({ flush: true }); api(`/chat/cancel${query()}`, { method: 'POST' }); }); // stops the conversation on screen, not the other one
+  document.addEventListener('visibilitychange', () => { if (document.hidden) views.forEach((v) => v.s.pace?.flush()); else { markRead(); syncPick(); } }); // timers slow down in a hidden tab: show what is waiting
   window.addEventListener('focus', () => syncPick()); ta.addEventListener('focus', () => syncPick());
   setInterval(() => { if (!document.hidden && !panel.hidden) syncPick(); }, 30000);
 
