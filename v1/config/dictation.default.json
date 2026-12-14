@@ -1,0 +1,40 @@
+{
+  "_about": "Word list for dictation cleanup. 'replacements' fixes how names and terms are written (what you say on the left, what to type on the right, matched whole words, any capitals). 'fillers' (um, uh) are always dropped. 'fillerPhrases' (you know, like) are dropped only where they are set off by commas or a full stop, so \"I like it\" is left alone. A phrase said twice in a row (\"I think we, I think we should\") keeps one copy. To change either, copy the key into data/dictation.json and edit it there; changes apply on the next dictation without restarting.",
+  "fillers": [
+    "um",
+    "umm",
+    "uh",
+    "uhh",
+    "uhm",
+    "erm",
+    "er",
+    "hm",
+    "hmm",
+    "mm",
+    "mmm",
+    "mhm"
+  ],
+  "fillerPhrases": [
+    "you know",
+    "i mean",
+    "like",
+    "you see",
+    "basically",
+    "sort of",
+    "kind of"
+  ],
+  "replacements": {
+    "neon": "Neon",
+    "strata": "Strata",
+    "open code": "OpenCode",
+    "opencode": "OpenCode",
+    "kyutai": "Kyutai",
+    "tailscale": "Tailscale",
+    "traefik": "Traefik",
+    "home assistant": "Home Assistant",
+    "claude code": "Claude Code",
+    "eleven labs": "ElevenLabs",
+    "elevenlabs": "ElevenLabs",
+    "railway": "Railway"
+  }
+}

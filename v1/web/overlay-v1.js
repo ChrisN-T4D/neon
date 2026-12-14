@@ -1155,21 +1155,53 @@
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (window.NeonApp?.openSheet) {
     mic.addEventListener('click', () => window.NeonApp.openSheet());
-  } else if (Rec) {
-    let rec = null;
-    const micOff = () => { rec = null; mic.classList.remove('on'); mic.textContent = '🎙'; };
-    mic.addEventListener('click', () => {
-      if (rec) { try { rec.stop(); } catch {} return; }
+  } else {
+    // Dictation goes through Neon's own speech service (Kyutai, as on the phone: real punctuation and capitals) when it is set up
+    // (web/voice-stt.js), and otherwise through the browser's recogniser, where it has one.
+    let rec = null, stt = null;
+    const micOff = () => { rec = null; stt = null; mic.classList.remove('on'); mic.textContent = '🎙'; };
+    const startRec = () => {
       rec = new Rec(); rec.interimResults = true; rec.continuous = false; rec.lang = navigator.language || 'en-US';
       const base = ta.value ? ta.value.replace(/\s*$/, ' ') : '';
-      rec.onresult = (ev) => { ta.value = base + [...ev.results].map((r) => r[0].transcript).join(' ').trim(); };
+      let heard = '';
+      rec.onresult = (ev) => { heard = [...ev.results].map((r) => r[0].transcript).join(' ').trim(); ta.value = base + heard; };
       rec.onerror = (ev) => note(ev.error === 'not-allowed' || ev.error === 'service-not-allowed' ? "The microphone is blocked for this page. Allow it in the browser's site settings, then try again." : ev.error === 'no-speech' ? 'Did not hear anything. Tap 🎙 and speak.' : ev.error === 'network' ? 'Speech recognition needs a connection.' : `Voice input failed (${ev.error}).`, true);
-      rec.onend = () => { micOff(); ta.focus(); };
+      // When the mic stops, what was said is first checked as a spoken command ("open chat", "stop", "send"); anything else is cleaned up
+      // (punctuation, capitals, the local model's grammar pass) by /api/voice/clean. See web/voice-control.js.
+      rec.onend = () => { micOff(); ta.focus(); if (heard && window.NeonVoiceControl) window.NeonVoiceControl.finishDictation({ ta, base, heard, note, grow: autoGrowTa }); };
       mic.classList.add('on'); mic.textContent = '⏹'; note('');
       try { rec.start(); } catch (e) { micOff(); note(`Voice input failed: ${e.message}`, true); }
+    };
+    const startStt = () => {
+      const base = ta.value ? ta.value.replace(/\s*$/, ' ') : '';
+      let autoStop = true;
+      try { autoStop = localStorage.getItem('neon.mic.autostop') !== 'off'; } catch { /* storage blocked */ }
+      mic.classList.add('on'); mic.textContent = '⏹'; note('Listening…');
+      stt = window.NeonVoiceStt.start({
+        autoStop,
+        onText: (t) => { ta.value = base + t; autoGrowTa(); },
+        onEnd: (t) => { micOff(); ta.focus(); note(''); if (t && window.NeonVoiceControl) window.NeonVoiceControl.finishDictation({ ta, base, heard: t, note, grow: autoGrowTa }); },
+        onError: ({ code, message }) => {
+          micOff();
+          if (code === 'blocked') return note("The microphone is blocked for this page. Allow it in the browser's site settings, then try again.", true);
+          if (Rec) { note("Neon's speech service is not reachable, so the browser's own is listening instead."); return startRec(); }
+          return note(message || 'Voice input failed.', true);
+        },
+      });
+    };
+    mic.addEventListener('click', async () => {
+      if (rec) { try { rec.stop(); } catch {} return; }
+      if (stt) { stt.stop(); return; }
+      if (window.NeonVoiceStt && await window.NeonVoiceStt.available()) return startStt();
+      if (Rec) return startRec();
+      return note('This browser has no speech recognition and Neon\'s speech service is not set up. Use Chrome, or the Neon phone app; you can type.', true);
     });
-  } else {
-    mic.disabled = true; mic.title = 'This browser has no speech recognition. Use Chrome, or the Neon phone app; you can type.'; mic.setAttribute('aria-label', 'Voice input unavailable in this browser');
+    if (!Rec) {
+      // Nothing in the browser itself: the mic works only if Neon's speech service is there (the script that checks loads after this one).
+      const noVoice = () => { mic.disabled = true; mic.title = 'This browser has no speech recognition. Use Chrome, or the Neon phone app; you can type.'; mic.setAttribute('aria-label', 'Voice input unavailable in this browser'); };
+      const check = () => (window.NeonVoiceStt ? window.NeonVoiceStt.available() : Promise.resolve(false)).then((ok) => { if (!ok) noVoice(); });
+      if (document.readyState === 'complete') check(); else window.addEventListener('load', check, { once: true });
+    }
   }
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
   stop.addEventListener('click', () => { cur.s.pace?.flush(); cur.s.speaker?.stop({ flush: true }); api(`/chat/cancel${query()}`, { method: 'POST' }); }); // stops the conversation on screen, not the other one

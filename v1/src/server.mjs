@@ -21,6 +21,9 @@ import { NodeHub } from './devices/node-hub.mjs';
 import { createDeviceMcpHandler } from './devices/node-mcp.mjs';
 import { APK_NAME, PC_INSTALLER_NAME, createDownloadStore, buildNodeBundle, streamDownloadFile } from './devices/downloads.mjs';
 import { createPhoneHandler } from './phone/routes.mjs';
+import { createVoiceControl } from './voice/voice-control.mjs';
+import { createSttProxy, STT_PATH } from './voice/stt-proxy.mjs';
+import { clean as cleanDictation, polish as polishDictation } from './voice/dictation.mjs';
 import { createServiceProxy } from './proxy/writing.mjs';
 import { createStreamProxy } from './proxy/stream.mjs';
 import { createPreviewProxy } from './proxy/preview.mjs';
@@ -210,11 +213,34 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     hasSession: (id) => sessionHub.hasSession(id),
   });
 
+  // Spoken commands are matched by code (src/voice/commands.mjs), never by a model.
+  const sttProxy = createSttProxy({ getConfig: () => cfg.neon.stt });
+  const voiceControl = createVoiceControl({
+    projects: projectRegistry,
+    runners: () => registry.list()
+      .filter((e) => e.enabled !== false)
+      .map((e) => {
+        const s = e.status || {};
+        let reason = '';
+        if (!s.installed) reason = 'it is not installed on this machine';
+        else if (s.auth && s.auth.loggedIn === false) reason = 'it is not signed in';
+        else if (s.endpoint && !s.endpoint.ok) reason = 'its model endpoint is not reachable';
+        return { id: e.id, label: e.label, klass: e.tier === 'local' ? 'local' : 'cloud', ok: Boolean(s.ready), reason };
+      }),
+    approvals,
+    jobs,
+    getSession: getWiredSession,
+  });
+  // Page actions from a phone command (open a tab, send, scroll) go to every open Neon page.
+  const uiCommand = (cmd) => broadcast('ui.command', cmd);
+
   const phoneHandler = createPhoneHandler({
     phoneConfig: cfg.neon.phone,
     getWiredSession,
     resolveScope: checkScope,
     approvals,
+    voiceControl,
+    uiCommand,
   });
 
   jobs.on('job', (job) => broadcast('job', job));
@@ -672,6 +698,25 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         });
       }
 
+      // Dictation cleanup and spoken commands for the web mic (the phone path runs the same code in /phone/ask)
+      if (pathname === '/api/voice/stt/status' && method === 'GET') return sendJson(res, 200, sttProxy.status());
+      if (pathname === '/api/voice/command' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await voiceControl.handle(String(body?.text ?? ''), { source: 'web', scopeId: typeof body?.scopeId === 'string' ? body.scopeId : 'voice' });
+        return sendJson(res, 200, out);
+      }
+      if (pathname === '/api/voice/clean' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const raw = String(body?.text ?? '');
+        const rulesText = cleanDictation(raw, { terminal: body?.terminal !== false });
+        // The grammar pass uses only the local model (never a cloud engine), and only when the page asks for it.
+        let result = { text: rulesText, polished: false };
+        if (body?.polish === true && cfg.neon.localModel?.baseUrl) {
+          result = await polishDictation(rulesText, { localModel: cfg.neon.localModel });
+        }
+        return sendJson(res, 200, { text: result.text, rulesText, polished: Boolean(result.polished) });
+      }
+
       // Soul & Home Layout API
       if (pathname === '/api/soul' && method === 'GET') {
         return sendJson(res, 200, { soul: soulHome.getSoul(), layout: soulHome.getHomeLayout() });
@@ -910,7 +955,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         const htmlPath = path.join(REAL_NEON_WEB, 'index.html');
         if (fs.existsSync(htmlPath)) {
           let html = fs.readFileSync(htmlPath, 'utf8');
-          html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n</body>');
+          html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n<script src="/voice-control.js"></script>\n<script src="/voice-stt.js"></script>\n</body>');
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
           res.end(html);
           return;
@@ -920,6 +965,18 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       if (pathname === '/settings.js' && method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
         fs.createReadStream(path.join(WEB_DIR, 'settings-v1.js')).pipe(res);
+        return;
+      }
+
+      if (pathname === '/voice-control.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'voice-control.js')).pipe(res);
+        return;
+      }
+
+      if (pathname === '/voice-stt.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'voice-stt.js')).pipe(res);
         return;
       }
 
@@ -993,6 +1050,8 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     }
     if ((req.url || '').startsWith('/term')) {
       terminals.proxyUpgrade(req, socket, head);
+    } else if ((req.url || '').split('?')[0] === STT_PATH) {
+      sttProxy.proxyUpgrade(req, socket, head);
     } else if ((req.url || '').startsWith('/preview/')) {
       previewProxy.proxyUpgrade(req, socket, head, authUser);
     } else if (streamProxy.matches((req.url || '').split('?')[0])) {

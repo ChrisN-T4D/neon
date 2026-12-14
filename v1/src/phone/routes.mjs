@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { readTokenFile } from '../config.mjs';
 import { createSpokenStream } from './spoken-stream.mjs';
+import { clean as cleanDictation } from '../voice/dictation.mjs';
 
 function normalizeToken(value) {
   if (value == null) return '';
@@ -94,6 +95,8 @@ export function createPhoneHandler({
   resolveScope = null,
   approvals = null,
   voiceTiming = {},
+  voiceControl = null,
+  uiCommand = null,
 }) {
   const gatewayUrl = normalizeBaseUrl(
     phoneConfig.gatewayUrl || 'http://127.0.0.1:11410'
@@ -330,12 +333,36 @@ export function createPhoneHandler({
       }
 
       spoken = createSpokenStream(emit, voiceTiming);
+
+      // A spoken command ("open chat", "stop", "approve") is matched by code and never reaches a model.
+      // Page actions go to the open Neon pages as ui.command; the phone only hears the short answer.
+      if (voiceControl) {
+        let command = null;
+        try {
+          command = await voiceControl.handle(text, { source: 'phone', scopeId });
+        } catch (err) {
+          command = { handled: true, reply: `That command failed: ${String(err?.message || err).split('\n')[0].slice(0, 120)}` };
+        }
+        if (command?.handled) {
+          if (command.ui && typeof uiCommand === 'function') {
+            try { uiCommand({ ...command.ui, scopeId }); } catch { /* a page that is gone never blocks the answer */ }
+          }
+          if (command.reply) spoken.say(command.reply);
+          spoken.flush();
+          emit('done', { result: null });
+          res.end();
+          return;
+        }
+      }
       // The run itself carries on if the phone goes away; only the filler stops.
       res.on?.('close', spoken.stop);
 
       let result = null;
 
-      const sent = await session.send(text, {
+      // Speech comes in without punctuation or capitals; the rules fix that before the engine sees it.
+      const sendText = text.startsWith('/') ? text : (cleanDictation(text) || text);
+
+      const sent = await session.send(sendText, {
         pageOverride: 'voice',
         mode: 'direct_action',
         onEvent(event) {

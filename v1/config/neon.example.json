@@ -16,6 +16,10 @@
     "secureCookie": true,
     "ttlHours": 12
   },
+  "stt": {
+    "url": "",
+    "apiKey": ""
+  },
   "localModel": {
     "label": "Local Model",
     "baseUrl": "http://127.0.0.1:11434/v1",
