@@ -5,6 +5,7 @@
 
 import { NeonSpatialStage } from '/mockups/ui-schemes-stage.js';
 import * as Beta from '/mockups/ui-schemes-beta.js';
+import * as Phone from '/mockups/ui-schemes-phone.js';
 
 const PAGES = [
   { id: 'home',      ico: '⌂', label: 'Home' },
@@ -4608,9 +4609,8 @@ function buildMobileChatBody({ onFocusInput = null } = {}) {
     { label: 'Try Mixamo65 rig', reply: 'Switching my 3D rig to Mixamo65 Actions right in place.', reaction: 'poke', action: () => setModel('mixamo65') },
   ];
 
-  const feed = h('div', { class: 'mob-chat-feed' },
-    appState.messages.map((m) => buildMessageBubble(m)),
-  );
+  const feed = h('div', { class: 'mob-chat-feed' });
+  Phone.fillPhoneChatFeed(getBetaCtx(), feed);
 
   const quickStrip = h('div', { class: 'mob-quick-strip' },
     quickMoves.map((qr) =>
@@ -4657,12 +4657,18 @@ function buildMobileChatBody({ onFocusInput = null } = {}) {
     quickStrip,
     composer,
   );
+  Phone.enhancePhoneChatFeed(getBetaCtx(), feed, appState.activeThread, { index: true });
   return { el: wrap, scrollEl: feed };
 }
 
 // Spacious single-project Mobile Projects (full Plan / Chat / Checklist / Branch Job / Settings tabs)
 function buildMobileProjectsBody() {
-  return Beta.buildMobileFullProjectsBody(getBetaCtx());
+  const page = Beta.buildMobileFullProjectsBody(getBetaCtx());
+  // The project's Chat tab is a chat window too: give it the jump-to-latest overlay.
+  const chat = page.el?.querySelector('[data-project-chat]');
+  const feed = chat?.querySelector('.proj-chat-feed');
+  if (feed) Phone.enhancePhoneChatFeed(getBetaCtx(), feed, `proj:${chat.dataset.projectChat}`);
+  return page;
 }
 
 // Spacious Mobile Workbench (unified tabs + host switcher + terminal modifier & copy/capture sheet)
@@ -4695,7 +4701,7 @@ function createMobileAmbientWorldProvider(rootEl) {
 
     const deckEl = rootEl.querySelector('.mob-ambient-deck');
     const inputEl = rootEl.querySelector('[data-world-surface="mob-input"]');
-    const navEl = rootEl.querySelector('.mob-ambient-nav');
+    const navEl = rootEl.querySelector('.nd-floor');
     const surfaces = [];
     let deckTop = H * 0.72;
     if (deckEl) {
@@ -4895,27 +4901,17 @@ function renderAmbientMobile() {
     );
   }
 
-  const ambientNav = h('nav', { class: 'mob-ambient-nav', 'aria-label': 'Ambient Presence mobile nav' },
-    PAGES.map((p) => {
-      const unreadTotal = Beta.getUnreadThreadTotal(appState);
-      const badge = p.id === 'home'
-        ? (pendingCount > 0 ? { text: String(pendingCount), need: true } : null)
-        : (p.id === 'chat'
-            ? (unreadTotal > 0 ? { text: String(unreadTotal), need: false } : null)
-            : (p.badge ? { text: p.badge, need: false } : null));
-      const activeNavPage = appState.pendingPage || appState.page;
-      return h('button', {
-        class: `mob-ambient-nav-btn ${activeNavPage === p.id ? 'on' : ''}`,
-        type: 'button',
-        'data-nav-page': p.id,
-        onclick: () => setPage(p.id),
-      },
-        h('span', { text: p.ico }),
-        h('span', { text: p.label }),
-        badge ? h('span', { class: `mob-nav-badge ${badge.need ? 'need' : ''}`.trim(), text: badge.text }) : null,
-      );
-    }),
-  );
+  const dome = Phone.buildPhoneDome(getBetaCtx(), {
+    pages: PAGES,
+    badgeFor: (p) => {
+      if (p.id === 'home') return pendingCount > 0 ? { text: String(pendingCount), need: true } : null;
+      if (p.id === 'chat') {
+        const unreadTotal = Beta.getUnreadThreadTotal(appState);
+        return unreadTotal > 0 ? { text: String(unreadTotal), need: false } : null;
+      }
+      return p.badge ? { text: p.badge, need: false } : null;
+    },
+  });
 
   const deck = h('section', {
     class: 'mob-ambient-deck',
@@ -4930,7 +4926,7 @@ function renderAmbientMobile() {
     buildDegradedNoticeBar(),
     deckBody,
     mobAskBar,
-    ambientNav,
+    Phone.buildPhoneDomeFloor(getBetaCtx()),
   );
 
   const edgeAura = buildPortalEdgeAura({ mobile: true, active: isOffscreen });
@@ -4940,7 +4936,7 @@ function renderAmbientMobile() {
     'data-portal-status': appState.portalStatus,
     'data-offscreen': isOffscreen ? 'true' : 'false',
     'data-keyboard-open': appState.mobileKeyboardOpen ? 'true' : 'false',
-  }, topBrief, deck, worldLayer, edgeAura);
+  }, topBrief, deck, worldLayer, edgeAura, dome);
   return {
     root,
     mountInfo: {
