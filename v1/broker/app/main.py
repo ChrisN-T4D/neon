@@ -267,6 +267,12 @@ def track_progress(prog: dict[str, Any], event: bytes) -> None:
         prog["generated"] += 1
 
 
+def ascii_header(value: str) -> str:
+    """A header value as plain ASCII. httpx encodes header values as ASCII, so a job title such as "Neon · Chat" would
+    fail the request; anything outside printable ASCII becomes a hyphen. The stored title keeps the original."""
+    return re.sub(r"[^\x20-\x7e]+", "-", str(value or "")).strip()
+
+
 async def fetch_upstream(job: sqlite3.Row, body: dict[str, Any]) -> bytes:
     outgoing = dict(body)
     streaming = bool(body.get("stream"))
@@ -283,7 +289,7 @@ async def fetch_upstream(job: sqlite3.Row, body: dict[str, Any]) -> bytes:
             "POST",
             UPSTREAM + "/v1/chat/completions",
             json=outgoing,
-            headers={"X-Deep-Job": job["title"]},
+            headers={"X-Deep-Job": ascii_header(job["title"])},
         ) as resp:
             if resp.status_code >= 400:
                 detail = await resp.aread()

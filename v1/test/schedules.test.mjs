@@ -8,7 +8,7 @@ import { describeCron, nextCron } from '../src/schedules/cron.mjs';
 import { ScheduleManager } from '../src/schedules/manager.mjs';
 import { askLocal } from '../src/schedules/local-model.mjs';
 import { createMorningBrief } from '../src/schedules/morning-brief.mjs';
-import { createTasks, readTranscripts, redact } from '../src/schedules/tasks.mjs';
+import { buildDistillSystem, chunkTranscript, createTasks, parseNotes, projectWing, readTranscripts, redact } from '../src/schedules/tasks.mjs';
 import { SessionManager } from '../src/sessions/manager.mjs';
 
 const TZ = 'America/Chicago';
@@ -208,7 +208,7 @@ test('chat archiving leaves out private, document, scheduled and failed turns wh
   assert.equal(archived.length, 1);
 });
 
-test('distilled notes are filed under the chat\'s project and a waiting note is not proposed again', async () => {
+test('distilled notes are filed under the chat\'s project and a waiting note is not filed again', async () => {
   const dataDir = tmp();
   writeChat(dataDir, 'proj-shop', turn('how do we deploy', 'like this'));
   writeChat(dataDir, 'zeta', turn('and again', 'sure'));
@@ -219,11 +219,197 @@ test('distilled notes are filed under the chat\'s project and a waiting note is 
   try {
     const tasks = createTasks({
       cfg: { neon: { localModel: { baseUrl: `${server.url}/v1` } } }, dataDir, registry,
-      memoryClient: { pendingTitles: async () => ['Already waiting note'], propose: async (n) => { proposed.push(n); return { ok: true }; } },
+      memoryClient: { pendingTitles: async () => ['Already waiting note'], noteTitles: async () => [], file: async (n) => { proposed.push(n); return { ok: true, filed: true }; } },
     });
-    assert.equal((await tasks['distill-sessions']()).detail, 'Read 2 conversation(s), proposed 1 note(s), skipped 3 already waiting.');
+    assert.equal((await tasks['distill-sessions']()).detail, 'Read 2 conversation(s), filed 1 note(s), skipped 3 already known.');
     assert.equal(proposed[0].scope, 'project:shop');
     assert.equal((await tasks['distill-sessions']()).detail, 'No finished conversation to read.');
+  } finally {
+    server.close();
+  }
+});
+
+test('the distill skips titles already in the vault, carries on past a refused note, and stops if the service cannot file', async () => {
+  const dataDir = tmp();
+  writeChat(dataDir, 'proj-shop', turn('how do we deploy', 'like this'));
+  const notes = [{ title: 'Already in the vault', body: 'x', kind: 'fact', scope: 'global' },
+    { title: 'Refused one', body: 'y', kind: 'fact', scope: 'global' },
+    { title: 'Good one', body: 'z', kind: 'fact', scope: 'global' }];
+  const server = await serve(() => [200, { choices: [{ message: { content: JSON.stringify({ notes }) } }] }]);
+  const sent = [];
+  let down = true;
+  try {
+    const tasks = createTasks({
+      cfg: { neon: { localModel: { baseUrl: `${server.url}/v1` } } }, dataDir, registry,
+      memoryClient: {
+        pendingTitles: async () => [],
+        noteTitles: async () => ['Already in the vault.'],
+        file: async (n) => {
+          if (down) return { ok: false, error: 'unknown curator operation file' };
+          sent.push(n.title);
+          return n.title === 'Refused one' ? { ok: true, filed: false, refused: 'looks like a secret' } : { ok: true, filed: true };
+        },
+      },
+    });
+    const failed = await tasks['distill-sessions']();
+    assert.equal(failed.ok, false);
+    assert.match(failed.detail, /did not take a note: unknown curator operation file/);
+
+    down = false; // the chat was not marked as read, so the next run takes it again
+    const out = await tasks['distill-sessions']();
+    assert.equal(out.detail, 'Read 1 conversation(s), filed 1 note(s), skipped 1 already known, 1 refused by the secret or scope check.');
+    assert.deepEqual(sent, ['Refused one', 'Good one']);
+  } finally {
+    server.close();
+  }
+});
+
+test('chunked local distill reads past 24k chars, validates palace wing/room, and re-reads legacy truncated long chats', async () => {
+  const taxonomy = {
+    wings: ['neon', 'shop', 'lab'],
+    rooms: ['memory', 'going-live', 'backups', 'access'],
+    by_wing: {
+      neon: [{ room: 'memory' }, { room: 'going-live' }, { room: 'access' }],
+      shop: [{ room: 'going-live' }, { room: 'backups' }],
+      lab: [{ room: 'backups' }, { room: 'access' }],
+    },
+  };
+
+  assert.equal(projectWing('proj-shop-store', taxonomy), 'shop');
+  assert.equal(projectWing('proj-neon', taxonomy), 'neon');
+  assert.match(buildDistillSystem(taxonomy), /- neon: memory, going-live, access/);
+
+  const parsed = parseNotes(JSON.stringify({
+    notes: [
+      { title: 'Valid note', body: 'Fact one.', kind: 'decision', scope: 'project:neon', wing: 'neon', room: 'memory' },
+      { title: 'Invented room', body: 'Fact two. Suggested new room: telemetry', kind: 'fact', scope: 'global', wing: 'bogus', room: 'made-up-room' },
+      { title: 'Cross-wing room', body: 'Fact three.', kind: 'procedure', scope: 'project:neon', wing: 'neon', room: 'backups' },
+    ],
+  }), { max: 5, taxonomy, defaultWing: 'neon' });
+  assert.equal(parsed[0].wing, 'neon');
+  assert.equal(parsed[0].room, 'memory');
+  assert.equal(parsed[1].wing, 'neon', 'invalid wing falls back to project wing');
+  assert.equal(parsed[1].room, undefined, 'invented room is omitted rather than guessed');
+  assert.equal(parsed[2].wing, 'neon');
+  assert.equal(parsed[2].room, 'backups', 'existing room name can link across wings');
+
+  // Build a >24k transcript where the durable fact is near the end (past the old 24k slice)
+  const dataDir = tmp();
+  const filler = 'x'.repeat(6000);
+  const longEvents = [
+    ...turn('part 1', filler),
+    ...turn('part 2', filler),
+    ...turn('part 3', filler),
+    ...turn('part 4', filler),
+    ...turn('tail decision', 'TAIL_MARKER: always scope recall to vault only'),
+  ];
+  writeChat(dataDir, 'proj-neon', longEvents);
+  writeChat(dataDir, 'proj-lab-ops', turn('short chat', 'already read under v1'));
+
+  const allTranscripts = readTranscripts({ dataDir, registry });
+  const longT = allTranscripts.find((t) => t.scope === 'proj-neon');
+  const shortT = allTranscripts.find((t) => t.scope === 'proj-lab-ops');
+  assert.ok(longT.text.length > 24_000);
+  assert.ok(shortT.text.length <= 24_000);
+
+  const chunks = chunkTranscript(longT.text, { chunkChars: 10_000 });
+  assert.ok(chunks.length >= 3);
+  assert.ok(chunks.some((c) => c.includes('TAIL_MARKER')));
+  assert.ok(chunks[0].includes('[Part 1 of '));
+
+  // Pre-seed legacy v1 string hashes in distill.json: short chat should be skipped, long chat must be re-read
+  const crypto = await import('node:crypto');
+  const h = (s) => crypto.createHash('sha256').update(s).digest('hex');
+  fs.mkdirSync(path.join(dataDir, 'schedule-state'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'schedule-state', 'distill.json'), JSON.stringify({
+    [shortT.name]: h(shortT.text),
+    [longT.name]: h(longT.text),
+  }));
+
+  const seenPrompts = [];
+  const server = await serve((req, body) => {
+    const userMsg = body.messages[1].content;
+    seenPrompts.push(userMsg);
+    const notes = userMsg.includes('TAIL_MARKER')
+      ? [{ title: 'Scope recall to vault', body: 'Automatic recall queries only vault.', kind: 'decision', scope: 'global', wing: 'neon', room: 'memory' }]
+      : [];
+    return [200, { choices: [{ message: { content: JSON.stringify({ notes }) } }] }];
+  });
+  const proposed = [];
+  try {
+    const tasks = createTasks({
+      cfg: { neon: { localModel: { baseUrl: `${server.url}/v1` } } },
+      dataDir,
+      registry,
+      memoryClient: {
+        curator: async (op) => (op === 'palace' ? { ok: true, data: taxonomy } : { ok: false }),
+        pendingTitles: async () => [],
+        noteTitles: async () => [],
+        file: async (n) => { proposed.push(n); return { ok: true, filed: true }; },
+      },
+    });
+    const out = await tasks['distill-sessions']({ chunkChars: 10_000 });
+    assert.equal(out.ok, true);
+    assert.match(out.detail, /Read 1 conversation\(s\), filed 1 note\(s\)/);
+    assert.ok(seenPrompts.length >= 3, 'long chat was read across multiple chunks');
+    assert.ok(seenPrompts.some((p) => p.includes('TAIL_MARKER')), 'tail past 24k reached the local model');
+    assert.equal(proposed.length, 1);
+    assert.equal(proposed[0].scope, 'project:neon');
+    assert.equal(proposed[0].wing, 'neon');
+    assert.equal(proposed[0].room, 'memory');
+
+    // Second run skips both chats now that long chat is recorded as v2
+    const again = await tasks['distill-sessions']({ chunkChars: 10_000 });
+    assert.equal(again.detail, 'No finished conversation to read.');
+  } finally {
+    server.close();
+  }
+});
+
+test('distill-long-archives backfills long vault archives while skipping writing and localOnly scopes', async () => {
+  const taxonomy = {
+    wings: ['neon', 'teaching'],
+    rooms: ['memory', 'courses'],
+    by_wing: { neon: [{ room: 'memory' }], teaching: [{ room: 'courses' }] },
+  };
+  const dataDir = tmp();
+  const bigBody = `---\nsource: neon-chat\nchat: proj-neon\ndate: 2026-11-15\n---\n\n## Conversation\n\n**Owner** (10:00):\n\n${'a'.repeat(25_000)}\n\n**Neon** (10:01):\n\nARCHIVE_FACT`;
+  const closedBody = `---\nsource: neon-chat\nchat: proj-grading\ndate: 2026-11-15\n---\n\n## Conversation\n\n${'b'.repeat(25_000)}`;
+  const server = await serve((req, body) => {
+    const notes = body.messages[1].content.includes('ARCHIVE_FACT')
+      ? [{ title: 'Backfilled fact', body: 'Found past 24k in old archive.', kind: 'fact', scope: 'project:neon', wing: 'neon', room: 'memory' }]
+      : [];
+    return [200, { choices: [{ message: { content: JSON.stringify({ notes }) } }] }];
+  });
+  const proposed = [];
+  try {
+    const tasks = createTasks({
+      cfg: { neon: { localModel: { baseUrl: `${server.url}/v1` } } },
+      dataDir,
+      projectRegistry: { get: (id) => (id === 'grading' ? { localOnly: true } : null) },
+      registry,
+      memoryClient: {
+        curator: async (op, body) => {
+          if (op === 'palace') return { ok: true, data: taxonomy };
+          if (op === 'archives') return { ok: true, data: { archives: [
+            { name: '2026-11-15-old-short', bytes: 5000 },
+            { name: '2026-11-15-old-neon', bytes: bigBody.length },
+            { name: '2026-11-15-old-grading', bytes: closedBody.length },
+          ] } };
+          if (op === 'archive-read') return { ok: true, data: { name: body.name, text: body.name.includes('grading') ? closedBody : bigBody } };
+          return { ok: false };
+        },
+        pendingTitles: async () => [],
+        noteTitles: async () => [],
+        file: async (n) => { proposed.push(n); return { ok: true, filed: true }; },
+      },
+    });
+    const res = await tasks['distill-long-archives']({ chunkChars: 12_000 });
+    assert.equal(res.ok, true);
+    assert.match(res.detail, /Backfilled 1 long chat\(s\), filed 1 note\(s\)/);
+    assert.equal(proposed[0].wing, 'neon');
+    assert.equal(proposed[0].room, 'memory');
+    assert.equal(proposed[0].sources, '_chat-archive/2026-11-15-old-neon.md');
   } finally {
     server.close();
   }
@@ -267,4 +453,16 @@ test('Private-mode messages are not handed to a cloud engine afterwards', async 
   assert.doesNotMatch(cloudPrompt, /secret thing|answer from local/);
   assert.match(cloudPrompt, /Morning brief/);
   assert.equal(chat.store.query({ includePrivate: false }).items.some((i) => /secret/.test(i.text)), false);
+});
+
+test('parseNotes recovers complete note objects when local model JSON truncates mid-array', () => {
+  const taxonomy = { wings: ['neon'], rooms: ['memory', 'testing'], by_wing: { neon: [{ room: 'memory' }, { room: 'testing' }] } };
+  const truncated = '{"notes":[{"title":"First note","body":"Complete body one.","kind":"fact","scope":"project:neon","wing":"neon","room":"memory"},{"title":"Second note","body":"Complete body two.","kind":"rule","scope":"global","wing":"neon","room":"testing"},{"title":"Cut off","body":"trunc';
+  const notes = parseNotes(truncated, { max: 3, taxonomy });
+  assert.equal(notes.length, 2);
+  assert.equal(notes[0].title, 'First note');
+  assert.equal(notes[0].wing, 'neon');
+  assert.equal(notes[0].room, 'memory');
+  assert.equal(notes[1].title, 'Second note');
+  assert.equal(notes[1].room, 'testing');
 });

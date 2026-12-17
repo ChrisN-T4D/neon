@@ -45,8 +45,24 @@ export class MemoryClient {
     return r.ok ? [...r.text.matchAll(/^\S+\s+\[[^\]]*\]\s+(.+)$/gm)].map((m) => m[1]) : [];
   }
 
-  /** Read-only search over approved knowledge and non-private archives via qmd MCP. */
-  async search(query, { limit = 5, minScore = 0.15, timeoutMs = 2500 } = {}) {
+  /**
+   * File a note straight into the vault, no review (curator path; only the distill job uses it).
+   * { ok, filed, refused? } — `refused` is about this one note; ok:false means the service could not take any.
+   */
+  async file(note) {
+    const r = await this.curator('file', note, 15_000);
+    if (r.ok && typeof r.data?.filed === 'boolean') return { ok: true, filed: r.data.filed, refused: r.data.refused };
+    return { ok: false, error: String(r.data?.error || r.error || `HTTP ${r.status}`).slice(0, 200) };
+  }
+
+  /** Titles of the notes already in the vault (empty if the service cannot say; it still will not overwrite one). */
+  async noteTitles() {
+    const r = await this.curator('index', {}, 20_000);
+    return r.ok && Array.isArray(r.data?.notes) ? r.data.notes.map((n) => String(n.title || '')) : [];
+  }
+
+  /** Read-only search over approved knowledge via qmd MCP (defaults to curated `vault` notes). */
+  async search(query, { limit = 5, minScore = 0.15, timeoutMs = 2500, collections = ['vault'] } = {}) {
     const clean = String(query || '').trim().slice(0, 400);
     if (!clean || !this.qmdUrl) return { ok: false, text: '', error: 'empty query' };
     const ctrl = new AbortController();
@@ -63,6 +79,16 @@ export class MemoryClient {
       if (lexTerms) searches.push({ type: 'lex', query: lexTerms });
       searches.push({ type: 'vec', query: clean });
 
+      const queryArgs = {
+        searches,
+        limit,
+        minScore,
+        rerank: false,
+      };
+      if (Array.isArray(collections) && collections.length) {
+        queryArgs.collections = collections;
+      }
+
       const res = await fetch(this.qmdUrl, {
         method: 'POST',
         headers: {
@@ -75,12 +101,7 @@ export class MemoryClient {
           method: 'tools/call',
           params: {
             name: 'query',
-            arguments: {
-              searches,
-              limit,
-              minScore,
-              rerank: false,
-            },
+            arguments: queryArgs,
           },
         }),
         signal: ctrl.signal,
@@ -118,6 +139,22 @@ export class MemoryClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Automatic recall. Reviewed notes (`vault`) and notes filed without review (`filed`) are searched apart, so the many
+   * filed ones cannot push the others out: reviewed notes get every place but `filedSlots`, and either group fills
+   * whatever the other leaves empty.
+   */
+  async recall(query, { limit = 5, filedSlots = 1, minScore = 0.15, timeoutMs = 2500 } = {}) {
+    const ask = (name) => this.search(query, { limit, minScore, timeoutMs, collections: [name] });
+    const [reviewed, filed] = await Promise.all([ask('vault'), ask('filed')]);
+    if (!reviewed.ok && !filed.ok) return reviewed;
+    const rows = (hit) => (hit.ok ? hit.text.split('\n').filter((line) => /^#[0-9a-f]+\s/i.test(line)) : []);
+    const a = rows(reviewed);
+    const b = rows(filed);
+    const fromFiled = Math.min(b.length, Math.max(filedSlots, limit - a.length));
+    return { ok: true, text: [...a.slice(0, limit - fromFiled), ...b.slice(0, fromFiled)].join('\n') };
   }
 
   async curator(op, payload = {}, timeoutMs = 5000) {

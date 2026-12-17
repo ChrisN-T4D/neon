@@ -590,18 +590,19 @@
     const split = text && window.NeonPacer?.splitReply ? window.NeonPacer.splitReply(text) : { head: text, detail: '', hasDetail: false };
     const bubble = el('div', { class: cls, title: `Answered by ${who}`, text: split.head });
     const detailBody = el('div', { class: 'neon-detail-body', text: split.detail });
-    const detailEl = el('details', { class: 'neon-detail', ...(split.hasDetail ? {} : { hidden: '' }) },
-      el('summary', { class: 'neon-detail-btn', text: 'Read the rest' }), detailBody);
-    // Once the reply is complete, its detail is taken apart (web/ui/reply-parts.js): drafts and key details become cards under the head, what the
-    // assistant needs from you becomes its own bubble after "Read the rest", and the remainder stays inside it. While it streams it is plain text.
+    const summary = el('summary', { class: 'neon-detail-btn', text: 'Read the rest' });
+    const detailEl = el('details', { class: 'neon-detail', ...(split.hasDetail ? {} : { hidden: '' }) }, summary, detailBody);
+    // Once the reply is complete, its detail is laid out (web/ui/reply-parts.js): all of it goes on screen under the head, plans, drafts and key
+    // details as cards, then what the assistant needs from you in its own bubble. Only checks and background stay collapsed. While it streams it is plain text.
     const cards = el('div', { class: 'neon-cards', hidden: '' }), askSlot = el('div', { class: 'neon-ask-slot' });
     let rawDetail = split.detail;
     const paintParts = () => {
       let parts = null;
       try { parts = window.NeonReplyParts?.mount(rawDetail, bubble.textContent, { copy: copyText, word: saveWord }); } catch (e) { console.warn('reply parts', e); }
       if (!parts) return; // no module (or it failed): the plain text stays exactly as it was
-      cards.replaceChildren(...parts.cards); cards.hidden = !parts.cards.length;
+      cards.replaceChildren(...parts.cards); cards.hidden = !parts.cards.length; cards.dataset.say = parts.say;
       detailBody.replaceChildren(...(parts.rest ? [parts.rest] : [])); detailEl.hidden = !parts.rest;
+      summary.textContent = 'Checks and background';
       askSlot.replaceChildren(...(parts.ask ? [parts.ask] : []));
     };
     bubble._detail = {
@@ -619,7 +620,7 @@
       const d = rawDetail.trim();
       return d ? `${bubble.textContent.trimEnd()}\n\n${d}` : bubble.textContent;
     };
-    add(el('div', { class: 'neon-r' }, face, el('div', { class: 'neon-mw' }, bubble, cards, detailEl, askSlot, copyBtn(fullCopy))));
+    add(el('div', { class: 'neon-r' }, face, el('div', { class: 'neon-mw' }, bubble, cards, askSlot, detailEl, copyBtn(fullCopy))));
     return bubble;
   };
   const human = (s) => (s == null ? '' : s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`);
@@ -769,6 +770,7 @@
     return window.NeonSpeaker.createSpeaker({
       prefs: voicePrefs,
       neonVoice: window.NeonVoice,
+      mood: () => v.s.mood?.mood(window.neonApprovals?.waiting(v.project)) ?? '',
       onReveal: reveal,
       onNotice: (reason) => { if (v === cur && reason) note(reason); },
       onState: (state) => {
@@ -834,6 +836,7 @@
     const st = V.s; // this conversation's own state (the name keeps the cases below readable)
     if (st.seen.has(ev.seq)) return; st.seen.add(ev.seq); st.lastSeq = Math.max(st.lastSeq, ev.seq);
     const d = ev.data ?? {}, view = V, face = V === cur; // `face`: only the conversation on screen moves Neon's face
+    (st.mood ??= window.NeonSpeaker?.createMoodTracker?.())?.see(ev);
     if (st.think && ENDS_THINKING.has(ev.type)) { st.think.done(); st.think = null; } // the assistant moved on (or the run ended): the live card stops pulsing
     if (st.pace && PACE_FLUSH.has(ev.type)) st.pace.flush(); // before anything below seals the live bubble: the final message does not rewrite its text
     const sealLive = () => { if (st.live) { st.live._detail?.finish(); st.live.classList.remove('live'); st.live = null; } };

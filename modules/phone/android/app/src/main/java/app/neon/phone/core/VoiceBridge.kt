@@ -10,6 +10,27 @@ object VoiceBridge {
     /** The only states the page ever sees. */
     enum class State(val wire: String) { IDLE("idle"), LISTENING("listening"), THINKING("thinking"), SPEAKING("speaking"), ERROR("error") }
 
+    /** Audio output route reported to the page's Voice settings ("headphones" or "speaker"). */
+    enum class OutputRoute(val wire: String) { HEADPHONES("headphones"), SPEAKER("speaker") }
+
+    /**
+     * Android AudioDeviceInfo.TYPE_* values that represent private/headphone audio output:
+     * wired headset (3), wired headphones (4), Bluetooth SCO (7) and A2DP (8), USB audio device (11) and headset (22),
+     * hearing aid (23), and BLE headset (26). Built-in speakers/earpiece and BLE speakers stay SPEAKER.
+     */
+    private val HEADPHONE_DEVICE_TYPES = setOf(3, 4, 7, 8, 11, 22, 23, 26)
+
+    fun outputRouteForDeviceTypes(types: Iterable<Int>): OutputRoute =
+        if (types.any { it in HEADPHONE_DEVICE_TYPES }) OutputRoute.HEADPHONES else OutputRoute.SPEAKER
+
+    /** The JavaScript the app runs when audio output devices change: calls neonVoiceOutputRoute only if defined, never throws. */
+    fun outputRouteScript(route: OutputRoute): String =
+        "try{if(typeof window.neonVoiceOutputRoute==='function')window.neonVoiceOutputRoute('" + route.wire + "')}catch(e){}"
+
+    /** Clamps page-requested fallback TTS speech rate to the same 0.75..1.5 range the web speaker uses. */
+    fun clampSpeechRate(speed: Float): Float =
+        if (speed.isNaN() || speed.isInfinite()) 1.0f else speed.coerceIn(0.75f, 1.5f)
+
     /** Spoken phrases that end a conversation (also used by the talk sheet): "stop", "goodbye", "that's all". */
     private val STOP_WORDS = Regex("^(stop|goodbye|good bye|bye|that'?s all|that is all|never ?mind|cancel|thanks,? that'?s all)( .*)?$")
 

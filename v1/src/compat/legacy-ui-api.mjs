@@ -5,6 +5,7 @@ import { createQuotaCollector } from '../lab/quotas.mjs';
 import { LIMITS as attachmentLimits } from '../sessions/attachments.mjs';
 import { suggestTopic } from '../sessions/topics.mjs';
 import { documentSessionId, validateScope as defaultValidateScope } from '../sessions/scopes.mjs';
+import { createToolNarrator, createNarrationReplies, NARRATION_DEFAULTS } from '../voice/narration.mjs';
 
 function partOfDay() {
   const h = new Date().getHours();
@@ -105,9 +106,11 @@ export function createLegacyUiAdapter({
   knownDocScopes = new Set(),
   validateScope = null,
   getWiredSession,
+  narrationReplies = null,
   sendJson,
   readJsonBody,
 }) {
+  const sharedNarrationReplies = narrationReplies || createNarrationReplies();
   const ownerUser = cfg.neon.owner?.user || os.userInfo().username || 'owner';
   const ownerName = cfg.neon.owner?.name || ownerUser;
   const hostName = os.hostname();
@@ -207,6 +210,15 @@ export function createLegacyUiAdapter({
       emitSse(scopeId, mapped.type, mapped);
     });
 
+    const narrator = createToolNarrator({ replies: sharedNarrationReplies });
+    let pauseTimer = null;
+    const clearPause = () => {
+      if (pauseTimer) {
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
+      }
+    };
+
     mgr.on('stream', (ev) => {
       const now = new Date().toISOString();
       const actor = { id: ev.engineId || 'neon' };
@@ -216,6 +228,22 @@ export function createLegacyUiAdapter({
 
       if (ev.type === 'run_start') {
         toolMap.clear();
+        narrator.reset();
+        clearPause();
+        pauseTimer = setTimeout(() => {
+          pauseTimer = null;
+          const aside = narrator.onPause();
+          if (aside) {
+            emitSse(scopeId, 'voice.aside', {
+              seq: nextStreamSeq(scopeId, mgr.store.seq),
+              at: new Date().toISOString(),
+              actor,
+              type: 'voice.aside',
+              data: { text: aside.text, category: aside.category, tool: '' },
+            });
+          }
+        }, NARRATION_DEFAULTS.pauseMs);
+        pauseTimer.unref?.();
         const spec = registry.getSpec(ev.engineId);
         const klass = spec?.tier === 'local' ? 'local' : 'cloud';
         emitSse(scopeId, 'run.started', {
@@ -234,16 +262,32 @@ export function createLegacyUiAdapter({
           },
         });
       } else if (ev.type === 'text_delta') {
+        if (String(ev.text || '').trim()) {
+          clearPause();
+          narrator.noteText(ev.text);
+        }
         emitSse(scopeId, 'message.delta', { seq, at: now, actor, type: 'message.delta', data: { text: ev.text } });
       } else if (ev.type === 'thinking_delta') {
         emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text } });
       } else if (ev.type === 'tool_use') {
         if (ev.id && ev.name) toolMap.set(ev.id, ev.name);
         emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool' } });
+        const aside = narrator.onTool(ev.name || 'tool');
+        if (aside) {
+          clearPause();
+          emitSse(scopeId, 'voice.aside', {
+            seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq),
+            at: now,
+            actor,
+            type: 'voice.aside',
+            data: { text: aside.text, category: aside.category, tool: aside.tool },
+          });
+        }
       } else if (ev.type === 'tool_result') {
         const toolName = (ev.id && toolMap.get(ev.id)) || ev.name || 'tool';
         emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, ok: !ev.isError } });
       } else if (ev.type === 'run_end') {
+        clearPause();
         if (ev.error) {
           emitSse(scopeId, 'run.error', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.error', data: { message: ev.error } });
         }

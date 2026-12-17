@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neon — Thinking</title>
+<style>
+body{margin:0;background:#0b1021;color:#edf5ff;font:16px system-ui;display:grid;min-height:100vh;place-content:center;text-align:center}h1{font-size:22px}canvas{display:block;width:min(90vw,600px);height:min(72vw,620px)}.controls{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}button,select{font:inherit;padding:8px 14px;background:#26334d;color:inherit;border:1px solid #687b9d;border-radius:8px}#status{min-height:1.5em;color:#acdcec}
+</style>
+<h1>Neon’s thinking</h1><div id="view"></div>
+<p id="status" role="status">Loading…</p>
+<div class="controls"><label>Playback <select id="mode"><option value="random">Random moments</option><option value="search">Thinking</option><option value="aha">Aha!</option><option value="doubt">Frown and head shake</option></select></label><button id="pause">Pause</button><button id="restart">Restart</button><button id="camera">Face view</button></div>
+<p>Thinking, discoveries, and second thoughts at varying intervals.</p>
+<script type="module" src="/neon-thinking-review.js"></script></html>

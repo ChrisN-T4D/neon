@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createOpenCodeRunner } from '../src/engines/opencode.mjs';
 
@@ -64,4 +67,36 @@ test('explicit cancellation stays stopped instead of recovering an old answer', 
   }
   assert.deepEqual(events.filter((event) => event.type === 'error').map((event) => event.message), ['Stopped.']);
   assert.equal(events.at(-1).type, 'done');
+});
+
+async function configFor(options = {}, spec = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-websearch-'));
+  const dump = path.join(dir, 'config.json');
+  try {
+    const handle = createOpenCodeRunner({ id: 'opencode', bin, lease: false, ...spec }).start({
+      prompt: 'Answer this diagnostic.', cwd: '/tmp', env: { FAKE_OC_DUMP_CONFIG: dump }, ...options,
+    });
+    for await (const event of handle.events) void event;
+    return JSON.parse(fs.readFileSync(dump, 'utf8'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+const denied = (config) => config.policies.filter((p) => p.effect === 'deny').map((p) => p.resource);
+
+test('an ordinary turn pins a web search provider so OpenCode never asks which one to use', async () => {
+  const config = await configFor({ webSearch: true });
+  assert.deepEqual(config.websearch, { provider: 'exa' });
+  assert.ok(!denied(config).includes('websearch'));
+});
+
+test('the web search provider can be changed in the engine config', async () => {
+  const config = await configFor({ webSearch: true }, { webSearchProvider: 'tavily' });
+  assert.deepEqual(config.websearch, { provider: 'tavily' });
+});
+
+test('a private turn has web search switched off and denied, and so does a caller that says nothing', async () => {
+  for (const options of [{ webSearch: false }, {}]) {
+    const config = await configFor(options);
+    assert.equal(config.websearch, false);
+    assert.ok(denied(config).includes('websearch'));
+  }
 });

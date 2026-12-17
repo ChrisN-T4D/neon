@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { CONFIG_DIR, DATA_DIR, NEON_VERSION, ROOT_DIR, loadConfig, writeJsonAtomic } from './config.mjs';
 import { EngineRegistry, probeOpenAIEndpoint } from './engines/registry.mjs';
 import { EngineRouter } from './engines/router.mjs';
@@ -34,6 +35,7 @@ import { TokenStore } from './tokens/store.mjs';
 import { createBroker } from './ops/broker.mjs';
 import { createQuickLane } from './voice/quick-lane.mjs';
 import { createSpeakService } from './voice/speak.mjs';
+import { createNarrationReplies } from './voice/narration.mjs';
 import { ApprovalStore } from './ops/approvals.mjs';
 import { createOpsMcpHandler } from './mcp/ops-server.mjs';
 import { ScheduleManager } from './schedules/manager.mjs';
@@ -148,6 +150,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     tokenStore,
     ...(speakRequest ? { request: speakRequest } : {}),
   });
+  const narrationReplies = createNarrationReplies({ configDir, dataDir });
 
   const sessionHub = new SessionHub({
     dataDir,
@@ -239,6 +242,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     getWiredSession,
     resolveScope: checkScope,
     approvals,
+    narrationReplies,
     voiceControl,
     uiCommand,
   });
@@ -294,6 +298,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     knownDocScopes,
     validateScope: checkScope,
     getWiredSession,
+    narrationReplies,
     sendJson,
     readJsonBody,
   });
@@ -676,15 +681,20 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
           replyId: body?.replyId,
           speed: body?.speed,
           voiceId: body?.voiceId,
+          mood: body?.mood,
+          stream: body?.stream === true,
         });
         if (result.ok) {
           res.writeHead(200, {
             'content-type': result.contentType || 'audio/mpeg',
             'cache-control': 'no-store',
             'x-voice-provider': result.provider,
+            ...(result.stream ? { 'x-voice-sample-rate': String(result.sampleRate) } : {}),
             ...(result.budgetRemaining != null ? { 'x-voice-budget-remaining': String(result.budgetRemaining) } : {}),
           });
-          res.end(result.audio);
+          // A listener who hangs up (or presses stop) closes the upstream stream too.
+          if (result.stream) pipeline(result.stream, res, () => {});
+          else res.end(result.audio);
           return;
         }
         return sendJson(res, result.status || 503, {
@@ -737,6 +747,10 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       if (pathname === '/api/memory/approve' && method === 'POST') {
         const body = await readJsonBody(req);
         const out = await memoryClient.curator('approve', body);
+        return sendJson(res, out.ok ? 200 : 502, out);
+      }
+      if (pathname === '/api/memory/file-all' && method === 'POST') {
+        const out = await memoryClient.curator('file-all', {}, 120_000); // one commit, but the queue can be long
         return sendJson(res, out.ok ? 200 : 502, out);
       }
       if (pathname === '/api/memory/reject' && method === 'POST') {
@@ -1086,6 +1100,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     attachments,
     sessionHub,
     speakService,
+    narrationReplies,
     async start() {
       await registry.scan();
       broker.sweepTunnels().catch(() => {}); // close any database tunnel a crash left open

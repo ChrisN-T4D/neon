@@ -142,7 +142,7 @@ class GatewayService : Service() {
                         Handshake.hello(m.nonce, deviceId, version, router.capabilities) { DeviceKey.sign(it) }
                     )
                     is Incoming.Ready -> { authed.set(true); AskBus.attach { webSocket.send(it) }; ConnState.set(Conn.CONNECTED, "via $label"); ConnLog.add(this@GatewayService, "connected via $label") }
-                    is Incoming.Answer, is Incoming.Transcript, is Incoming.Speech -> AskBus.deliver(m)
+                    is Incoming.Answer, is Incoming.Transcript, is Incoming.Speech, is Incoming.EndOfSpeech -> AskBus.deliver(m)
                     is Incoming.Ping -> webSocket.send(Wire.pong(m.t))
                     is Incoming.Call -> scope.launch { webSocket.send(router.handle(m)) }
                     is Incoming.Approval -> ApprovalHub.show(applicationContext, m.card)

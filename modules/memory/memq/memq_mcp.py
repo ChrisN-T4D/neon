@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """MCP server (streamable HTTP, JSON responses) exposing the memq write path to agents.
 
-Agents can only propose and list pending proposals. Approve, reject and supersede stay with the curator CLI.
+Agents can only propose and list pending proposals. Approve, reject, supersede and filing without review need the
+curator token (or the curator CLI).
 Env: MEMQ_VAULT, MEMQ_TOKEN_FILE (bearer token, one line), MEMQ_PORT (default 8951), MEMQ_HOST (default 0.0.0.0).
 """
 import contextlib, hmac, io, json, os, re, sys, threading
@@ -37,7 +38,9 @@ PROPOSE = {
         "supersedes": {"type": "string"}, "sources": {"type": "string", "description": "comma-separated pointers (paths, URLs)"},
         "stale_after": {"type": "string", "description": "YYYY-MM-DD after which the fact should be re-checked"},
         "tier0": {"type": "boolean", "description": "true only for facts every session needs; needs summary"},
-        "summary": {"type": "string", "description": "one line, required with tier0"}}}}
+        "summary": {"type": "string", "description": "one line, required with tier0"},
+        "wing": {"type": "string", "description": "optional memory palace wing slug (e.g. neon, lab, home, rental, side, teaching, writing, about-you)"},
+        "room": {"type": "string", "description": "optional memory palace room slug from _palace/ (reuse an existing room name; omit if none fits)"}}}}
 PENDING = {"name": "memory_pending", "description": "List proposals awaiting review (id, scope, title). Use it to avoid proposing duplicates.",
            "inputSchema": {"type": "object", "properties": {}}}
 
@@ -54,7 +57,7 @@ def call(name, args):
             raise memq.MemqError(f"body over {MAX_BODY} chars; split it into several notes")
         if len(memq.inbox()) >= MAX_PENDING:
             raise memq.MemqError("inbox is full; ask the curator to review first")
-        keys = ("scope", "title", "agent", "body", "kind", "supersedes", "sources", "stale_after", "tier0", "summary")
+        keys = ("scope", "title", "agent", "body", "kind", "supersedes", "sources", "stale_after", "tier0", "summary", "wing", "room")
         with LOCK:
             pid = memq.propose_note(**{k: args[k] for k in keys if k in args})
         return f"proposed {pid}; waiting for curator approval"
@@ -98,9 +101,24 @@ def curator(op, b):
         rows = []
         for pid in memq.inbox():
             m, body = memq.read(f"{memq.INBOX}/{pid}.md")
-            rows.append({"id": pid, "scope": m.get("scope"), "title": m.get("title"), "agent": m.get("agent"), "kind": m.get("kind"),
+            rows.append({"id": pid, "scope": m.get("scope"), "title": m.get("title"), "agent": m.get("proposed_by") or m.get("agent"), "kind": m.get("kind"),
+                         "wing": m.get("wing"), "room": m.get("room"),
                          "proposed": m.get("proposed_on") or m.get("created"), "supersedes": m.get("supersedes"), "tier0": m.get("tier0") is True})
         return {"pending": rows}
+    if op == "file":  # straight into the vault without review, for Neon's distill job. Adds only, never replaces.
+        keys = ("scope", "title", "agent", "body", "kind", "sources", "stale_after", "summary", "wing", "room")
+        try:
+            if len(str(b.get("body", ""))) > MAX_BODY:
+                raise memq.MemqError(f"body over {MAX_BODY} chars; split it into several notes")
+            with LOCK:
+                path, written = memq.file_note(**{k: b[k] for k in keys if k in b})
+        except memq.MemqError as e:
+            return {"filed": False, "refused": str(e)}  # about this one note: the caller drops it and carries on
+        return {"filed": written, "path": path}
+    if op == "file-all":  # "Keep all"
+        with LOCK:
+            out = memq.keep_all()
+            return {**out, "pending": len(memq.inbox())}
     if op in ("show", "approve", "reject"):
         pid = str(b.get("id", ""))
         if not PID.match(pid):
@@ -134,10 +152,39 @@ def curator(op, b):
                 continue
             m, _b = memq.read(rel)
             rows.append({"path": rel, "title": m.get("title") or os.path.splitext(os.path.basename(rel))[0], "scope": m.get("scope"),
-                         "kind": m.get("kind"), "status": m.get("status"), "tier0": m.get("tier0") is True})
+                         "kind": m.get("kind"), "status": m.get("status"), "wing": m.get("wing"), "room": m.get("room"), "tier0": m.get("tier0") is True})
             if len(rows) >= 5000:
                 break
         return {"notes": rows}
+    if op == "palace":
+        return memq.palace_taxonomy()
+    if op == "archives":
+        adir = os.path.join(memq.VAULT, "_chat-archive")
+        items = []
+        if os.path.isdir(adir):
+            for fname in sorted(os.listdir(adir)):
+                if not fname.endswith(".md"):
+                    continue
+                name = fname[:-3]
+                if not ARCHIVE_NAME.match(name):
+                    continue
+                p = os.path.join(adir, fname)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                items.append({"name": name, "bytes": st.st_size, "mtime": int(st.st_mtime * 1000)})
+        return {"archives": items}
+    if op == "archive-read":
+        name = str(b.get("name", ""))
+        if not ARCHIVE_NAME.match(name):
+            raise memq.MemqError("bad archive name")
+        p = os.path.join(memq.VAULT, "_chat-archive", f"{name}.md")
+        if not os.path.isfile(p):
+            raise memq.MemqError(f"no such archive: {name}")
+        with open(p, encoding="utf-8", errors="replace") as f:
+            text = f.read(2_000_000)
+        return {"name": name, "text": text}
     if op == "status":
         return {"pending": len(memq.inbox()), "notes": sum(1 for _ in memq.notes())}
     raise memq.MemqError(f"unknown curator operation {op}")

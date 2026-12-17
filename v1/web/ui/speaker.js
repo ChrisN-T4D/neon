@@ -8,6 +8,8 @@
 //    returns a fallback signal (credits exhausted, key missing, budget reached, or upstream error),
 //    surfacing a brief notice explaining why the Neon voice went quiet.
 //  - Speaks tool-narration asides without ever writing them into the reply text.
+//  - Plays a sentence while it is still arriving when the server streams it as raw 16-bit PCM
+//    (normal speed only: other speeds use the buffered <audio> path, which keeps the pitch right).
 //  - Per-device settings stored in localStorage: mode (off / headphones / always) + speed.
 //    Desktop browsers only expose Off and Always because they cannot detect headphones reliably.
 (function (root) {
@@ -242,11 +244,142 @@
     });
   }
 
+  /** Reads a streamed 16-bit mono PCM body as Float32 chunks. Reads eagerly, so a prefetched sentence never stalls the server. */
+  function readPcm(body) {
+    const chunks = [];
+    let done = false;
+    let wake = null;
+    const signalChunk = () => { const w = wake; wake = null; w?.(); };
+    void (async () => {
+      let odd = null; // half a sample, split across two network reads
+      try {
+        const reader = body.getReader();
+        for (;;) {
+          const step = await reader.read();
+          if (step.done) break;
+          let bytes = step.value;
+          if (odd !== null) {
+            const joined = new Uint8Array(bytes.length + 1);
+            joined[0] = odd;
+            joined.set(bytes, 1);
+            bytes = joined;
+            odd = null;
+          }
+          if (bytes.length % 2) {
+            odd = bytes[bytes.length - 1];
+            bytes = bytes.subarray(0, bytes.length - 1);
+          }
+          if (!bytes.length) continue;
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+          const out = new Float32Array(bytes.length / 2);
+          for (let i = 0; i < out.length; i++) out[i] = view.getInt16(i * 2, true) / 32768;
+          chunks.push(out);
+          signalChunk();
+        }
+      } catch {} // aborted or cut off: whatever arrived still plays
+      done = true;
+      signalChunk();
+    })();
+    return {
+      async *[Symbol.asyncIterator]() {
+        for (let i = 0; ; i++) {
+          while (i >= chunks.length && !done) await new Promise((r) => { wake = r; });
+          if (i >= chunks.length) return;
+          yield chunks[i];
+        }
+      },
+    };
+  }
+
+  let pcmContext = null;
+
+  function audioContext(sampleRate) {
+    const Ctx = root.AudioContext || root.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!pcmContext) {
+      try { pcmContext = new Ctx({ sampleRate }); } catch { pcmContext = new Ctx(); }
+    }
+    return pcmContext;
+  }
+
+  // Some browsers only let audio start from a tap or key press; wake a suspended player on the next one.
+  for (const type of ['pointerdown', 'keydown']) {
+    root.addEventListener?.(type, () => {
+      if (pcmContext && pcmContext.state !== 'running') pcmContext.resume?.()?.catch?.(() => {});
+    }, { capture: true, passive: true });
+  }
+
+  /** Plays PCM chunks back to back as they arrive; resolves when the last one has been heard. */
+  async function defaultPlayPcm(source, { signal = null, sampleRate = 24000 } = {}) {
+    const ctx = audioContext(sampleRate);
+    if (!ctx) return { ok: false, reason: 'no_audio_element' };
+    if (ctx.state !== 'running') {
+      await Promise.race([Promise.resolve(ctx.resume?.()).catch(() => {}), new Promise((r) => setTimeout(r, 300))]);
+      if (ctx.state !== 'running') return { ok: false, reason: 'autoplay_blocked' };
+    }
+    if (signal?.aborted) return { ok: false, aborted: true };
+    const nodes = new Set();
+    let stopped = () => {};
+    const aborted = new Promise((resolve) => { stopped = resolve; });
+    const onAbort = () => {
+      for (const node of nodes) { try { node.stop(); } catch {} }
+      stopped(null);
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    let next = 0;
+    let heard = null; // settles when the newest chunk has finished playing
+    try {
+      const chunks = source[Symbol.asyncIterator]();
+      for (;;) {
+        const step = await Promise.race([chunks.next(), aborted]);
+        if (!step || step.done || signal?.aborted) break;
+        const buffer = ctx.createBuffer(1, step.value.length, sampleRate);
+        buffer.getChannelData(0).set(step.value);
+        const node = ctx.createBufferSource();
+        node.buffer = buffer;
+        node.connect(ctx.destination);
+        // A little lead on the first chunk, and again if the network fell behind.
+        if (!heard || next < ctx.currentTime) next = ctx.currentTime + 0.08;
+        nodes.add(node);
+        heard = new Promise((resolve) => { node.onended = () => { nodes.delete(node); resolve(); }; });
+        node.start(next);
+        next += buffer.duration;
+      }
+      if (heard && !signal?.aborted) await Promise.race([heard, aborted]);
+      if (signal?.aborted) return { ok: false, aborted: true };
+      return heard ? { ok: true } : { ok: false, reason: 'no_audio' };
+    } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+    }
+  }
+
+  // The voice's mood comes from what happened in the turn, never from the wording of the reply.
+  // Tools that change or run something; reading and searching alone is not "a job".
+  const DOES_WORK = /edit|write|patch|bash|shell|exec|command|create|update|delete|send|deploy|file_change/i;
+  const PLANNING = /todo|plan/i;
+  function createMoodTracker() {
+    const latest = new Map(); // tool name -> whether its most recent run succeeded, so a fixed failure does not linger
+    return {
+      see(ev) {
+        if (ev?.type === 'run.started') latest.clear();
+        else if (ev?.type === 'tool.result') latest.set(String(ev.data?.tool || ''), ev.data?.ok !== false);
+      },
+      /** `waiting`: something is waiting for the owner's approval. A failure outranks everything. */
+      mood(waiting = false) {
+        if ([...latest.values()].includes(false)) return 'sympathetic';
+        if (waiting) return 'calm';
+        if ([...latest.keys()].some((t) => DOES_WORK.test(t) && !PLANNING.test(t))) return 'happy';
+        return '';
+      },
+    };
+  }
+
   function createSpeaker({
     prefs = createVoicePrefs(),
     speakUrl = '/api/voice/speak',
     fetchImpl = typeof fetch === 'function' ? fetch.bind(globalThis) : null,
     playAudio = defaultPlayAudio,
+    playPcm = root.AudioContext || root.webkitAudioContext ? defaultPlayPcm : null,
     speakBrowser = defaultSpeakBrowser,
     neonVoice = typeof window !== 'undefined' ? window.NeonVoice : null,
     onReveal = () => {},
@@ -254,15 +387,19 @@
     onState = () => {},
     now = () => Date.now(),
     minPiece = MIN_PIECE,
+    mood = () => '',
   } = {}) {
     let gen = 0;
     let replyId = '';
+    let replyMood = ''; // chosen once when a reply starts, so its sentences share one voice
     let buffer = '';
     let queue = [];
     let running = false;
     let activeAbort = null;
+    let activeItem = null;
     let serverSkipUntil = 0;
     let noticedReply = '';
+    let lastRequest = Promise.resolve(); // settles once the newest voice request has been answered
 
     const nextReplyId = () => `r-${now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -283,7 +420,10 @@
       const ctrl = new AbortController();
       item.abort = ctrl;
       const speed = prefs.get().speed;
-      item.fetchPromise = (async () => {
+      // Requests go out in reading order: a local voice makes one sentence at a time, so a later
+      // sentence that arrived first would hold up the one that is due to be heard.
+      item.fetchPromise = lastRequest.then(async () => {
+        if (ctrl.signal.aborted) return { ok: false, aborted: true };
         try {
           const res = await fetchImpl(speakUrl, {
             method: 'POST',
@@ -293,12 +433,19 @@
               text: item.spoken,
               replyId: item.aside ? '' : item.replyId,
               speed,
+              ...(item.mood ? { mood: item.mood } : {}),
+              ...(playPcm && speed === 1 ? { stream: true } : {}),
             }),
             signal: ctrl.signal,
           });
           if (res.ok) {
+            const provider = res.headers?.get?.('x-voice-provider') || 'server';
+            if (playPcm && res.body && String(res.headers?.get?.('content-type') || '').startsWith('audio/pcm')) {
+              const sampleRate = Number(res.headers.get('x-voice-sample-rate')) || 24000;
+              return { ok: true, pcm: readPcm(res.body), sampleRate, provider };
+            }
             const blob = await res.blob();
-            return { ok: true, blob, provider: res.headers?.get?.('x-voice-provider') || 'server' };
+            return { ok: true, blob, provider };
           }
           const data = await res.json().catch(() => ({}));
           if (data.code === 'credits_exhausted' || data.code === 'missing_key') {
@@ -314,7 +461,8 @@
           if (err?.name === 'AbortError') return { ok: false, aborted: true };
           return { ok: false, fallback: 'browser', code: 'network_error', reason: 'Could not reach the voice route; using browser voice.' };
         }
-      })();
+      });
+      lastRequest = item.fetchPromise;
     };
 
     const enqueue = (raw, { aside = false } = {}) => {
@@ -327,7 +475,7 @@
         for (const d of dropped) d.abort?.abort?.();
         queue = queue.filter((q) => !q.aside);
       }
-      const item = { raw: aside ? '' : raw, spoken, replyId, aside, abort: null, fetchPromise: null };
+      const item = { raw: aside ? '' : raw, spoken, replyId, mood: aside ? '' : replyMood, aside, abort: null, fetchPromise: null };
       queue.push(item);
       // Prefetch immediately when nothing is running or this is the immediate next sentence.
       if (queue.length <= 2) startFetch(item);
@@ -342,6 +490,7 @@
       try {
         while (queue.length && myGen === gen) {
           const item = queue.shift();
+          activeItem = item;
           // Prefetch the NEXT sentence while this one plays.
           if (queue.length) startFetch(queue[0]);
 
@@ -356,13 +505,16 @@
 
           // Reveal the sentence right as playback begins so the words seen match the words heard.
           if (item.raw) onReveal(item.raw);
+          item.revealed = true;
 
           const ctrl = new AbortController();
           activeAbort = ctrl;
           const speed = prefs.get().speed;
 
-          if (fetched?.ok && fetched.blob) {
-            const played = await playAudio(fetched.blob, { speed, signal: ctrl.signal });
+          if (fetched?.ok && (fetched.pcm || fetched.blob)) {
+            const played = fetched.pcm
+              ? await playPcm(fetched.pcm, { signal: ctrl.signal, sampleRate: fetched.sampleRate })
+              : await playAudio(fetched.blob, { speed, signal: ctrl.signal });
             if (myGen !== gen) break;
             if (!played?.ok && !played?.aborted) {
               if (played?.reason === 'autoplay_blocked') {
@@ -392,6 +544,7 @@
       },
       startReply(id = '') {
         replyId = id || nextReplyId();
+        replyMood = String(mood() || '');
         noticedReply = '';
       },
       push(chunk) {
@@ -451,11 +604,15 @@
       stop({ flush = true } = {}) {
         gen++;
         const pending = [];
+        if (flush && activeItem && !activeItem.revealed && !activeItem.aside && activeItem.raw) pending.push(activeItem.raw);
         for (const item of queue) {
           item.abort?.abort?.();
           if (flush && !item.aside && item.raw) pending.push(item.raw);
         }
         queue = [];
+        // Also drop the sentence in flight, so a streaming voice stops generating it.
+        activeItem?.abort?.abort?.();
+        activeItem = null;
         if (buffer) {
           if (flush) pending.push(buffer);
           buffer = '';
@@ -488,6 +645,7 @@
     cleanForSpeech,
     cutSentence,
     createVoicePrefs,
+    createMoodTracker,
     createSpeaker,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

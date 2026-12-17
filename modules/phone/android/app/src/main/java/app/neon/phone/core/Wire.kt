@@ -16,6 +16,8 @@ sealed interface Incoming {
     data class Answer(val id: String, val text: String, val route: String?, val done: Boolean, val error: String?) : Incoming
     /** What the gateway heard for a spoken question (empty text = nothing recognised). */
     data class Transcript(val id: String, val text: String, val error: String?) : Incoming
+    /** Semantic end-of-speech detected by the gateway while streaming audio: stop recording early. */
+    data class EndOfSpeech(val id: String) : Incoming
     /** A piece of the spoken reply (16-bit mono PCM at [rate]); done closes it; error means read the answer text yourself. */
     class Speech(val id: String, val rate: Int, val pcm: ByteArray, val done: Boolean, val error: String?) : Incoming
     /** One of the shell's approval cards, to show as a notification (docs/PROTOCOL.md, "Approval cards on the phone"). */
@@ -41,6 +43,7 @@ object Wire {
             "ping" -> Incoming.Ping(o.optLong("t"))
             "bye" -> Incoming.Bye(o.optString("reason"))
             "transcript" -> o.optString("id").takeIf { it.isNotEmpty() }?.let { Incoming.Transcript(it, o.optString("text"), o.optString("error").ifEmpty { null }) } ?: Incoming.Unknown(type)
+            "end_of_speech" -> o.optString("id").takeIf { it.isNotEmpty() }?.let { Incoming.EndOfSpeech(it) } ?: Incoming.Unknown(type)
             "speech" -> o.optString("id").takeIf { it.isNotEmpty() }?.let {
                 val pcm = runCatching { java.util.Base64.getDecoder().decode(o.optString("data")) }.getOrDefault(ByteArray(0))
                 Incoming.Speech(it, o.optInt("rate", 24000), pcm, o.optBoolean("done"), o.optString("error").ifEmpty { null })

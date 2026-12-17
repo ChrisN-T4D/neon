@@ -1294,11 +1294,13 @@
     if (!paneEl || st.active !== p.id || activeRightPane() !== 'preview') return;
     const pv = previewState(p.id);
     const items = [];
+    const mockupNames = new Set(pv.mockups);
+    if (p.id === 'neon') mockupNames.add('ui-schemes.html');
+    for (const m of mockupNames) {
+      items.push({ kind: 'mockup', name: m, label: m === 'ui-schemes.html' ? 'Ambient UI' : m.replace(/\.html$/, '') });
+    }
     if (p.previewUrl) items.push({ kind: 'url', url: p.previewUrl, label: 'Dev URL' });
     if (pv.diagram) items.push({ kind: 'diagram', label: pv.diagram.title ? `Outline: ${pv.diagram.title}` : 'Outline' });
-    for (const m of [...new Set(pv.mockups)]) {
-      items.push({ kind: 'mockup', name: m, label: m.replace(/\.html$/, '') });
-    }
 
     const saveUrl = async (val) => {
       const clean = String(val || '').trim();

@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 
 // Provider-neutral text-to-speech route for Neon chat.
-// One sentence in, audio bytes out, trying configured providers in order (ElevenLabs first by default,
+// One sentence in, audio bytes out (or, for a self-hosted voice with `stream: true`, raw PCM as it is made), trying configured providers in order (ElevenLabs first by default,
 // then an optional self-hosted TTS endpoint, with a structured fallback signal so the page can drop to
 // the browser's speechSynthesis and explain why the Neon voice went quiet).
 //
@@ -27,12 +27,17 @@ export const DEFAULTS = {
     model: 'tts-1',
     responseFormat: 'mp3',
     tokenName: '',
+    // Set `stream` when the server can send raw 16-bit mono PCM as it generates it.
+    stream: false,
+    sampleRate: 24000,
+    // Voice per mood, e.g. { happy: '…' }; a mood with no entry uses `voice`.
+    moods: {},
   },
 };
 
 const MAX_TRACKED_REPLIES = 250;
 
-function defaultRequest(urlStr, { method = 'POST', headers = {}, body = '', agent = null, timeoutMs = 15_000 } = {}) {
+function defaultRequest(urlStr, { method = 'POST', headers = {}, body = '', agent = null, timeoutMs = 15_000, stream = false } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     const mod = u.protocol === 'https:' ? https : http;
@@ -47,6 +52,11 @@ function defaultRequest(urlStr, { method = 'POST', headers = {}, body = '', agen
         agent: agent || undefined,
       },
       (res) => {
+        if (stream && res.statusCode === 200) {
+          res.on('error', () => {});
+          resolve({ status: 200, headers: res.headers || {}, body: Buffer.alloc(0), stream: res });
+          return;
+        }
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
@@ -218,7 +228,7 @@ export function createSpeakService({
     };
   }
 
-  async function trySelfHosted(text, { speed = 1.0 } = {}) {
+  async function trySelfHosted(text, { speed = 1.0, stream = false, mood = '' } = {}) {
     const url = String(selfhosted.url || '').trim();
     if (!url) {
       return {
@@ -232,13 +242,15 @@ export function createSpeakService({
 
     const key = selfhosted.tokenName ? readToken(selfhosted.tokenName) : '';
     const clampedSpeed = Math.min(2.0, Math.max(0.5, Number(speed) || 1.0));
+    const live = Boolean(stream && selfhosted.stream);
     const payload = JSON.stringify({
       model: selfhosted.model,
-      voice: selfhosted.voice,
+      voice: (Object.hasOwn(selfhosted.moods || {}, mood) && selfhosted.moods[mood]) || selfhosted.voice,
       input: text,
       text,
       speed: clampedSpeed,
-      response_format: selfhosted.responseFormat,
+      response_format: live ? 'pcm' : selfhosted.responseFormat,
+      ...(selfhosted.stream ? { stream: live } : {}),
     });
     const headers = {
       'content-type': 'application/json',
@@ -255,6 +267,7 @@ export function createSpeakService({
         body: payload,
         agent: agentFor(url),
         timeoutMs,
+        ...(live ? { stream: true } : {}),
       });
     } catch (err) {
       const ms = Math.max(0, now() - t0);
@@ -269,6 +282,17 @@ export function createSpeakService({
     }
 
     const ms = Math.max(0, now() - t0);
+    if (res.status === 200 && live && res.stream) {
+      log(`voice-speak provider=selfhosted status=200 chars=${text.length} ms=${ms} stream=1`);
+      return {
+        ok: true,
+        provider: 'selfhosted',
+        contentType: 'audio/pcm',
+        stream: res.stream,
+        sampleRate: Number(selfhosted.sampleRate) || 24000,
+        ms,
+      };
+    }
     if (res.status === 200 && res.body?.length) {
       log(`voice-speak provider=selfhosted status=200 chars=${text.length} ms=${ms} bytes=${res.body.length}`);
       return {
@@ -291,7 +315,7 @@ export function createSpeakService({
   }
 
   /** Synthesizes one sentence through the configured provider chain. */
-  async function synthesize({ text = '', replyId = '', speed = 1.0, voiceId = '' } = {}) {
+  async function synthesize({ text = '', replyId = '', speed = 1.0, voiceId = '', stream = false, mood = '' } = {}) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim();
     if (!clean) {
       return { ok: false, status: 400, code: 'empty_text', fallback: null, reason: 'Text is required.' };
@@ -347,7 +371,7 @@ export function createSpeakService({
       if (provider === 'elevenlabs') {
         attempt = await tryElevenLabs(clipped, { voiceId });
       } else if (provider === 'selfhosted') {
-        attempt = await trySelfHosted(clipped, { speed });
+        attempt = await trySelfHosted(clipped, { speed, stream, mood: String(mood || '') });
       } else {
         continue;
       }
@@ -361,6 +385,7 @@ export function createSpeakService({
           provider: attempt.provider,
           contentType: attempt.contentType,
           audio: attempt.audio,
+          ...(attempt.stream ? { stream: attempt.stream, sampleRate: attempt.sampleRate } : {}),
           chars: clipped.length,
           truncated: clipped.length < clean.length,
           budgetRemaining: rid ? Math.max(0, budgetCharsPerReply - usedAfter) : null,

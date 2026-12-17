@@ -4,8 +4,12 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import android.view.View
 import android.view.WindowInsets
 import android.webkit.*
@@ -23,6 +27,7 @@ import app.neon.phone.voice.VoiceSession
 import app.neon.phone.net.GatewaySettings
 import app.neon.phone.sheet.AssistActivity
 import java.net.URL
+import java.util.Locale
 import app.neon.phone.BuildConfig
 
 class HomeActivity : Activity() {
@@ -58,16 +63,72 @@ class HomeActivity : Activity() {
     }
     private var micAsked = false // the permission prompt is up: a second NeonVoice.start() meanwhile must not stack another
     private val voiceListener = VoiceSession.Listener { state, level -> pushVoice(state, level) }
+    private var audioDeviceCb: AudioDeviceCallback? = null
+    private var pageTts: TextToSpeech? = null
+    private var pageTtsReady = false
+    private var pendingSpeak: Pair<String, Float>? = null
 
     /** Only Neon's own pages may drive the microphone or hear about it (the bridge is injected into every frame, but navigation is limited to these hosts). */
-    private fun trustedPage(): Boolean {
-        val host = runCatching { webView.url?.let { Uri.parse(it).host } }.getOrNull() ?: return false
+    private fun isTrustedUrl(url: String?): Boolean {
+        val host = runCatching { url?.let { Uri.parse(it).host } }.getOrNull() ?: return false
         return host == baseHost || (TRUSTED_SUFFIX.isNotEmpty() && host.endsWith(TRUSTED_SUFFIX))
     }
+
+    private fun trustedPage(): Boolean = isTrustedUrl(webView.url)
 
     private fun pushVoice(state: VoiceBridge.State, level: Double) {
         if (!this::webView.isInitialized || !trustedPage()) return
         webView.evaluateJavascript(VoiceBridge.stateScript(state, level), null)
+    }
+
+    private fun currentOutputRoute(): VoiceBridge.OutputRoute = runCatching {
+        val am = getSystemService(AudioManager::class.java)
+        val types = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        VoiceBridge.outputRouteForDeviceTypes(types)
+    }.getOrDefault(VoiceBridge.OutputRoute.SPEAKER)
+
+    private fun pushOutputRoute() {
+        if (!this::webView.isInitialized || !trustedPage()) return
+        webView.evaluateJavascript(VoiceBridge.outputRouteScript(currentOutputRoute()), null)
+    }
+
+    private fun speakPageText(raw: String, speed: Float) {
+        if (!trustedPage()) return
+        val text = raw.trim()
+        if (text.isEmpty()) return
+        val rate = VoiceBridge.clampSpeechRate(speed)
+        if (pageTts == null) {
+            pendingSpeak = text to rate
+            pageTts = TextToSpeech(applicationContext) { code ->
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    pageTtsReady = code == TextToSpeech.SUCCESS
+                    if (pageTtsReady) {
+                        pageTts?.language = Locale.getDefault()
+                        val queued = pendingSpeak
+                        pendingSpeak = null
+                        if (queued != null && trustedPage()) {
+                            pageTts?.setSpeechRate(queued.second)
+                            pageTts?.speak(queued.first, TextToSpeech.QUEUE_FLUSH, null, "neon-page-tts")
+                        }
+                    } else {
+                        pendingSpeak = null
+                    }
+                }
+            }
+            return
+        }
+        if (!pageTtsReady) {
+            pendingSpeak = text to rate
+            return
+        }
+        pageTts?.setSpeechRate(rate)
+        pageTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "neon-page-tts")
+    }
+
+    private fun stopPageTts() {
+        pendingSpeak = null
+        runCatching { pageTts?.stop() }
     }
 
     private fun startVoice() {
@@ -135,7 +196,7 @@ class HomeActivity : Activity() {
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
-        settings.mediaPlaybackRequiresUserGesture = true
+        settings.mediaPlaybackRequiresUserGesture = false
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.setSupportZoom(false)
@@ -176,15 +237,26 @@ class HomeActivity : Activity() {
             }
         }, "NeonApp")
 
-        // Hands-free voice conversation, driven by the page (the dome's press-and-hold). The session itself lives in VoiceSession + VoiceService,
-        // so it keeps going while the page navigates between workbenches; the page hears about it through window.neonVoiceState(state, level).
+        // Hands-free voice conversation (driven by the dome) plus in-page speaker bridge (headphone detection and fallback TTS).
         webView.addJavascriptInterface(object {
             @android.webkit.JavascriptInterface
             fun start() { runOnUiThread { startVoice() } }
             @android.webkit.JavascriptInterface
-            fun stop() { runOnUiThread { VoiceSession.stop("the page asked") } }
+            fun stop() { runOnUiThread { stopPageTts(); VoiceSession.stop("the page asked") } }
+            @android.webkit.JavascriptInterface
+            fun outputRoute(): String = if (pageTrusted) currentOutputRoute().wire else "unknown"
+            @android.webkit.JavascriptInterface
+            fun speak(text: String, speed: Float) { runOnUiThread { speakPageText(text, speed) } }
+            @android.webkit.JavascriptInterface
+            fun speak(text: String) { runOnUiThread { speakPageText(text, 1.0f) } }
         }, "NeonVoice")
         VoiceSession.addListener(voiceListener)
+        val deviceCb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { runOnUiThread { pushOutputRoute() } }
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { runOnUiThread { pushOutputRoute() } }
+        }
+        audioDeviceCb = deviceCb
+        runCatching { getSystemService(AudioManager::class.java).registerAudioDeviceCallback(deviceCb, null) }
 
         // Links to files on Neon (the add-ons' downloads, the app's own update) download with the page's sign-in; a bare web view ignores them.
         webView.setDownloadListener { url, _, disposition, mime, _ -> download(url, disposition, mime) }
@@ -228,13 +300,14 @@ class HomeActivity : Activity() {
                 showOffline(error.description?.toString() ?: "Unknown error")
             }
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                pageTrusted = false
+                pageTrusted = isTrustedUrl(url)
                 if (url.startsWith("http")) errorShowing = false
             }
             override fun onPageFinished(view: WebView, url: String) {
                 pageTrusted = trustedPage()
                 if (!errorShowing) hideOffline()
                 pushVoice(VoiceSession.state, VoiceSession.level) // a new page (another workbench) starts blank: tell it where a running conversation is
+                pushOutputRoute()
             }
         }
 
@@ -489,6 +562,11 @@ class HomeActivity : Activity() {
 
     override fun onDestroy() {
         VoiceSession.removeListener(voiceListener)
+        audioDeviceCb?.let { runCatching { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(it) } }
+        audioDeviceCb = null
+        stopPageTts()
+        runCatching { pageTts?.shutdown() }
+        pageTts = null; pageTtsReady = false
         if (downloadsWatched) runCatching { unregisterReceiver(downloadDone) }
         super.onDestroy()
         if (this::webView.isInitialized) webView.destroy()

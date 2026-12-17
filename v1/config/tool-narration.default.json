@@ -1,0 +1,32 @@
+{
+  "_about": "Short spoken asides Neon says while using tools or pausing to think. Each list is rotated at random without repeating back to back. To change any list, copy the key into data/tool-narration.json and edit it there; changes apply on the next turn without restarting.",
+  "write": [
+    "Writing that down.",
+    "Making that edit now.",
+    "Updating that file."
+  ],
+  "command": [
+    "Let me run that.",
+    "Running that now.",
+    "Let me run a quick command."
+  ],
+  "lookup": [
+    "Let me take a look.",
+    "Checking on that.",
+    "Looking into it now."
+  ],
+  "memory": [
+    "Checking my notes.",
+    "Let me look through my notes.",
+    "Checking what I remember."
+  ],
+  "pause": [
+    "I'm not sure, give me a second to figure it out.",
+    "Give me a second to work through this.",
+    "Hang on a moment, I'm still figuring this out."
+  ],
+  "other": [
+    "Working on that.",
+    "Let me take care of that."
+  ]
+}

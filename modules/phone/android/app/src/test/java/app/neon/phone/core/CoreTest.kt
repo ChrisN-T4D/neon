@@ -107,5 +107,8 @@ class VoiceWireTest {
         val fail = Wire.parse("""{"v":1,"type":"speech","id":"t1","done":true,"error":"voice unavailable"}""") as Incoming.Speech
         org.junit.Assert.assertTrue(fail.done); org.junit.Assert.assertEquals("voice unavailable", fail.error); org.junit.Assert.assertEquals(0, fail.pcm.size)
         org.junit.Assert.assertTrue(Wire.parse("""{"type":"speech","data":"AA=="}""") is Incoming.Unknown)
+        val eos = Wire.parse("""{"v":1,"type":"end_of_speech","id":"t1"}""") as Incoming.EndOfSpeech
+        org.junit.Assert.assertEquals(Incoming.EndOfSpeech("t1"), eos)
+        org.junit.Assert.assertTrue(Wire.parse("""{"v":1,"type":"end_of_speech"}""") is Incoming.Unknown)
     }
 }

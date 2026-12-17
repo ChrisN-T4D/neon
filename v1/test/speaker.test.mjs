@@ -251,3 +251,273 @@ test('overlay and index.html wire speaker.js, Read the rest, and voice.aside', (
   assert.match(overlay, /case 'voice\.aside':/);
   assert.match(overlay, /NeonSpeaker\?\.createVoicePrefs/);
 });
+
+// ---- streamed PCM playback ----
+
+function fakeAudio({ state = 'running', canResume = true } = {}) {
+  const log = { starts: [], stopped: 0, contexts: 0 };
+  class AudioContext {
+    constructor({ sampleRate } = {}) {
+      log.contexts++;
+      this.sampleRate = sampleRate;
+      this.state = state;
+      this.currentTime = 0;
+      this.destination = {};
+    }
+    resume() {
+      if (canResume) this.state = 'running';
+      return Promise.resolve();
+    }
+    createBuffer(_channels, length, rate) {
+      const data = new Float32Array(length);
+      return { duration: length / rate, getChannelData: () => data };
+    }
+    createBufferSource() {
+      const node = {
+        connect() {},
+        start(at) {
+          log.starts.push({ at, samples: Array.from(node.buffer.getChannelData(0)) });
+          node.timer = setTimeout(() => node.onended?.(), 5);
+        },
+        stop() {
+          log.stopped++;
+          clearTimeout(node.timer);
+        },
+      };
+      return node;
+    }
+  }
+  return { AudioContext, log };
+}
+
+function loadSpeaker(extra = {}) {
+  return loadBrowserScript('../web/ui/speaker.js', { AbortController, URL, setTimeout, clearTimeout, ...extra }).NeonSpeaker;
+}
+
+function pcmResponse(reads, { onRead = () => {} } = {}) {
+  const headers = { 'content-type': 'audio/pcm', 'x-voice-sample-rate': '24000', 'x-voice-provider': 'selfhosted' };
+  let i = 0;
+  return {
+    ok: true,
+    headers: { get: (k) => headers[k] ?? null },
+    body: {
+      getReader: () => ({
+        async read() {
+          onRead();
+          if (i >= reads.length) return { done: true };
+          return { done: false, value: reads[i++] };
+        },
+      }),
+    },
+  };
+}
+
+const settle = () => new Promise((r) => setTimeout(r, 60));
+
+function alwaysOn(box) {
+  const prefs = box.createVoicePrefs({ storage: memStorage() });
+  prefs.setMode('always');
+  return prefs;
+}
+
+test('a streamed PCM reply is asked for, decoded across odd-sized reads and scheduled back to back', async () => {
+  const audio = fakeAudio();
+  const box = loadSpeaker({ AudioContext: audio.AudioContext });
+  const sent = [];
+  // Samples 16384, -16384, 8192 as little-endian bytes, split in the middle of a sample.
+  const bytes = [0x00, 0x40, 0x00, 0xc0, 0x00, 0x20];
+  const revealed = [];
+  const states = [];
+  const speaker = box.createSpeaker({
+    prefs: alwaysOn(box),
+    fetchImpl: async (_url, init) => {
+      sent.push(JSON.parse(init.body));
+      return pcmResponse([Uint8Array.from(bytes.slice(0, 3)), Uint8Array.from(bytes.slice(3))]);
+    },
+    onReveal: (t) => revealed.push(t),
+    onState: (s) => states.push(s),
+    speakBrowser: async () => assert.fail('browser voice should not be used'),
+  });
+  speaker.push('This is the first spoken sentence of the reply.');
+  speaker.finishHead();
+  await settle();
+
+  assert.equal(sent[0].stream, true);
+  assert.deepEqual(audio.log.starts.flatMap((s) => s.samples), [0.5, -0.5, 0.25]);
+  assert.equal(audio.log.starts.length, 2);
+  assert.ok(Math.abs(audio.log.starts[1].at - (audio.log.starts[0].at + 1 / 24000)) < 1e-9, 'second chunk starts where the first ends');
+  assert.equal(revealed.join(''), 'This is the first spoken sentence of the reply.');
+  assert.equal(states.at(-1), 'idle');
+});
+
+test('streaming is not requested at other speeds, so the pitch-preserving audio element is used', async () => {
+  const audio = fakeAudio();
+  const box = loadSpeaker({ AudioContext: audio.AudioContext });
+  const prefs = alwaysOn(box);
+  prefs.setSpeed(1.4);
+  const sent = [];
+  const speaker = box.createSpeaker({
+    prefs,
+    fetchImpl: async (_url, init) => {
+      sent.push(JSON.parse(init.body));
+      return { ok: true, headers: { get: () => 'audio/wav' }, blob: async () => ({}) };
+    },
+    playAudio: async () => ({ ok: true }),
+  });
+  speaker.push('This sentence is read a little faster than usual.');
+  speaker.finishHead();
+  await settle();
+  assert.equal(sent.length, 1);
+  assert.equal('stream' in sent[0], false);
+});
+
+test('a blocked audio context falls back to the browser voice', async () => {
+  const audio = fakeAudio({ state: 'suspended', canResume: false });
+  const box = loadSpeaker({ AudioContext: audio.AudioContext });
+  const spoken = [];
+  const notices = [];
+  const speaker = box.createSpeaker({
+    prefs: alwaysOn(box),
+    fetchImpl: async () => pcmResponse([Uint8Array.from([0, 0])]),
+    speakBrowser: async (t) => { spoken.push(t); return { ok: true }; },
+    onNotice: (reason, code) => notices.push(code),
+  });
+  speaker.push('Nobody has touched this page yet, so sound is blocked.');
+  speaker.finishHead();
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(audio.log.starts.length, 0);
+  assert.equal(spoken.length, 1);
+  assert.deepEqual(notices, ['autoplay_blocked']);
+});
+
+test('stop() during a stream silences playback and aborts the request that is still arriving', async () => {
+  const audio = fakeAudio();
+  const box = loadSpeaker({ AudioContext: audio.AudioContext });
+  let signal = null;
+  const speaker = box.createSpeaker({
+    prefs: alwaysOn(box),
+    fetchImpl: async (_url, init) => {
+      signal = init.signal;
+      const headers = { 'content-type': 'audio/pcm' };
+      let sent = false;
+      return {
+        ok: true,
+        headers: { get: (k) => headers[k] ?? null },
+        body: {
+          getReader: () => ({
+            read() {
+              if (!sent) { sent = true; return Promise.resolve({ done: false, value: new Uint8Array(4800) }); }
+              return new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+              });
+            },
+          }),
+        },
+      };
+    },
+    speakBrowser: async () => assert.fail('a stopped sentence must not restart in the browser voice'),
+  });
+  speaker.push('A long answer that gets interrupted part of the way through.');
+  speaker.finishHead();
+  await settle();
+  assert.equal(speaker.isSpeaking(), true);
+  speaker.stop();
+  await settle();
+  assert.equal(signal.aborted, true);
+  assert.equal(speaker.isSpeaking(), false);
+});
+
+test('stop() while a sentence is still being fetched keeps its text in the reply', async () => {
+  const box = loadSpeaker();
+  const revealed = [];
+  const speaker = box.createSpeaker({
+    prefs: alwaysOn(box),
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+    }),
+    onReveal: (t) => revealed.push(t),
+  });
+  speaker.push('The voice server has not answered for this sentence yet.');
+  speaker.finishHead();
+  await settle();
+  speaker.stop();
+  await settle();
+  assert.equal(revealed.join(''), 'The voice server has not answered for this sentence yet.');
+});
+
+test('mood comes from what happened in the turn: failure, then waiting, then finished work, else none', () => {
+  const t = speakerBox.NeonSpeaker.createMoodTracker();
+  const result = (tool, ok) => t.see({ type: 'tool.result', data: { tool, ok } });
+  assert.equal(t.mood(false), '');
+  assert.equal(t.mood(true), 'calm');
+  result('Read', true);
+  result('TodoWrite', true);
+  assert.equal(t.mood(false), '', 'looking things up and planning are not a finished job');
+  result('Bash', false);
+  result('Read', true);
+  assert.equal(t.mood(true), 'sympathetic', 'a failure decides, and a later unrelated success does not hide it');
+  result('Bash', true);
+  assert.equal(t.mood(false), 'happy', 'the same tool succeeding afterwards means it was fixed');
+  t.see({ type: 'run.started', data: {} });
+  assert.equal(t.mood(false), '', 'each turn starts fresh');
+});
+
+test('every sentence of a reply carries the mood chosen when it started; asides carry none', async () => {
+  const prefs = createVoicePrefs({ storage: memStorage(), neonVoice: null });
+  prefs.setMode('always');
+  const sent = [];
+  let mood = 'happy';
+  const speaker = createSpeaker({
+    prefs,
+    mood: () => mood,
+    fetchImpl: async (url, init) => { sent.push(JSON.parse(init.body)); return { ok: false, status: 503, json: async () => ({}) }; },
+    speakBrowser: async () => ({ ok: true }),
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  speaker.startReply();
+  speaker.push('The first sentence is long enough to stand alone. ');
+  mood = 'sympathetic';
+  speaker.push('The second sentence belongs to the very same reply. ');
+  speaker.finishHead();
+  await settle();
+  speaker.speakAside('Still working on it.');
+  await settle();
+  speaker.startReply();
+  mood = '';
+  speaker.push('A new reply picks its mood again when it starts. ');
+  speaker.finishHead();
+  await settle();
+  speaker.startReply();
+  speaker.push('With nothing going on there is no mood to send. ');
+  speaker.finishHead();
+  await settle();
+  assert.deepEqual(sent.map((b) => b.mood), ['happy', 'happy', undefined, 'sympathetic', undefined]);
+});
+
+
+test('the next sentence is requested only after the one before it has been answered, so it cannot overtake', async () => {
+  const prefs = createVoicePrefs({ storage: memStorage(), neonVoice: null });
+  prefs.setMode('always');
+  const asked = [];
+  const answer = [];
+  const speaker = createSpeaker({
+    prefs,
+    fetchImpl: (_url, init) => new Promise((resolve) => {
+      asked.push(JSON.parse(init.body).text);
+      answer.push(() => resolve({ ok: false, status: 503, json: async () => ({}) }));
+    }),
+    speakBrowser: async () => ({ ok: true }),
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  speaker.push('The first sentence is long enough to stand alone. ');
+  speaker.push('The second sentence has to wait for its turn here. ');
+  speaker.finishHead();
+  await settle();
+  assert.equal(asked.length, 1, 'only the first request is out');
+  answer[0]();
+  await settle();
+  assert.deepEqual(asked, ['The first sentence is long enough to stand alone.', 'The second sentence has to wait for its turn here.']);
+  answer[1]();
+  await settle();
+  assert.equal(speaker.isSpeaking(), false);
+});

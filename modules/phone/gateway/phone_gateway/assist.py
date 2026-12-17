@@ -144,6 +144,8 @@ class NeonClient:
                         if ev.get("type") == "text" and ev.get("text"):
                             yield "neon", (" " if spoke else "") + ev["text"]
                             spoke = True
+                        elif ev.get("type") == "aside" and ev.get("text"):
+                            yield "aside", ev["text"]
                         elif ev.get("type") == "error":
                             raise RuntimeError(ev.get("message", "failed"))
                         elif ev.get("type") == "done":

@@ -1,6 +1,6 @@
 [project]
 name = "phone-gateway"
-version = "1.0.1"
+version = "1.0.2"
 description = "Gateway between the Neon Phone Android app and agents (MCP)"
 requires-python = ">=3.13"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
     "mcp>=1.2",
     "jsonschema>=4.22",
     "httpx>=0.28.1",
+    "msgpack>=1.0",
 ]
 
 [dependency-groups]

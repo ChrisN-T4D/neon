@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { createLease, ModelBusyError, brokerRoot } from '../src/engines/strata-lease.mjs';
+import { createLease, ModelBusyError, brokerRoot, headerSafe } from '../src/engines/strata-lease.mjs';
 import { createOpenCodeRunner } from '../src/engines/opencode.mjs';
 import { createCoreMcpHandler } from '../src/mcp/core-server.mjs';
 
@@ -64,6 +64,22 @@ test('a lease is taken with its own id, kept alive, and given back once', async 
   } finally { broker.close(); }
 });
 
+test('a job label with a middle dot or other non-ASCII goes into the header as plain ASCII, and stays as written in the body', async () => {
+  assert.equal(headerSafe('Neon · OpenCode'), 'Neon - OpenCode');
+  assert.equal(headerSafe('Café run'), 'Caf- run');
+  assert.equal(headerSafe('日本語'), '-');
+  assert.equal(headerSafe(undefined), '');
+  const broker = await fakeBroker();
+  try {
+    const lease = createLease({ baseUrl: broker.url, holder: 'neon-opencode', job: 'Neon · OpenCode', heartbeatMs: 20 });
+    assert.equal(lease.headers['X-Deep-Job'], 'Neon - OpenCode');
+    assert.ok(/^[\x20-\x7e]*$/.test(lease.headers['X-Deep-Job']));
+    assert.deepEqual(await lease.ready, { leased: true });
+    assert.equal(broker.log[0].body.job, 'Neon · OpenCode');
+    lease.release();
+  } finally { broker.close(); }
+});
+
 test('a busy model rejects the lease with the broker\'s answer', async () => {
   const broker = await fakeBroker({ busy: true });
   try {
@@ -108,7 +124,7 @@ test('an OpenCode run puts its lease on every model request, and gives it back w
     assert.equal(events.at(-1).type, 'done');
     const options = JSON.parse(fs.readFileSync(dump, 'utf8')).provider.local.options;
     assert.match(options.headers['X-Deep-Lease'], /^neon-[0-9a-f]{24}$/);
-    assert.equal(options.headers['X-Deep-Job'], 'Neon · Strata');
+    assert.equal(options.headers['X-Deep-Job'], 'Neon - Strata');
     const taken = broker.log.find((r) => r.url === '/api/lease');
     assert.equal(taken.body.id, options.headers['X-Deep-Lease']);
     assert.equal(taken.body.wait_seconds, 1800, 'an engine chat waits its turn');

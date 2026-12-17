@@ -1,0 +1,22 @@
+services:
+  kyutai-stt:
+    image: neon-kyutai-stt:cuda12.2
+    container_name: kyutai-stt
+    restart: unless-stopped
+    environment:
+      - TZ=America/Chicago
+      - HF_HOME=/cache/huggingface
+      - RUST_LOG=info
+    ports:
+      # Other machines need your host's LAN address here too, e.g. - "192.0.2.10:10302:8080"
+      - "127.0.0.1:10302:8080"
+    volumes:
+      - /neuphotos/kyutai-cache:/cache/huggingface
+      - ./config-stt-1b.toml:/app/config-stt-1b.toml:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

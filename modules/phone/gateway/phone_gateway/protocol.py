@@ -72,6 +72,13 @@ class Transcript(BaseMessage):
     error: str | None = None
 
 
+class EndOfSpeech(BaseMessage):
+    """Semantic end-of-speech detected while streaming audio (additive, no version bump): tells the phone it can stop recording early."""
+
+    type: Literal["end_of_speech"] = "end_of_speech"
+    id: str
+
+
 class Speech(BaseMessage):
     """A piece of the spoken answer: 16-bit mono PCM at `rate`, base64. `done` closes the audio; `error` means the voice failed and the
     app should read the answer text itself."""

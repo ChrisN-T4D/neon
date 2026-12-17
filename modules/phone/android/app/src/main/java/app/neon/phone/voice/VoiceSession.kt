@@ -60,6 +60,7 @@ object VoiceSession {
     private var gen = 0                       // bumped whenever the session ends or a new listen starts, so late callbacks from the old one are ignored
     private var emptyListens = 0
     private var recorder: Recorder? = null
+    private var capturing: Captured? = null
     private var turn: AskBus.Turn? = null     // the spoken turn that has been sent and is waiting for its answer
     private var player: Player? = null
     private var tts: TextToSpeech? = null
@@ -154,6 +155,7 @@ object VoiceSession {
         val g = ++gen
         setState(State.LISTENING)
         val captured = Captured()
+        capturing = captured
         recorder = Recorder(
             onFrame = { bytes ->
                 val t = captured.turn ?: AskBus.voice { ev -> ui.post { if (active && gen == g) onTurnEvent(ev) } }.also { captured.turn = it }
@@ -169,7 +171,8 @@ object VoiceSession {
     private class Captured { @Volatile var turn: AskBus.Turn? = null }
 
     private fun onCaptureEnd(st: Vad.State, t: AskBus.Turn?) {
-        recorder = null
+        if (recorder == null) return
+        recorder = null; capturing = null
         if (t == null || st == Vad.State.ENDED_TIMEOUT) { t?.cancel(); heardNothing(); return }
         emptyListens = 0
         turn = t; pending = true; answer.clear(); beginTurn()
@@ -192,11 +195,20 @@ object VoiceSession {
     private fun onTurnEvent(ev: Incoming) {
         touchWatchdog()
         when (ev) {
+            is Incoming.EndOfSpeech -> onEndOfSpeech(ev)
             is Incoming.Transcript -> onTranscript(ev)
             is Incoming.Speech -> onSpeech(ev)
             is Incoming.Answer -> onAnswer(ev)
             else -> {}
         }
+    }
+
+    private fun onEndOfSpeech(eos: Incoming.EndOfSpeech) {
+        val rec = recorder ?: return
+        val t = capturing?.turn ?: return
+        if (t.id != eos.id) return
+        rec.stop()
+        onCaptureEnd(Vad.State.ENDED_SPEECH, t)
     }
 
     private fun onTranscript(t: Incoming.Transcript) {
@@ -255,7 +267,7 @@ object VoiceSession {
     private fun teardown() {
         active = false; ++gen
         ui.removeCallbacksAndMessages(null)
-        recorder?.stop(); recorder = null
+        recorder?.stop(); recorder = null; capturing = null
         turn?.cancel(); turn = null
         player?.stop(); player = null
         runCatching { tts?.stop(); tts?.shutdown() }; tts = null; ttsReady = false

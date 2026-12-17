@@ -55,7 +55,8 @@
     const last = blocks[blocks.length - 1];
     if (!last) return { head: '', rest: '' };
     const head = (last.querySelector('.neon-m')?.textContent || '').trim();
-    const rest = (last.querySelector('.neon-detail-body')?.textContent || '').trim();
+    // A finished reply shows its detail above the fold and keeps its words on `data-say`; a streaming one still has it in the block.
+    const rest = (last.querySelector('.neon-cards')?.dataset?.say || last.querySelector('.neon-detail-body')?.textContent || '').trim();
     return { head, rest };
   }
 

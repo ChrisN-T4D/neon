@@ -23,7 +23,7 @@ from . import screen as screenmod
 from .audit import AuditLog
 from .auth import AuthError, Device, DeviceStore, new_nonce, verify_hello
 from .policy import Policy
-from .protocol import Answer, Approval, ApprovalCancel, Ask, Audio, Image, Decision, DecisionResult, Speech, Transcript, Call, Challenge, Bye, ErrorCode, Event, Hello, Ping, Pong, ProtocolError, Ready, Result, dump, parse_device_message
+from .protocol import Answer, Approval, ApprovalCancel, Ask, Audio, EndOfSpeech, Image, Decision, DecisionResult, Speech, Transcript, Call, Challenge, Bye, ErrorCode, Event, Hello, Ping, Pong, ProtocolError, Ready, Result, dump, parse_device_message
 
 log = logging.getLogger("phone_gateway")
 
@@ -58,7 +58,7 @@ class DeviceConn:
     events: deque = field(default_factory=lambda: deque(maxlen=MAX_EVENTS))
     asks: set = field(default_factory=set)
     decisions: set = field(default_factory=set)   # tasks forwarding a tap on an approval card to the shell
-    audio: dict = field(default_factory=dict)   # turn id -> [rate, bytearray, started, image id]: a spoken question being received
+    audio: dict = field(default_factory=dict)   # turn id -> [rate, bytearray, started, image id, stream]: a spoken question being received
     images: dict = field(default_factory=dict)  # image id -> [mime, bytearray, last_used, complete]: shared screenshots, kept briefly
     connected_at: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
@@ -96,7 +96,7 @@ class Gateway:
     def __init__(self, store: DeviceStore, policy: Policy, audit: AuditLog, llm: assist.LLM | None = None, neon: assist.NeonClient | None = None, stt=None, tts=None, vision=None):
         self.llm = llm or assist.BrokerLLM()
         self.neon = neon if neon is not None else assist.NeonClient()
-        self.stt = stt if stt is not None else voicemod.WyomingWhisper()
+        self.stt = stt if stt is not None else voicemod.default_stt()
         self.tts = tts if tts is not None else voicemod.ElevenLabs()
         self.vision = vision if vision is not None else screenmod.LocalVision()
         self.store, self.policy, self.audit = store, policy, audit
@@ -189,6 +189,10 @@ class Gateway:
         finally:
             pinger.cancel()
             conn.dead.set()
+            for entry in list(conn.audio.values()):
+                if len(entry) >= 5 and entry[4] is not None:
+                    entry[4].cancel()
+            conn.audio.clear()
             if self.conns.get(device.device_id) is conn:
                 del self.conns[device.device_id]
             self._fail_pending(conn, ErrorCode.OFFLINE, "device disconnected")
@@ -321,9 +325,11 @@ class Gateway:
         await self._send(conn, Answer(id=msg.id, text="", route="screen"))
         return screenmod.compose(msg.text, await self.vision.describe(bytes(buf[1]), buf[0], msg.text))
 
-    async def _run_ask(self, conn: DeviceConn, msg: Ask) -> None:
+    async def _run_ask(self, conn: DeviceConn, msg: Ask, clock: voicemod.TurnClock | None = None) -> None:
         label = None
-        speaker = _Speaker(self, conn, msg.id) if msg.speak else None
+        speaker = _Speaker(self, conn, msg.id, clock) if msg.speak else None
+        if clock:
+            clock.mark("ask")
         try:
             try:
                 text = await self._with_screen(conn, msg)
@@ -333,12 +339,20 @@ class Gateway:
                 return
             try:  # the same Neon as the desktop chat; if the shell is down, the small local router still answers
                 async for label, piece in self.neon.answer(text):
+                    if label == "aside":
+                        if speaker and piece:
+                            await speaker.say(piece)
+                        continue
+                    if clock and piece:
+                        clock.mark("first_piece")
                     await self._send(conn, Answer(id=msg.id, text=piece, route=label if piece == "" else None))
                     if speaker and piece:
                         await speaker.say(piece)
             except assist.NeonUnavailable as e:
                 log.warning("shell unavailable (%s); answering locally", e)
                 async for label, piece in assist.answer(self.llm, text):
+                    if clock and piece:
+                        clock.mark("first_piece")
                     await self._send(conn, Answer(id=msg.id, text=piece, route=label if piece == "" else None))
                     if speaker and piece:
                         await speaker.say(piece)
@@ -351,23 +365,39 @@ class Gateway:
                 await speaker.finish()
             await self._send(conn, Answer(id=msg.id, done=True, route=label, error="model unavailable"))
 
-    # ---- spoken questions: audio in -> whisper -> transcript -> the same answer path, with the answer spoken back
+    # ---- spoken questions: audio in -> streaming Kyutai STT (or whisper) -> transcript -> answer path, spoken back
 
     def _on_audio(self, conn: DeviceConn, a: Audio) -> None:
         try:
             chunk = base64.b64decode(a.data, validate=True)
         except Exception:  # noqa: BLE001
-            conn.audio.pop(a.id, None)
+            dropped = conn.audio.pop(a.id, None)
+            if dropped and len(dropped) >= 5 and dropped[4] is not None:
+                dropped[4].cancel()
             asyncio.create_task(self._send(conn, Transcript(id=a.id, error="bad audio")))
             return
         now = time.time()
         for k in [k for k, v in conn.audio.items() if now - v[2] > STALE_AUDIO_S]:
-            del conn.audio[k]
+            dropped = conn.audio.pop(k)
+            if len(dropped) >= 5 and dropped[4] is not None:
+                dropped[4].cancel()
         if a.seq == 0:
             if len(conn.audio) >= MAX_ASKS or len(conn.asks) >= MAX_ASKS:
                 asyncio.create_task(self._send(conn, Transcript(id=a.id, error="busy")))
                 return
-            conn.audio[a.id] = [a.rate, bytearray(), now, a.image]
+            stream = None
+            if hasattr(self.stt, "open_stream"):
+                turn_id = a.id
+
+                def _on_eos() -> None:
+                    if turn_id in conn.audio and not conn.dead.is_set():
+                        asyncio.create_task(self._send(conn, EndOfSpeech(id=turn_id)))
+
+                try:
+                    stream = self.stt.open_stream(a.rate, on_eos=_on_eos)
+                except TypeError:
+                    stream = self.stt.open_stream(a.rate)
+            conn.audio[a.id] = [a.rate, bytearray(), now, a.image, stream]
         buf = conn.audio.get(a.id)
         if buf is None:
             return
@@ -375,15 +405,30 @@ class Gateway:
             buf[3] = a.image
         if len(buf[1]) + len(chunk) <= MAX_UTTERANCE_BYTES:
             buf[1] += chunk
+            if buf[4] is not None and chunk:
+                buf[4].feed(chunk)
         if a.last:
-            rate, pcm, _, image = conn.audio.pop(a.id)
-            task = asyncio.create_task(self._run_voice(conn, a.id, rate, bytes(pcm), image))
+            rate, pcm, started, image, stream = conn.audio.pop(a.id)
+            task = asyncio.create_task(self._run_voice(conn, a.id, rate, bytes(pcm), image, first_frame_at=started, stream=stream))
             conn.asks.add(task)
             task.add_done_callback(conn.asks.discard)
 
-    async def _run_voice(self, conn: DeviceConn, turn: str, rate: int, pcm: bytes, image: str | None = None) -> None:
+    async def _run_voice(self, conn: DeviceConn, turn: str, rate: int, pcm: bytes, image: str | None = None, first_frame_at: float | None = None, stream=None) -> None:
+        clock = voicemod.TurnClock(turn, audio_s=len(pcm) / 2 / rate if rate else 0.0,   # 16-bit mono
+                                   upload_ms=round((time.time() - first_frame_at) * 1000) if first_frame_at else None)
         try:
-            text = await self.stt.transcribe(pcm, rate)
+            if stream is not None:
+                try:
+                    text = await stream.finish()
+                except voicemod.VoiceError as e:
+                    fallback = getattr(self.stt, "fallback", None)
+                    if fallback is not None and pcm:
+                        log.warning("streaming STT failed (%s); falling back to whisper", e)
+                        text = await fallback.transcribe(pcm, rate)
+                    else:
+                        raise
+            else:
+                text = await self.stt.transcribe(pcm, rate)
         except voicemod.VoiceError as e:
             log.warning("speech recognition failed: %s", e)
             await self._send(conn, Transcript(id=turn, error="speech recognition unavailable"))
@@ -391,8 +436,12 @@ class Gateway:
         if not text or NOISE_ONLY.match(text):
             await self._send(conn, Transcript(id=turn, text=""))
             return
+        clock.mark("stt")
         await self._send(conn, Transcript(id=turn, text=text))
-        await self._run_ask(conn, Ask(id=turn, text=text[:4000], speak=True, image=image))
+        try:
+            await self._run_ask(conn, Ask(id=turn, text=text[:4000], speak=True, image=image), clock)
+        finally:
+            clock.log()
 
     async def _keepalive(self, conn: DeviceConn) -> None:
         """Ping every PING_EVERY_S; any failure or DEAD_AFTER_S of silence marks the link dead (offline at once)."""
@@ -515,15 +564,22 @@ class Gateway:
 class _Speaker:
     """Turns the reply text into `speech` frames, one piece at a time in order, and falls back cleanly (error frame) if the voice fails."""
 
-    def __init__(self, gw: Gateway, conn: DeviceConn, turn: str):
-        self.gw, self.conn, self.turn, self.seq, self.failed = gw, conn, turn, 0, False
+    def __init__(self, gw: Gateway, conn: DeviceConn, turn: str, clock: voicemod.TurnClock | None = None):
+        self.gw, self.conn, self.turn, self.seq, self.failed, self.clock = gw, conn, turn, 0, False, clock
 
     async def say(self, text: str) -> None:
         if self.failed:
             return
+        asked, first = time.monotonic(), True
         try:
             async for pcm in self.gw.tts.stream(text):
+                if first and self.clock:
+                    first = False
+                    self.clock.mark("tts_byte")
+                    self.clock.piece_first_byte(time.monotonic() - asked)
                 await self.gw._send(self.conn, Speech(id=self.turn, seq=self.seq, rate=voicemod.TTS_RATE, data=base64.b64encode(pcm).decode()))
+                if self.clock:
+                    self.clock.mark("speech")
                 self.seq += 1
         except voicemod.VoiceError as e:
             log.warning("speech synthesis failed: %s", e)

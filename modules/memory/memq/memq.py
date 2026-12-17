@@ -2,7 +2,8 @@
 """memq: propose / review / supersede pipeline for the lab memory vault (git repo of Markdown notes).
 
 Agents only `propose`; a curator runs `approve` or `reject`. Approval moves the note into its scope
-directory, retires anything it supersedes, commits, and reindexes QMD.
+directory, retires anything it supersedes, commits, and reindexes QMD. The curator can also file a new note
+directly (Neon's distill job does) or keep every waiting one at once.
 
   memq propose --scope project:my-app --title "..." --agent claude [--kind fact] [--supersedes path]
                [--sources a,b] [--stale-after 2027-01-01] [--tier0 --summary "one line"] < body.md
@@ -19,9 +20,12 @@ VAULT = os.path.expanduser(os.environ.get("MEMQ_VAULT", "~/cursor-memory"))
 REINDEX = os.environ.get("MEMQ_REINDEX", "")
 INBOX, REJECTED, ARCHIVE = ".inbox", ".rejected", ".archive"  # dot dirs: QMD does not index them
 KINDS = {"fact", "rule", "procedure", "pointer", "decision", "constraint"}
+PALACE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
 SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY|"
                     r"(?i:(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9/+_-]{12,}))")
 NEVER_INDEX = ("student", "grades", "roster")  # scope names that must not enter the shared vault
+# One folder inside the vault: nothing that climbs out ("..") or lands in a hidden or reserved ("_", ".") directory.
+SCOPE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,79}")
 
 
 class MemqError(Exception):
@@ -65,15 +69,21 @@ def scope_dir(scope):
     if scope == "global":
         return "_global"
     kind, _, name = scope.partition(":")
-    if kind == "profile" and name:
-        return f"_profiles/{name}"
-    if kind == "project" and name:
-        return name
+    if kind in ("profile", "project") and all(SCOPE_PART.fullmatch(part) for part in name.split("/")):
+        return f"_profiles/{name}" if kind == "profile" else name
     raise MemqError(f"bad scope '{scope}' (use global, profile:<name>, project:<name>)")
 
 
 def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "note"
+
+
+# Notes filed without review live in a "_filed" folder inside their scope, so search can rank them apart from the rest.
+FILED = "_filed"
+
+
+def filed_path(dest):
+    return f"{os.path.dirname(dest)}/{FILED}/{os.path.basename(dest)}"
 
 
 def git(*a):
@@ -117,12 +127,66 @@ def write(rel, meta, body):
         fh.write(dump(meta, body))
 
 
-def propose_note(scope, title, agent, body, kind="fact", supersedes=None, sources=None, stale_after=None,
-                 tier0=False, summary=None):
-    """Write a proposal into .inbox and return its id. Raises MemqError on anything refused."""
+def _clean_palace_slug(val, field):
+    if val is None or val == "":
+        return None
+    s = str(val).strip().lower()
+    if not PALACE_SLUG.match(s):
+        raise MemqError(f"bad {field} '{val}' (use lowercase letters, digits and hyphens)")
+    return s
+
+
+def palace_taxonomy():
+    """Read the palace wing/room taxonomy from /vault/_palace/<wing>/<room>.md."""
+    root = os.path.join(VAULT, "_palace")
+    by_wing = {}
+    all_rooms = set()
+    if os.path.isdir(root):
+        for wing in sorted(os.listdir(root)):
+            wdir = os.path.join(root, wing)
+            if wing.startswith(".") or not os.path.isdir(wdir) or not PALACE_SLUG.match(wing):
+                continue
+            rooms = []
+            for fname in sorted(os.listdir(wdir)):
+                if not fname.endswith(".md") or fname.startswith("."):
+                    continue
+                room = fname[:-3]
+                if not PALACE_SLUG.match(room):
+                    continue
+                title, summary = room, ""
+                try:
+                    with open(os.path.join(wdir, fname), encoding="utf-8", errors="replace") as fh:
+                        lines = [l.strip() for l in fh.read().splitlines()]
+                    for i, line in enumerate(lines):
+                        if line.startswith("# "):
+                            title = line[2:].strip()
+                            for nxt in lines[i + 1:]:
+                                if not nxt:
+                                    continue
+                                if nxt.startswith("#") or nxt.startswith("-"):
+                                    break
+                                summary = nxt[:240]
+                                break
+                            break
+                except OSError:
+                    pass
+                rooms.append({"room": room, "title": title, "summary": summary})
+                all_rooms.add(room)
+            if rooms:
+                by_wing[wing] = rooms
+    return {"wings": sorted(by_wing.keys()), "rooms": sorted(all_rooms), "by_wing": by_wing}
+
+
+def _one_line(value):
+    return " ".join(str(value).split())  # a newline inside a frontmatter value would add keys of its own
+
+
+def _new_note(scope, title, agent, body, kind, supersedes, sources, stale_after, tier0, summary, wing, room):
+    """The checks every new note passes, whether it waits for review or is filed directly. Returns (meta, body)."""
     body = (body or "").strip()
     if not body:
         raise MemqError("empty body")
+    title = _one_line(title)
     if SECRET.search(body) or SECRET.search(title):
         raise MemqError("refused: looks like it contains a secret. Store a pointer to where it lives, never the value.")
     scope_dir(scope)
@@ -134,21 +198,47 @@ def propose_note(scope, title, agent, body, kind="fact", supersedes=None, source
         raise MemqError(f"supersedes target not found: {supersedes}")
     if tier0 and not summary:
         raise MemqError("tier0 needs a one-line summary")
-    meta = {"title": title, "scope": scope, "kind": kind, "status": "proposed", "proposed_by": agent,
+    clean_wing = _clean_palace_slug(wing, "wing")
+    clean_room = _clean_palace_slug(room, "room")
+    meta = {"title": title, "scope": scope, "kind": kind, "status": "proposed", "proposed_by": _one_line(agent),
             "proposed_on": today()}
     if supersedes: meta["supersedes"] = supersedes
-    if sources: meta["sources"] = [x.strip() for x in sources.split(",")] if isinstance(sources, str) else list(sources)
-    if stale_after: meta["stale_after"] = stale_after
+    if sources: meta["sources"] = [_one_line(x) for x in (sources.split(",") if isinstance(sources, str) else sources)]
+    if stale_after: meta["stale_after"] = _one_line(stale_after)
     if tier0: meta["tier0"] = True
-    if summary: meta["summary"] = summary
-    pid = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{slug(title)[:30]}"
-    write(f"{INBOX}/{pid}.md", meta, body + "\n")
+    if summary: meta["summary"] = _one_line(summary)
+    if clean_wing: meta["wing"] = clean_wing
+    if clean_room: meta["room"] = clean_room
+    return meta, body + "\n"
+
+
+def propose_note(scope, title, agent, body, kind="fact", supersedes=None, sources=None, stale_after=None,
+                 tier0=False, summary=None, wing=None, room=None):
+    """Write a proposal into .inbox and return its id. Raises MemqError on anything refused."""
+    meta, body = _new_note(scope, title, agent, body, kind, supersedes, sources, stale_after, tier0, summary, wing, room)
+    pid = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{slug(meta['title'])[:30]}"
+    write(f"{INBOX}/{pid}.md", meta, body)
     return pid
+
+
+def file_note(scope, title, agent, body, kind="fact", sources=None, stale_after=None, summary=None, wing=None, room=None):
+    """Curator action: put a new note straight into the vault, already approved. It only ever adds: no supersedes, no
+    tier0, and a note of that name in the scope, reviewed or filed, is left alone. Returns (path, written)."""
+    meta, body = _new_note(scope, title, agent, body, kind, None, sources, stale_after, False, summary, wing, room)
+    reviewed = f"{scope_dir(scope)}/{slug(meta['title'])}.md"
+    dest = filed_path(reviewed)
+    for there in (reviewed, dest):
+        if os.path.exists(os.path.join(VAULT, there)):
+            return there, False
+    meta.update(status="active", approved_on=today())
+    write(dest, meta, body)
+    commit(f"memory: file {meta['title']}", dest)
+    return dest, True
 
 
 def cmd_propose(a):
     print(propose_note(a.scope, a.title, a.agent, sys.stdin.read(), a.kind, a.supersedes, a.sources,
-                       a.stale_after, a.tier0, a.summary))
+                       a.stale_after, a.tier0, a.summary, a.wing, a.room))
 
 
 def inbox():
@@ -172,14 +262,16 @@ def cmd_show(a):
         print("\n--- would retire:", m["supersedes"])
 
 
-def cmd_approve(a):
-    rel_in = f"{INBOX}/{a.id}.md"
+def _approve(pid, path=None):
+    """Move one proposal into place, without committing. Returns (destination, meta, paths to commit)."""
+    rel_in = f"{INBOX}/{pid}.md"
     if not os.path.exists(os.path.join(VAULT, rel_in)):
-        sys.exit(f"no such proposal: {a.id} (see: memq list)")
+        raise MemqError(f"no such proposal: {pid} (see: memq list)")
     meta, body = read(rel_in)
-    dest = a.path or f"{scope_dir(meta['scope'])}/{slug(meta['title'])}.md"
-    if os.path.exists(os.path.join(VAULT, dest)) and dest != meta.get("supersedes"):  # replacing a note in place (same title) is what supersedes is for
-        sys.exit(f"{dest} exists; pick --path or propose with --supersedes {dest}")
+    dest = path or f"{scope_dir(meta['scope'])}/{slug(meta['title'])}.md"
+    for there in (dest, filed_path(dest)):  # replacing a note (same title) is what supersedes is for
+        if os.path.exists(os.path.join(VAULT, there)) and there != meta.get("supersedes"):
+            raise MemqError(f"{there} exists; pick --path or propose with --supersedes {there}")
     meta.update(status="active", approved_on=today())
     old = meta.get("supersedes")
     if old:
@@ -189,9 +281,32 @@ def cmd_approve(a):
         os.remove(os.path.join(VAULT, old))
     write(dest, meta, body)
     os.remove(os.path.join(VAULT, rel_in))
-    commit(f"memory: approve {meta['title']}" + (f" (supersedes {old})" if old else ""),
-           dest, f"{INBOX}/{a.id}.md", *([old, f"{ARCHIVE}/{old}"] if old else []))
+    return dest, meta, [dest, rel_in, *([old, f"{ARCHIVE}/{old}"] if old else [])]
+
+
+def cmd_approve(a):
+    dest, meta, paths = _approve(a.id, a.path)
+    old = meta.get("supersedes")
+    commit(f"memory: approve {meta['title']}" + (f" (supersedes {old})" if old else ""), *paths)
     print("approved ->", dest)
+
+
+def keep_all():
+    """Curator action: approve every waiting proposal in one commit. One that cannot be filed stays waiting."""
+    kept, left, touched = 0, [], []
+    for pid in inbox():
+        title = pid
+        try:
+            title = read(f"{INBOX}/{pid}.md")[0].get("title") or pid
+            _dest, _meta, paths = _approve(pid)
+        except Exception as e:  # a clashing or hand-edited proposal must not stop the rest
+            left.append({"id": pid, "title": str(title), "reason": str(e)[:160]})
+            continue
+        kept += 1
+        touched += paths
+    if touched:
+        commit(f"memory: keep {kept} waiting note(s)", *touched)
+    return {"kept": kept, "left": left}
 
 
 def cmd_reject(a):
@@ -333,6 +448,7 @@ def main():
     x.add_argument("--agent", required=True); x.add_argument("--kind", default="fact")
     x.add_argument("--supersedes"); x.add_argument("--sources"); x.add_argument("--stale-after")
     x.add_argument("--tier0", action="store_true"); x.add_argument("--summary")
+    x.add_argument("--wing"); x.add_argument("--room")
     x.set_defaults(f=cmd_propose)
     s.add_parser("list").set_defaults(f=cmd_list)
     x = s.add_parser("show"); x.add_argument("id"); x.set_defaults(f=cmd_show)

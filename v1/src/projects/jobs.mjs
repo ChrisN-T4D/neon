@@ -221,6 +221,7 @@ export class JobManager extends EventEmitter {
         systemPrompt,
         mcpConfig,
         nativeTools: true,
+        webSearch: !project.localOnly,
         env: this.tokenStore?.envFor(project.env) || {},
       });
 

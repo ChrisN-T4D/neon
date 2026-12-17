@@ -45,3 +45,11 @@ modules/phone/android/local.properties
 /app/web/neon-3d-review.js
 /app/web/mockups/neon-3d-review.html
 /app/web/mockups/neon-animation.html
+
+# Local dev shims: symlinks into node_modules / gitignored 3D assets
+/v1/web/ui/vendor/
+/v1/web/ui/neon/*.glb
+
+# Tuning spike: recorded runs and generated results stay local
+/v1/tune/real/data/
+/v1/tune/results/

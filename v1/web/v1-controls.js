@@ -635,6 +635,8 @@
           </div>
         </div>`).join('');
     }
+    // The speaking voice turns calm while something here waits for a tap.
+    window.neonApprovals = { waiting: (project) => [...items.values()].some((it) => (it.project || null) === (project || null)) };
     function take(it) {
       if (it.status === 'pending') items.set(it.id, it); else items.delete(it.id);
       render();

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createSpeakService } from '../src/voice/speak.mjs';
@@ -212,6 +213,90 @@ test('HTTP /api/voice/speak and /api/voice/speak/config work through createNeonA
     assert.equal(buf.toString(), 'FAKE_MP3');
   } finally {
     await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('self-hosted voice streams PCM through the route when asked, buffers otherwise, and a hang-up reaches the voice server', async () => {
+  const seen = [];
+  let upstreamClosed = null;
+  const closed = new Promise((resolve) => { upstreamClosed = resolve; });
+  const voice = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      seen.push(body);
+      if (body.stream) {
+        res.writeHead(200, { 'content-type': 'audio/pcm' });
+        res.write(Buffer.from([1, 0, 2, 0]));
+        // Stays open, like a sentence still being generated.
+        res.on('close', () => upstreamClosed(true));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'audio/wav' });
+      res.end(Buffer.from('RIFFwhole'));
+    });
+  });
+  await new Promise((resolve) => voice.listen(0, '127.0.0.1', resolve));
+
+  const dir = makeTempDir();
+  const configDir = path.join(dir, 'config');
+  fs.mkdirSync(configDir, { recursive: true });
+  fs.writeFileSync(path.join(configDir, 'neon.json'), JSON.stringify({
+    port: 0,
+    host: '127.0.0.1',
+    auth: { enabled: false },
+    voice: {
+      tts: {
+        providers: ['selfhosted'],
+        selfhosted: { url: `http://127.0.0.1:${voice.address().port}/v1/audio/speech`, voice: 'alba', responseFormat: 'wav', stream: true, moods: { happy: 'alba-happy' } },
+      },
+    },
+  }));
+
+  const app = createNeonApp({ configDir, dataDir: path.join(dir, 'data'), port: 0, host: '127.0.0.1', oidc: null, quotaPollMs: 0 });
+  await app.start();
+  try {
+    const base = `http://127.0.0.1:${app.server.address().port}`;
+    const speak = (body, extra = {}) => fetch(`${base}/api/voice/speak`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      ...extra,
+    });
+
+    const whole = await speak({ text: 'All at once.', replyId: 'w' });
+    assert.equal(whole.status, 200);
+    assert.equal(whole.headers.get('content-type'), 'audio/wav');
+    assert.equal(await whole.text(), 'RIFFwhole');
+    assert.equal(seen[0].response_format, 'wav');
+    assert.equal(seen[0].stream, false);
+    assert.equal(seen[0].voice, 'alba');
+    await (await speak({ text: 'Good news.', mood: 'happy' })).text();
+    await (await speak({ text: 'Unlisted.', mood: 'toString' })).text();
+    assert.deepEqual(seen.slice(1, 3).map((b) => b.voice), ['alba-happy', 'alba'], 'only a listed mood changes the voice');
+    seen.splice(1, 2);
+
+    const ctrl = new AbortController();
+    const live = await speak({ text: 'Bit by bit.', replyId: 'l', stream: true }, { signal: ctrl.signal });
+    assert.equal(live.status, 200);
+    assert.equal(live.headers.get('content-type'), 'audio/pcm');
+    assert.equal(live.headers.get('x-voice-sample-rate'), '24000');
+    assert.equal(live.headers.get('x-voice-provider'), 'selfhosted');
+    assert.equal(seen[1].response_format, 'pcm');
+    assert.equal(seen[1].stream, true);
+    const first = await live.body.getReader().read();
+    assert.deepEqual(Array.from(first.value), [1, 0, 2, 0], 'first audio arrives before the sentence is finished');
+
+    ctrl.abort();
+    const reached = await Promise.race([closed, new Promise((r) => setTimeout(() => r(false), 2000))]);
+    assert.equal(reached, true, 'hanging up closes the request to the voice server');
+  } finally {
+    app.server.closeAllConnections(); // fetch leaves a spare socket behind after an abort
+    await app.stop();
+    voice.closeAllConnections();
+    voice.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

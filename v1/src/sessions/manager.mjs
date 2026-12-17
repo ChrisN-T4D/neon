@@ -538,6 +538,7 @@ export class SessionManager extends EventEmitter {
           resume: resumeId,
           mcpConfig,
           nativeTools: Boolean(this.project) || activePage === 'projects',
+          webSearch: !effectiveLocalOnly && !this.project?.localOnly,
           env: runEnv,
           attachments: attCtx.deliver,
         });

@@ -49,4 +49,28 @@ class VoiceBridgeTest {
         for (s in listOf("stop", "Stop.", "goodbye", "That's all", "thats all!", "never mind", "cancel", "stop please")) assertTrue(s, VoiceBridge.isStopPhrase(s))
         for (s in listOf("what's the weather", "don't stop the music", "stopwatch", "")) assertFalse(s, VoiceBridge.isStopPhrase(s))
     }
+
+    @Test fun outputRouteDetectsWiredUsbBluetoothAndBleHeadphones() {
+        assertEquals(VoiceBridge.OutputRoute.SPEAKER, VoiceBridge.outputRouteForDeviceTypes(emptyList()))
+        assertEquals(VoiceBridge.OutputRoute.SPEAKER, VoiceBridge.outputRouteForDeviceTypes(listOf(1, 2, 24, 27))) // earpiece, speaker, safe speaker, BLE speaker
+        for (hp in listOf(3, 4, 7, 8, 11, 22, 23, 26)) {
+            assertEquals("type $hp", VoiceBridge.OutputRoute.HEADPHONES, VoiceBridge.outputRouteForDeviceTypes(listOf(2, hp)))
+        }
+    }
+
+    @Test fun outputRouteScriptCallsWindowCallbackSafely() {
+        val hp = VoiceBridge.outputRouteScript(VoiceBridge.OutputRoute.HEADPHONES)
+        assertTrue(hp, hp.contains("typeof window.neonVoiceOutputRoute==='function'"))
+        assertTrue(hp, hp.contains("window.neonVoiceOutputRoute('headphones')"))
+        assertTrue(hp.startsWith("try{") && hp.endsWith("catch(e){}"))
+        assertTrue(VoiceBridge.outputRouteScript(VoiceBridge.OutputRoute.SPEAKER).contains("window.neonVoiceOutputRoute('speaker')"))
+    }
+
+    @Test fun speechRateIsClampedToWebSpeakerBounds() {
+        assertEquals(0.75f, VoiceBridge.clampSpeechRate(0.1f), 0.0f)
+        assertEquals(1.5f, VoiceBridge.clampSpeechRate(3.0f), 0.0f)
+        assertEquals(1.0f, VoiceBridge.clampSpeechRate(Float.NaN), 0.0f)
+        assertEquals(1.0f, VoiceBridge.clampSpeechRate(Float.POSITIVE_INFINITY), 0.0f)
+        assertEquals(1.25f, VoiceBridge.clampSpeechRate(1.25f), 0.0f)
+    }
 }

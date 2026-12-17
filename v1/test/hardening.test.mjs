@@ -29,13 +29,15 @@ async function serve(handler) {
 }
 
 test('request-aware memory continuity queries qmd, distills via local model, honors NONE, and falls back cleanly', async () => {
-  const qmd = await serve((req, res) => {
+  const qmdCalls = [];
+  const qmd = await serve((req, res, body) => {
+    try { qmdCalls.push(JSON.parse(body)); } catch {}
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const payload = {
       jsonrpc: '2.0',
       id: 1,
       result: {
-        content: [{ type: 'text', text: '1. notes/deploy.md — Use backup before running production database migrations.' }],
+        content: [{ type: 'text', text: 'Found 1 result:\n\n#a1b2c3 100% vault/notes/deploy.md - Use backup before running production database migrations.' }],
       },
     };
     res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -53,16 +55,23 @@ test('request-aware memory continuity queries qmd, distills via local model, hon
   try {
     const memoryClient = new MemoryClient({ qmdUrl: `${qmd.url}/mcp` });
 
-    // 1. Distilled summary injected into system prompt
+    // 1. Distilled summary injected into system prompt, from reviewed and filed notes searched apart (never chat logs)
     const summary = await buildContinuityContext({
       prompt: 'How should we roll out the database migration tonight?',
       memoryClient,
       localModel: { baseUrl: `${llm.url}/v1`, model: 'local' },
     });
     assert.match(summary, /back up the database/);
+    assert.deepEqual(qmdCalls.map((c) => c.params.arguments.collections.join()).sort(), ['filed', 'vault']);
     const prompt = buildSystemPrompt({ memoryContext: summary });
     assert.match(prompt, /MEMORY CONTINUITY \(relevant to this request\):/);
     assert.match(prompt, /back up the database/);
+
+    // 1b. MemoryClient.search defaults to ['vault'] and honors explicit collection overrides
+    await memoryClient.search('chat archive query', { collections: ['chat'] });
+    assert.deepEqual(qmdCalls.at(-1)?.params?.arguments?.collections, ['chat']);
+    await memoryClient.search('unscoped query', { collections: null });
+    assert.equal(qmdCalls.at(-1)?.params?.arguments?.collections, undefined);
 
     // 2. Local model judges snippets irrelevant -> returns empty string (no noise)
     llmMode = 'none';
@@ -279,5 +288,33 @@ test('agy runner isolates concurrent MCP configs and enforces nativeTools=false'
     assert.equal(fs.readFileSync(mcpFile, 'utf8'), orig);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('recall keeps four places for reviewed notes and lets either group fill what the other leaves', async () => {
+  const groups = {};
+  const qmd = await serve((req, res, body) => {
+    const [name] = JSON.parse(body).params.arguments.collections;
+    const n = groups[name];
+    const text = n === null ? '' : [`Found ${n} results:`, '', ...Array.from({ length: n }, (_, i) => `#${name === 'vault' ? 'a' : 'b'}${i} 100% ${name}/n${i}.md - n${i}`)].join('\n');
+    const result = n === null ? { isError: true, content: [] } : { content: [{ type: 'text', text }] };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+  });
+  try {
+    const client = new MemoryClient({ qmdUrl: `${qmd.url}/mcp` });
+    const places = async (vault, filed) => {
+      Object.assign(groups, { vault, filed });
+      const hit = await client.recall('anything at all');
+      return [hit.ok, ...['vault/', 'filed/'].map((p) => hit.text.split(p).length - 1)];
+    };
+    assert.deepEqual(await places(5, 5), [true, 4, 1]);
+    assert.deepEqual(await places(5, 0), [true, 5, 0]);
+    assert.deepEqual(await places(2, 5), [true, 2, 3]);
+    assert.deepEqual(await places(0, 5), [true, 0, 5]);
+    assert.deepEqual(await places(5, null), [true, 5, 0]); // a search service without the filed group yet
+    assert.deepEqual(await places(0, 0), [true, 0, 0]);
+  } finally {
+    await qmd.close();
   }
 });

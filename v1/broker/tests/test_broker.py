@@ -317,3 +317,16 @@ def test_lease_accepts_a_caller_chosen_id_and_rejects_bad_or_duplicate_ones(brok
     assert client.post("/api/lease", json={"holder": "t", "id": "run-abc12345", "wait_seconds": 0}).status_code == 409
     assert client.post("/api/lease", json={"holder": "t", "id": "no spaces!", "wait_seconds": 0}).status_code == 400
     assert client.delete("/api/lease/run-abc12345").json() == {"released": True}
+
+
+def test_job_titles_with_non_ascii_are_sent_upstream_as_plain_ascii(broker):
+    import httpx
+    m, _, _ = broker
+    assert m.ascii_header("Neon \u00b7 OpenCode") == "Neon - OpenCode"
+    assert m.ascii_header("Caf\u00e9 run") == "Caf- run"
+    assert m.ascii_header("\u65e5\u672c\u8a9e") == "-"
+    assert m.ascii_header(None) == ""
+    # httpx is what encodes the header upstream; the raw title would raise "'ascii' codec can't encode".
+    with pytest.raises(UnicodeEncodeError):
+        httpx.Request("POST", "http://x/", headers={"X-Deep-Job": "Neon \u00b7 OpenCode"})
+    httpx.Request("POST", "http://x/", headers={"X-Deep-Job": m.ascii_header("Neon \u00b7 OpenCode")})

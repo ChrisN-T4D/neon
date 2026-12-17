@@ -55,13 +55,25 @@ object AskBus {
 
     class Turn(val id: String, private val send: (String) -> Boolean) {
         private var seq = 0
+        private var closed = false
         /** Sends one piece of audio; false if the socket refused it (the connection is gone). */
-        fun send(rate: Int, pcm: ByteArray, last: Boolean, image: String? = null): Boolean = send(Wire.audio(id, seq++, rate, pcm, last, image))
+        @Synchronized
+        fun send(rate: Int, pcm: ByteArray, last: Boolean, image: String? = null): Boolean {
+            if (closed) return true
+            if (last) closed = true
+            return send(Wire.audio(id, seq++, rate, pcm, last, image))
+        }
         fun cancel() { waiting.remove(id) }
     }
 
     fun deliver(m: Incoming) {
-        val id = when (m) { is Incoming.Answer -> m.id; is Incoming.Transcript -> m.id; is Incoming.Speech -> m.id; else -> return }
+        val id = when (m) {
+            is Incoming.Answer -> m.id
+            is Incoming.Transcript -> m.id
+            is Incoming.Speech -> m.id
+            is Incoming.EndOfSpeech -> m.id
+            else -> return
+        }
         val cb = waiting[id] ?: return
         // the turn is over when the text answer is done, an error ended it, or the transcript said nothing was heard
         if ((m is Incoming.Answer && m.done) || (m is Incoming.Transcript && (m.text.isEmpty() || m.error != null))) waiting.remove(id)

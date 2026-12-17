@@ -1104,20 +1104,28 @@ body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
   .watchform input,.watchform select,.watchform .btn,.labgrid .btn.quiet{min-height:40px}
 }
 
-/* Reply parts (ui/reply-parts.js): once a reply is whole, its "Read the rest" is taken apart. Drafts and key details become cards under the
-   spoken head, what the assistant needs from you gets its own bubble, and anything left stays inside "Read the rest". */
+/* Reply parts (ui/reply-parts.js): once a reply is whole, its detail is laid out under the spoken head: text, plan and draft cards in the order
+   written, then what the assistant needs from you in its own bubble. Only checks and background stay collapsed. */
 .neon-cards{display:flex;flex-direction:column;gap:6px;margin-top:6px;align-self:stretch;min-width:0}.neon-cards[hidden]{display:none}
-.neon-card{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;min-width:0}
-.neon-card-h{display:flex;align-items:center;gap:8px;padding:5px 6px 5px 10px;background:var(--panel2);border-bottom:1px solid var(--line)}
-.neon-card-kind{flex:none;font:700 .64rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--accent);background:var(--accent-soft);border-radius:99px;padding:1px 8px}
-.neon-card-title{flex:1;min-width:0;font:600 .84rem var(--sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.neon-card-copy{flex:none;font:600 .72rem var(--sans);padding:2px 9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--accent);cursor:pointer}
-.neon-card-copy:hover,.neon-card-copy:focus-visible{background:var(--accent-soft);border-color:var(--accent)}
+/* Colours: the assistant's own bubble is the neutral panel with a blue edge, so each part gets a hue of its own that nothing else in the chat
+   uses: plans green, drafts teal, details violet, code grey, "I need from you" rose. Each card sets --c (ink), --c-soft (tint) and --c-line (edge). */
+:root{--prop:#4a7a12;--prop-soft:#e8f3d6;--prop-line:#a9cc74;--draft:#0f7a6b;--draft-soft:#dcf2ed;--draft-line:#7fc4b6;--info:#5b3fc4;--info-soft:#e9e3fc;--info-line:#b3a2ee;--ask:#b0174f;--ask-soft:#fde3ed;--ask-line:#e48fb2}
+@media (prefers-color-scheme: dark){:root{--prop:#a8d86a;--prop-soft:#202e10;--prop-line:#526f2a;--draft:#4fd1bd;--draft-soft:#0f2f2a;--draft-line:#2c7a6e;--info:#b79bff;--info-soft:#231d47;--info-line:#4a3f92;--ask:#ff8fb8;--ask-soft:#3a1426;--ask-line:#8c3459}}
+:root.dark{--prop:#a8d86a;--prop-soft:#202e10;--prop-line:#526f2a;--draft:#4fd1bd;--draft-soft:#0f2f2a;--draft-line:#2c7a6e;--info:#b79bff;--info-soft:#231d47;--info-line:#4a3f92;--ask:#ff8fb8;--ask-soft:#3a1426;--ask-line:#8c3459}
+.neon-card{--c:var(--muted);--c-soft:var(--panel2);--c-line:var(--line);border:1px solid var(--c-line);border-radius:10px;background:color-mix(in srgb,var(--c-soft) 40%,var(--panel));overflow:hidden;min-width:0}
+.neon-card-plan{--c:var(--prop);--c-soft:var(--prop-soft);--c-line:var(--prop-line)}
+.neon-card-draft{--c:var(--draft);--c-soft:var(--draft-soft);--c-line:var(--draft-line)}
+.neon-card-facts{--c:var(--info);--c-soft:var(--info-soft);--c-line:var(--info-line)}
+.neon-card-h{display:flex;align-items:center;gap:8px;padding:5px 6px 5px 10px;background:var(--c-soft);border-bottom:1px solid var(--c-line)}
+.neon-card-kind{flex:none;font:700 .64rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--panel);background:var(--c);border-radius:99px;padding:1px 8px}
+.neon-card-title{flex:1;min-width:0;font:600 .84rem var(--sans);overflow-wrap:anywhere}
+.neon-card-copy{flex:none;font:600 .72rem var(--sans);padding:2px 9px;border:1px solid var(--c-line,var(--line));border-radius:6px;background:var(--panel);color:var(--c,var(--accent));cursor:pointer}
+.neon-card-copy:hover,.neon-card-copy:focus-visible{background:var(--c-soft,var(--accent-soft));border-color:var(--c,var(--accent))}
 .neon-card-note{padding:4px 10px 0;font-size:.76rem;color:var(--muted)}
 .neon-card-body{padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.88rem;line-height:1.45}
 .neon-card-body.code{font:.8rem/1.4 var(--mono);overflow:auto;white-space:pre;overflow-wrap:normal}
-.neon-card-foot{padding:4px 10px 6px;font-size:.72rem;color:var(--muted);border-top:1px dashed var(--line)}
-.neon-card-facts .neon-fact{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border-top:1px solid var(--line)}.neon-card-facts .neon-card-h+.neon-fact{border-top:0}
+.neon-card-foot{padding:4px 10px 6px;font-size:.72rem;color:var(--muted);border-top:1px dashed var(--c-line)}
+.neon-card-facts .neon-fact{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border-top:1px solid var(--c-line)}.neon-card-facts .neon-card-h+.neon-fact{border-top:0}
 .neon-fact-label{flex:0 1 38%;min-width:0;font-size:.76rem;color:var(--muted)}
 .neon-fact-value{flex:1;min-width:0;font:.84rem var(--mono);overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 .neon-fact .neon-card-copy{padding:1px 8px}
@@ -1126,11 +1134,26 @@ body:has(#view-home:not([hidden])) .neon-bubble{display:none!important}
 .neon-chip{background:var(--accent-soft);color:var(--accent);border-radius:5px;padding:0 4px;cursor:pointer;font-family:var(--mono);font-size:.94em;overflow-wrap:anywhere;transition:background .12s}
 .neon-chip:hover{outline:1px solid var(--accent)}.neon-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .neon-chip.copied{background:var(--ok-soft);color:var(--ok)}.neon-chip.failed{background:var(--bad-soft);color:var(--bad)}
-.neon-rest{white-space:pre-wrap;overflow-wrap:anywhere}
+.neon-rest{overflow-wrap:anywhere}
+/* the reply's own words, in the assistant's neutral panel, with headings, lists and tables drawn */
+.neon-text{padding:7px 10px;border-radius:10px;background:var(--panel);border:1px solid var(--line);min-width:0;overflow-wrap:anywhere}
+.neon-card-body.md{white-space:normal}
+:is(.neon-text,.neon-card-body.md,.neon-rest)>*+*{margin-top:7px} /* :is() so it beats each block's margin:0 */
+.neon-md-h{font-weight:700}.neon-md-h:not(:first-child){margin-top:11px}
+.neon-md-p{margin:0;white-space:pre-wrap}
+.neon-md-list{margin:0;padding-left:1.35em}.neon-md-list li{margin:2px 0;white-space:pre-wrap}.neon-md-list li.neon-md-sub{margin-left:1.2em;list-style-type:circle}
+.neon-md-scroll{max-width:100%;overflow-x:auto}
+.neon-md-table{border-collapse:collapse;font-size:.82rem;line-height:1.35}
+.neon-md-table tr th,.neon-md-table tr td{border:1px solid var(--line);padding:3px 8px;text-align:left;vertical-align:top}
+.neon-md-table th{background:var(--panel2);font-weight:700}
+.neon-md-pre{margin:0;padding:6px 8px;background:var(--panel2);border-radius:6px;overflow:auto;font:.8rem/1.4 var(--mono)}
+.neon-md-q{margin:0;padding-left:9px;border-left:3px solid var(--line);color:var(--muted);white-space:pre-wrap}
+.neon-md-hr{border:0;border-top:1px solid var(--line);margin:8px 0 0}
 /* the "what I need from you" bubble */
 .neon-ask-slot:not(:empty){margin-top:6px;align-self:stretch}
-.neon-ask{border-color:var(--agent);background:var(--agent-soft);white-space:normal}
-.neon-ask-h{font:700 .68rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--agent);margin-bottom:3px}
+.neon-ask-slot:not(:empty)+.neon-detail{margin-top:6px}
+.neon-ask{border-color:var(--ask-line);border-left:4px solid var(--ask);background:var(--ask-soft);white-space:normal}
+.neon-ask-h{font:700 .68rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--ask);margin-bottom:3px}
 .neon-ask-one{white-space:pre-wrap}
 .neon-ask-list{margin:0;padding-left:1.25em}.neon-ask-list li{margin:2px 0}
 .neon-cards-all{display:flex}.neon-cards-all .neon-card-copy{padding:4px 12px;font-size:.76rem}

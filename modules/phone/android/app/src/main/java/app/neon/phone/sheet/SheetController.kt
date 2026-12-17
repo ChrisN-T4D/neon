@@ -57,7 +57,7 @@ class SheetController(private val ctx: Context, private val close: () -> Unit) {
     // spoken questions go to the gateway (whisper) and the reply comes back spoken in the ElevenLabs voice; the phone's own recogniser and voice are the fallback
     private var recorder: Recorder? = null
     private var player: Player? = null
-    private var voiceTurn: AskBus.Turn? = null
+    @Volatile private var voiceTurn: AskBus.Turn? = null
     private var gwSpeech = false        // the gateway is sending speech audio for this turn
     private var gwSpeechFailed = false
     private var answerDone = false
@@ -335,11 +335,20 @@ class SheetController(private val ctx: Context, private val close: () -> Unit) {
     /** Everything the gateway sends back for one turn, typed or spoken. */
     private fun onTurnEvent(ev: Incoming) {
         when (ev) {
+            is Incoming.EndOfSpeech -> onEndOfSpeech(ev)
             is Incoming.Transcript -> onTranscript(ev)
             is Incoming.Speech -> onSpeech(ev)
             is Incoming.Answer -> onAnswer(ev)
             else -> {}
         }
+    }
+
+    private fun onEndOfSpeech(eos: Incoming.EndOfSpeech) {
+        val rec = recorder ?: return
+        val turn = voiceTurn ?: return
+        if (turn.id != eos.id) return
+        rec.stop()
+        onCaptureEnd(Vad.State.ENDED_SPEECH)
     }
 
     private fun onTranscript(t: Incoming.Transcript) {
@@ -388,9 +397,14 @@ class SheetController(private val ctx: Context, private val close: () -> Unit) {
     }
 
     /** The mic button while recording: you are done talking, so send what was said (or drop it if nothing was). */
-    private fun finishCaptureNow() { recorder?.stop(); onCaptureEnd(if (voiceTurn != null) Vad.State.ENDED_SPEECH else Vad.State.ENDED_TIMEOUT) }
+    private fun finishCaptureNow() {
+        val rec = recorder ?: return
+        rec.stop()
+        onCaptureEnd(if (voiceTurn != null) Vad.State.ENDED_SPEECH else Vad.State.ENDED_TIMEOUT)
+    }
 
     private fun onCaptureEnd(state: Vad.State) {
+        if (recorder == null) return
         setListening(false); recorder = null
         val turn = voiceTurn; voiceTurn = null
         if (turn == null || state == Vad.State.ENDED_TIMEOUT) { // never heard anything: wait quietly in a conversation, tell you otherwise

@@ -214,3 +214,255 @@ async def test_an_utterance_that_never_finishes_is_dropped_and_does_not_block_ne
     m = await asyncio.wait_for(ws.sent.get(), 3)
     assert m["type"] == "transcript" and m["text"] == "remind me in ten minutes"
     await ws.close(); await task
+
+
+async def test_a_spoken_turn_logs_where_its_time_went(env, caplog):
+    import logging
+    gw, store, audit, key, dev = env
+    gw.neon, gw.stt, gw.tts = FakeNeon(), FakeSTT(), FakeTTS()
+    ws, task = await connect(gw, key, dev); await wait_connected(gw)
+    await ws.sent.get()  # ready
+    with caplog.at_level(logging.INFO, logger="phone_gateway"):
+        ws.feed(audio("turn-abcdef", 0, b"\x00\x01" * 8000)); ws.feed(audio("turn-abcdef", 1, b"\x00\x01" * 8000, last=True))
+        await drain(ws, lambda m: m["type"] == "answer" and m.get("done"))
+        await asyncio.sleep(0.05)  # the line is logged just after the last frame is sent
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("voice-timing")]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert "turn=turn-abc" in line and "audio_s=1.0" in line, "32000 bytes of 16-bit audio at 16 kHz is one second"
+    for hop in ("upload_ms=", "stt_ms=", "neon_ms=", "tts_ms=", "first_audio_ms=", "total_ms="):
+        assert hop in line, f"{hop} missing from {line}"
+    assert line.split("tts_each=")[1].count(",") == 1, "one first-byte time per spoken piece (two pieces here)"
+    ws.feed({"v": 1, "type": "bye"}); await ws.close(); await task
+
+
+async def test_a_turn_that_never_got_spoken_logs_only_the_hops_it_reached(env, caplog):
+    import logging
+    gw, store, audit, key, dev = env
+    gw.neon, gw.stt, gw.tts = FakeNeon(), FakeSTT(), FakeTTS(fail=True)
+    ws, task = await connect(gw, key, dev); await wait_connected(gw)
+    await ws.sent.get()
+    with caplog.at_level(logging.INFO, logger="phone_gateway"):
+        ws.feed(audio("t2", 0, b"\x00\x01" * 800, last=True))
+        await drain(ws, lambda m: m["type"] == "answer" and m.get("done"))
+        await asyncio.sleep(0.05)
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("voice-timing"))
+    assert "stt_ms=" in line and "neon_ms=" in line and "total_ms=" in line
+    assert "first_audio_ms=" not in line and "tts_each=" not in line, "no audio ever left the gateway"
+    ws.feed({"v": 1, "type": "bye"}); await ws.close(); await task
+
+
+async def test_tool_narration_aside_is_spoken_without_entering_reply_text(env):
+    class AsideNeon:
+        async def answer(self, text):
+            yield "neon", ""
+            yield "aside", "Let me take a look."
+            yield "neon", "The front door is locked."
+
+    gw, store, audit, key, dev = env
+    gw.neon, gw.stt, gw.tts = AsideNeon(), FakeSTT(), FakeTTS()
+    ws, task = await connect(gw, key, dev); await wait_connected(gw)
+    await ws.sent.get()
+    ws.feed(audio("t-aside", 0, b"\x00\x01" * 1600, last=True))
+    msgs = await drain(ws, lambda m: m["type"] == "answer" and m.get("done"))
+    answer_text = "".join(m.get("text", "") for m in msgs if m["type"] == "answer")
+    assert "Let me take a look." not in answer_text
+    assert "The front door is locked." in answer_text
+    assert gw.tts.said == ["Let me take a look.", "The front door is locked."]
+    ws.feed({"v": 1, "type": "bye"}); await ws.close(); await task
+
+
+async def test_streaming_resampler_16k_to_24k_and_passthrough():
+    import array, math
+    # 1600 samples at 16 kHz (100 ms) * 3 chunks -> ~7200 samples at 24 kHz
+    res = voice.StreamingResampler(16000, 24000)
+    full = array.array("h", [int(16000 * math.sin(2 * math.pi * 440 * i / 16000)) for i in range(4800)]).tobytes()
+    out = []
+    # Split on an odd byte boundary to exercise byte carry too
+    for chunk in (full[:3199], full[3199:6401], full[6401:]):
+        out.extend(res.feed(chunk))
+    out.extend(res.flush())
+    assert 7198 <= len(out) <= 7202
+    assert max(out) > 0.45 and min(out) < -0.45
+
+    # 24 kHz passthrough
+    p = voice.StreamingResampler(24000, 24000)
+    pcm = array.array("h", [0, 16384, -16384]).tobytes()
+    assert p.feed(pcm) == [0.0, 0.5, -0.5] and p.flush() == []
+
+
+async def test_kyutai_stt_streams_msgpack_and_detects_semantic_eos():
+    import msgpack
+    import websockets
+
+    seen = {"headers": None, "audio_frames": 0, "marker": False}
+
+    async def handler(ws):
+        seen["headers"] = dict(ws.request.headers)
+        async for raw in ws:
+            msg = msgpack.unpackb(raw, raw=False)
+            if msg["type"] == "Audio":
+                seen["audio_frames"] += 1
+                if seen["audio_frames"] == 1:
+                    await ws.send(msgpack.packb({"type": "Word", "text": "turn", "start_time": 0.1}, use_bin_type=True))
+                    await ws.send(msgpack.packb({"type": "Word", "text": "on", "start_time": 0.2}, use_bin_type=True))
+                elif seen["audio_frames"] == 2:
+                    await ws.send(msgpack.packb({"type": "Word", "text": "lights", "start_time": 0.3}, use_bin_type=True))
+                    await ws.send(msgpack.packb({"type": "Step", "prs": [0.9, 0.8, 0.72, 0.4]}, use_bin_type=True))
+            elif msg["type"] == "Marker":
+                seen["marker"] = True
+                await ws.send(msgpack.packb({"type": "Marker", "id": msg["id"]}, use_bin_type=True))
+                break
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as srv:
+        port = srv.sockets[0].getsockname()[1]
+        eos_hits = []
+        stt = voice.KyutaiSTT(url=f"ws://127.0.0.1:{port}", api_key="test-token")
+        stream = stt.open_stream(16000, on_eos=lambda: eos_hits.append(True))
+        # Feed 200 ms of 16 kHz PCM (3200 samples -> 4800 @ 24 kHz -> 2 full 1920-sample frames)
+        chunk = b"\x00\x01" * 1600
+        stream.feed(chunk)
+        stream.feed(chunk)
+        # Wait briefly to prove audio streams BEFORE finish() is called
+        for _ in range(50):
+            if seen["audio_frames"] >= 2 and stream.eos_triggered:
+                break
+            await asyncio.sleep(0.02)
+        assert seen["audio_frames"] >= 2, "chunks must stream live before finish()"
+        assert stream.eos_triggered and eos_hits == [True]
+        text = await stream.finish()
+        assert text == "turn on lights"
+        assert seen["marker"] is True
+        assert seen["headers"].get("kyutai-api-key") == "test-token"
+
+
+async def test_gateway_streams_audio_live_and_cancels_stale_or_falls_back(env, monkeypatch):
+    import phone_gateway.gateway as g
+
+    class FakeStream:
+        def __init__(self, fail=False):
+            self.chunks = []
+            self.cancelled = False
+            self.finished = False
+            self.fail = fail
+
+        def feed(self, pcm: bytes):
+            self.chunks.append(len(pcm))
+
+        async def finish(self) -> str:
+            self.finished = True
+            if self.fail:
+                raise voice.VoiceError("kyutai down")
+            return "streamed hello"
+
+        def cancel(self):
+            self.cancelled = True
+
+    class FakeStreamingSTT:
+        def __init__(self, fail=False, fallback=None):
+            self.fail = fail
+            self.fallback = fallback
+            self.streams = []
+
+        def open_stream(self, rate: int):
+            s = FakeStream(fail=self.fail)
+            self.streams.append((rate, s))
+            return s
+
+    gw, store, audit, key, dev = env
+    streaming = FakeStreamingSTT()
+    gw.neon, gw.stt, gw.tts = FakeNeon(), streaming, FakeTTS()
+    ws, task = await connect(gw, key, dev); await wait_connected(gw); await ws.sent.get()
+
+    # Live streaming turn: chunks hit feed() before last=True
+    ws.feed(audio("s1", 0, b"\x00\x01" * 800))
+    await asyncio.sleep(0.05)
+    assert len(streaming.streams) == 1 and streaming.streams[0][1].chunks == [1600]
+    assert streaming.streams[0][1].finished is False
+    ws.feed(audio("s1", 1, b"\x00\x01" * 400, last=True))
+    frames = await drain(ws, lambda m: m["type"] == "answer" and m.get("done"))
+    assert frames[0]["type"] == "transcript" and frames[0]["text"] == "streamed hello"
+    assert streaming.streams[0][1].chunks == [1600, 800] and streaming.streams[0][1].finished is True
+
+    # Stale utterance cancels its stream cleanly
+    ws.feed(audio("stale1", 0, b"\x00\x01" * 100))
+    await asyncio.sleep(0.05)
+    stale_stream = streaming.streams[-1][1]
+    assert stale_stream.cancelled is False
+    real_now = g.time.time()
+    monkeypatch.setattr(g.time, "time", lambda: real_now + 200)
+    ws.feed(audio("s2", 0, b"\x00\x01" * 100, last=True))
+    await drain(ws, lambda m: m["type"] == "answer" and m.get("done"))
+    assert stale_stream.cancelled is True
+
+    # Fallback when Kyutai stream fails
+    fb = FakeSTT("whisper saved the day")
+    gw.stt = FakeStreamingSTT(fail=True, fallback=fb)
+    ws.feed(audio("fb1", 0, b"\x00\x01" * 500, last=True))
+    frames = await drain(ws, lambda m: m["type"] == "answer" and m.get("done"))
+    assert frames[0]["text"] == "whisper saved the day" and fb.heard == [(1000, 16000)]
+
+    await ws.close(); await task
+
+
+async def test_elevenlabs_reuses_persistent_client(tmp_path):
+    f = tmp_path / "k"; f.write_text("secret-key\n")
+    el = voice.ElevenLabs(key_file=str(f), voice="V1", model="eleven_v4_turbo")
+    c1 = el._get_client()
+    c2 = el._get_client()
+    assert c1 is c2 and not c1.is_closed
+    await el.aclose()
+    assert c1.is_closed
+    c3 = el._get_client()
+    assert c3 is not c1 and not c3.is_closed
+    await el.aclose()
+
+
+async def test_gateway_sends_end_of_speech_while_recording_and_ignores_late_eos(env):
+    class EosStream:
+        def __init__(self, on_eos=None):
+            self.on_eos = on_eos
+            self.chunks = []
+
+        def feed(self, pcm: bytes):
+            self.chunks.append(len(pcm))
+
+        async def finish(self) -> str:
+            return "turn off the lamp"
+
+        def cancel(self):
+            pass
+
+    class EosSTT:
+        def __init__(self):
+            self.streams = []
+
+        def open_stream(self, rate: int, on_eos=None):
+            s = EosStream(on_eos=on_eos)
+            self.streams.append(s)
+            return s
+
+    gw, store, audit, key, dev = env
+    stt = EosSTT()
+    gw.neon, gw.stt, gw.tts = FakeNeon(), stt, FakeTTS()
+    ws, task = await connect(gw, key, dev); await wait_connected(gw); await ws.sent.get()
+
+    # While recording (before last=True), semantic EOS triggers an end_of_speech frame for this turn
+    ws.feed(audio("eos1", 0, b"\x00\x01" * 800))
+    await asyncio.sleep(0.05)
+    assert len(stt.streams) == 1 and stt.streams[0].on_eos is not None
+    stt.streams[0].on_eos()
+    m = await asyncio.wait_for(ws.sent.get(), 3)
+    assert m == {"v": 1, "type": "end_of_speech", "id": "eos1"}
+
+    # Phone then closes the turn with last=True and gets transcript + answer as normal
+    ws.feed(audio("eos1", 1, b"", last=True))
+    frames = await drain(ws, lambda f: f["type"] == "answer" and f.get("done"))
+    assert frames[0]["type"] == "transcript" and frames[0]["text"] == "turn off the lamp"
+
+    # A late on_eos after last=True must not emit a stray end_of_speech frame
+    stt.streams[0].on_eos()
+    await asyncio.sleep(0.05)
+    assert ws.sent.empty()
+
+    await ws.close(); await task

@@ -25,6 +25,15 @@ export function busyMessage(info = {}) {
   return `The local model is busy with ${who}${wait > 0 ? ` (about ${Math.round(wait)} s)` : ''}.`;
 }
 
+// HTTP header values travel as plain bytes: fetch refuses characters above 255 and the broker's Python side wants ASCII.
+// A job label such as "Neon · OpenCode" therefore goes into the header with anything outside printable ASCII turned into
+// a hyphen. The lease request body is JSON and keeps the label as written.
+export function headerSafe(value) {
+  return String(value ?? '')
+    .replace(/[^\x20-\x7e]+/g, '-')
+    .trim();
+}
+
 // The broker lives next to the model endpoint: http://host:11402/v1 -> http://host:11402
 export function brokerRoot(baseUrl) {
   return String(baseUrl || '').replace(/\/+$/, '').replace(/\/v1$/, '');
@@ -54,7 +63,7 @@ export function createLease({ baseUrl, holder, job, waitSeconds = MAX_WAIT_SECON
   let released = false;
   let timer = null;
 
-  const base = { id, headers: { 'X-Deep-Lease': id, 'X-Deep-Job': label } };
+  const base = { id, headers: { 'X-Deep-Lease': id, 'X-Deep-Job': headerSafe(label) } };
 
   const beat = async () => {
     try {
