@@ -4,6 +4,7 @@
 // Entrance (v39) & Straight Digital Exit (v44) choreography.
 
 import { NeonSpatialStage } from '/mockups/ui-schemes-stage.js';
+import * as Beta from '/mockups/ui-schemes-beta.js';
 
 const PAGES = [
   { id: 'home',      ico: '⌂', label: 'Home' },
@@ -343,6 +344,47 @@ const appState = {
     },
   ],
 };
+
+Beta.initBetaState(appState);
+
+function getBetaCtx() {
+  return {
+    h,
+    appState,
+    stage,
+    renderApp,
+    pushToast,
+    setPage,
+    setNeonState,
+    reactTo,
+    setPersonaLine,
+    approveNeedItem,
+    syncRunTimerForState,
+    getRunProgressLabel,
+    bargeInStop,
+    nextMsgId,
+    cardAttrs,
+    makeCardHead,
+    toggleRowExpanded,
+    getShortcutLabel,
+    isNeonOffscreen,
+    setModel,
+    triggerPortalEntrance,
+    triggerPortalExit,
+    togglePortalPresence,
+    cycleVoiceRoute,
+    openShortcutSheet,
+    setDegradedNotice,
+    startFreshThread,
+    submitComposerPrompt,
+    buildMessageBubble,
+    buildComposerField,
+    buildDiffOrCommandBlock: (opts) => Beta.buildDiffOrCommandBlock(getBetaCtx(), opts),
+    copyMessageText,
+    transitionPresenceTo,
+    getPresenceMode,
+  };
+}
 
 // Platform-aware shortcut badge (Windows/Linux -> Ctrl+K, Mac -> ⌘K)
 function getShortcutLabel() {
@@ -950,119 +992,10 @@ function getCommandItems() {
 
 function buildCommandPalette() {
   if (!appState.cmdPaletteOpen) return null;
-  const q = appState.cmdQuery.trim().toLowerCase();
-  const all = getCommandItems();
-  const matches = q
-    ? all.filter((it) => `${it.group} ${it.title} ${it.sub}`.toLowerCase().includes(q))
-    : all.slice(0, 10);
-
-  const runCustomAsk = (text) => {
-    appState.cmdPaletteOpen = false;
-    appState.cmdQuery = '';
-    appState.messages.push({ role: 'me', text });
-    appState.messages.push({
-      role: 'neon',
-      meta: 'Command bar · live',
-      text: `Got "${text}" — jumping you straight to Chat with context attached.`,
-    });
-    appState.neonState = 'speaking';
-    stage.setState('speaking');
-    setPersonaLine(`Heard "${text}" from the command bar.`);
-    setPage('chat');
-  };
-
-  const input = h('input', {
-    id: 'cmd-palette-input',
-    type: 'text',
-    value: appState.cmdQuery,
-    placeholder: `Ask Neon, jump to a page, project, or action… (${getShortcutLabel()})`,
-    oninput: (e) => {
-      appState.cmdQuery = e.target.value;
-      const listEl = document.getElementById('cmd-palette-list');
-      if (listEl) renderCommandPaletteList(listEl);
-    },
-    onkeydown: (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeCommandPalette();
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        const curQ = input.value.trim().toLowerCase();
-        const curMatches = curQ
-          ? getCommandItems().filter((it) => `${it.group} ${it.title} ${it.sub}`.toLowerCase().includes(curQ))
-          : getCommandItems().slice(0, 10);
-        if (curMatches.length > 0) {
-          appState.cmdPaletteOpen = false;
-          appState.cmdQuery = '';
-          curMatches[0].run();
-        } else if (input.value.trim()) {
-          runCustomAsk(input.value.trim());
-        }
-      }
-    },
-  });
-
-  const renderCommandPaletteList = (container) => {
-    const curQ = appState.cmdQuery.trim().toLowerCase();
-    const list = curQ
-      ? getCommandItems().filter((it) => `${it.group} ${it.title} ${it.sub}`.toLowerCase().includes(curQ))
-      : getCommandItems().slice(0, 10);
-
-    const nodes = list.map((it) =>
-      h('button', {
-        class: 'cmd-item',
-        type: 'button',
-        onclick: () => {
-          appState.cmdPaletteOpen = false;
-          appState.cmdQuery = '';
-          it.run();
-        },
-      },
-        h('div', { class: 'u-row-main' },
-          h('div', { class: 'u-row-title', text: it.title }),
-          h('div', { class: 'u-row-sub', text: `${it.group} · ${it.sub}` }),
-        ),
-        h('span', { class: 'u-pill accent', text: it.badge }),
-      ),
-    );
-
-    if (curQ) {
-      nodes.push(
-        h('button', {
-          class: 'cmd-item',
-          type: 'button',
-          onclick: () => runCustomAsk(appState.cmdQuery.trim()),
-        },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: `Ask Neon: "${appState.cmdQuery.trim()}"` }),
-            h('div', { class: 'u-row-sub', text: 'Send directly to Chat with live response' }),
-          ),
-          h('span', { class: 'u-pill run', text: 'Send' }),
-        ),
-      );
-    }
-
-    container.replaceChildren(...nodes);
-  };
-
-  const listEl = h('div', { id: 'cmd-palette-list', class: 'cmd-palette-list' });
-  renderCommandPaletteList(listEl);
-
-  return h('div', {
-    class: 'cmd-palette-backdrop',
-    onclick: (e) => {
-      if (e.target === e.currentTarget) closeCommandPalette();
-    },
-  },
-    h('div', { class: 'cmd-palette-dialog', role: 'dialog', 'aria-label': 'Neon Command Palette' },
-      h('div', { class: 'cmd-palette-head' },
-        h('span', { class: 'studio-dot' }),
-        input,
-        h('button', { class: 'u-btn sm', type: 'button', text: 'Esc', onclick: closeCommandPalette }),
-      ),
-      listEl,
-    ),
+  const stageItems = getCommandItems().filter((it) =>
+    it.group === 'Tech Sanctuary' || it.group === 'Portal & Presence' || it.group === 'Avatar & World',
   );
+  return Beta.buildRealCommandPalette(getBetaCtx(), stageItems);
 }
 
 // Helper for interactive card header with clean Expand button
@@ -1174,21 +1107,62 @@ function buildNeedsCard() {
                   ),
                   h('div', { class: 'u-row-sub', text: item.meta }),
                 ),
-                h('button', {
-                  class: 'u-btn need sm',
-                  type: 'button',
-                  'data-approve-need': item.id,
-                  text: actionLabel,
-                  onclick: (e) => {
-                    e.stopPropagation();
-                    approveNeedItem(item, e.currentTarget);
-                  },
-                }),
+                h('div', { class: 'need-inline-btns' },
+                  h('button', {
+                    class: 'u-btn sm',
+                    type: 'button',
+                    'data-inspect-need': item.id,
+                    title: 'Inspect command or diff before deciding',
+                    text: open ? 'Hide' : 'Inspect',
+                    onclick: (e) => {
+                      e.stopPropagation();
+                      toggleRowExpanded(`need:${item.id}`);
+                      renderApp();
+                    },
+                  }),
+                  h('button', {
+                    class: 'u-btn need sm',
+                    type: 'button',
+                    'data-approve-need': item.id,
+                    text: actionLabel,
+                    onclick: (e) => {
+                      e.stopPropagation();
+                      approveNeedItem(item, e.currentTarget);
+                    },
+                  }),
+                ),
               ),
               open
                 ? h('div', { class: 'u-row-expand' },
                     h('p', { text: item.detail || item.meta }),
-                    h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                    item.inspectContent
+                      ? Beta.buildDiffOrCommandBlock(getBetaCtx(), {
+                          title: item.inspectTitle || 'Command / diff preview',
+                          type: item.inspectType || 'command',
+                          content: item.inspectContent,
+                        })
+                      : null,
+                    h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' } },
+                      h('button', {
+                        class: 'u-btn sm need',
+                        type: 'button',
+                        'data-deny-need': item.id,
+                        text: 'Deny / Reject',
+                        onclick: (e) => {
+                          e.stopPropagation();
+                          Beta.denyNeedItem(getBetaCtx(), item, e.currentTarget);
+                        },
+                      }),
+                      h('button', {
+                        class: 'u-btn sm',
+                        type: 'button',
+                        'data-snooze-need': item.id,
+                        text: 'Snooze 1h',
+                        onclick: (e) => {
+                          e.stopPropagation();
+                          Beta.snoozeNeedItem(getBetaCtx(), item, e.currentTarget);
+                        },
+                      }),
                       item.projectId
                         ? h('button', {
                             class: 'u-btn sm',
@@ -1588,23 +1562,90 @@ function buildEnabledHomeCards() {
 
 // Shared structured message renderer (Desktop, Tablet, and Mobile Chat parity!)
 function buildMessageBubble(m) {
+  if (m.role === 'system-compact') {
+    return h('div', { class: 'msg-compact-divider', 'data-compact-divider': m.id || 'true' },
+      h('span', { text: `✦ ${m.text}` }),
+    );
+  }
   const isMe = m.role === 'me';
   const isSpeakingThis = appState.speakingMsgId && appState.speakingMsgId === m.id;
   const isCopiedThis = appState.copiedMsgId && appState.copiedMsgId === m.id;
+  const isEditing = isMe && appState.editingMsgId && appState.editingMsgId === m.id;
+  const isHighlighted = appState.highlightMsgId && appState.highlightMsgId === m.id;
   const cards = m.cards || null;
 
-  return h('div', { class: `msg ${isMe ? 'me' : ''} ${m.privateOnly ? 'is-private' : ''}`.trim(), 'data-msg-id': m.id || '' },
+  const editArea = isEditing
+    ? (() => {
+        const ta = h('textarea', {
+          class: 'msg-edit-ta',
+          rows: '2',
+          value: appState.editingMsgText || m.text,
+          oninput: (e) => { appState.editingMsgText = e.target.value; },
+          onkeydown: (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              Beta.saveEditedUserMessage(getBetaCtx(), m, ta.value);
+            } else if (e.key === 'Escape') {
+              appState.editingMsgId = null;
+              renderApp();
+            }
+          },
+        });
+        ta.value = appState.editingMsgText || m.text;
+        return h('div', { class: 'msg-edit-box', 'data-msg-editor': m.id },
+          ta,
+          h('div', { class: 'msg-edit-btns' },
+            h('button', {
+              class: 'u-btn sm pri',
+              type: 'button',
+              'data-save-edit': m.id,
+              text: 'Save & resend',
+              onclick: () => Beta.saveEditedUserMessage(getBetaCtx(), m, ta.value),
+            }),
+            h('button', {
+              class: 'u-btn sm',
+              type: 'button',
+              text: 'Cancel',
+              onclick: () => { appState.editingMsgId = null; renderApp(); },
+            }),
+          ),
+        );
+      })()
+    : null;
+
+  return h('div', { class: `msg ${isMe ? 'me' : ''} ${m.privateOnly ? 'is-private' : ''} ${isHighlighted ? 'is-highlighted' : ''}`.trim(), 'data-msg-id': m.id || '' },
     h('div', { class: 'msg-head-row' },
       m.meta ? h('span', { class: 'msg-meta', text: m.meta }) : null,
+      m.edited ? h('span', { class: 'msg-meta', text: 'edited' }) : null,
       !isMe && m.engine
         ? h('span', { class: `msg-engine-chip ${m.privateOnly ? 'private' : ''}`.trim(), text: m.engine })
         : (isMe && m.privateOnly ? h('span', { class: 'msg-engine-chip private', text: 'Private' }) : null),
     ),
-    h('div', { class: 'msg-spoken-head', text: m.text }),
-    m.attachments && m.attachments.length
+    isEditing ? editArea : h('div', { class: 'msg-spoken-head', text: m.text }),
+    m.attachmentObjects && m.attachmentObjects.length
       ? h('div', { class: 'msg-attachments' },
-          m.attachments.map((name) => h('span', { class: 'composer-attach-chip', text: `📎 ${name}` })),
+          m.attachmentObjects.map((att) =>
+            att.kind === 'image'
+              ? h('button', {
+                  class: 'msg-attach-thumb',
+                  type: 'button',
+                  'data-open-lightbox': att.id || att.name,
+                  title: `Preview ${att.name}`,
+                  onclick: () => { appState.lightboxAttachment = att; renderApp(); },
+                },
+                  h('img', { src: att.previewUrl || Beta.makeSamplePreviewDataUrl(att.name), alt: att.name }),
+                  h('span', { text: att.name }),
+                )
+              : h('span', { class: 'composer-attach-chip', text: `📎 ${att.name}` }),
+          ),
         )
+      : (m.attachments && m.attachments.length
+          ? h('div', { class: 'msg-attachments' },
+              m.attachments.map((name) => h('span', { class: 'composer-attach-chip', text: `📎 ${name}` })),
+            )
+          : null),
+    m.codeBlocks && m.codeBlocks.length
+      ? m.codeBlocks.map((cb) => Beta.buildSyntaxCodeBlock(getBetaCtx(), cb))
       : null,
     cards && cards.plan
       ? h('div', { class: 'msg-card msg-card-plan', 'data-reply-card': 'plan' },
@@ -1667,6 +1708,13 @@ function buildMessageBubble(m) {
             onclick: () => copyMessageText(m),
           }),
           h('button', {
+            class: 'msg-action-btn',
+            type: 'button',
+            'data-msg-regen': m.id || 'true',
+            text: '↻ Regenerate',
+            onclick: () => Beta.regenerateNeonMessage(getBetaCtx(), m),
+          }),
+          h('button', {
             class: `msg-action-btn ${isSpeakingThis ? 'on' : ''}`.trim(),
             type: 'button',
             'data-msg-replay': m.id || 'true',
@@ -1674,7 +1722,50 @@ function buildMessageBubble(m) {
             onclick: () => replayMessageAloud(m),
           }),
         )
-      : null,
+      : (m.failed
+          ? h('div', { class: 'msg-failed-bar', 'data-msg-failed': m.id || 'true' },
+              h('span', { class: 'msg-failed-text', text: m.failReason || 'Failed to send · Connection dropped' }),
+              h('button', {
+                class: 'u-btn sm need',
+                type: 'button',
+                'data-retry-send': m.id || 'true',
+                text: 'Retry send',
+                onclick: () => {
+                  const textToRetry = m.text;
+                  appState.messages = appState.messages.filter((x) => x.id !== m.id);
+                  const activeTh = appState.threads.find((t) => t.id === appState.activeThread);
+                  if (activeTh) activeTh.messages = appState.messages;
+                  appState.simulateNextSendFail = false;
+                  submitComposerPrompt(textToRetry);
+                },
+              }),
+              h('button', {
+                class: 'msg-action-btn',
+                type: 'button',
+                text: 'Dismiss',
+                onclick: () => {
+                  appState.messages = appState.messages.filter((x) => x.id !== m.id);
+                  const activeTh = appState.threads.find((t) => t.id === appState.activeThread);
+                  if (activeTh) activeTh.messages = appState.messages;
+                  renderApp();
+                },
+              }),
+            )
+          : (!isEditing
+              ? h('div', { class: 'msg-actions user-actions' },
+                  h('button', {
+                    class: 'msg-action-btn',
+                    type: 'button',
+                    'data-msg-edit': m.id || 'true',
+                    text: '✎ Edit & resend',
+                    onclick: () => {
+                      appState.editingMsgId = m.id;
+                      appState.editingMsgText = m.text;
+                      renderApp();
+                    },
+                  }),
+                )
+              : null)),
   );
 }
 
@@ -1687,6 +1778,29 @@ function buildChatPage({ singleColumn = false } = {}) {
   ];
 
   const activeTh = appState.threads.find((t) => t.id === appState.activeThread) || appState.threads[0];
+  const jumpBtn = h('button', {
+    class: `jump-latest-btn ${appState.chatScrolledUp ? 'visible' : ''}`.trim(),
+    type: 'button',
+    'data-jump-latest': 'true',
+    text: '↓ Jump to latest',
+    onclick: () => {
+      feedEl.scrollTo({ top: feedEl.scrollHeight, behavior: 'smooth' });
+      appState.chatScrolledUp = false;
+      jumpBtn.classList.remove('visible');
+    },
+  });
+  const feedEl = h('div', {
+    class: 'chat-feed',
+    onscroll: () => {
+      const dist = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight;
+      const far = dist > 48;
+      appState.chatScrolledUp = far;
+      jumpBtn.classList.toggle('visible', far);
+    },
+  },
+    appState.messages.map((m) => buildMessageBubble(m)),
+  );
+
   const chatCard = h('section', cardAttrs('chat-conv', 'var(--mood-2)'),
     makeCardHead({
       cardId: 'chat-conv',
@@ -1700,9 +1814,8 @@ function buildChatPage({ singleColumn = false } = {}) {
         onclick: (e) => cycleVoiceRoute(e.currentTarget),
       }),
     }),
-    h('div', { class: 'chat-feed' },
-      appState.messages.map((m) => buildMessageBubble(m)),
-    ),
+    Beta.buildChatControlsBar(getBetaCtx(), { mobile: false }),
+    h('div', { class: 'chat-feed-wrap' }, feedEl, jumpBtn),
     h('div', { class: 'quick-replies' },
       quickReplies.map((qr) =>
         h('button', {
@@ -1738,7 +1851,7 @@ function buildChatPage({ singleColumn = false } = {}) {
     makeCardHead({
       cardId: 'chat-threads',
       title: 'Threads',
-      pillText: `${appState.threads.length}`,
+      pillText: `${appState.threads.filter((t) => !t.archived).length}`,
       extraRight: h('button', {
         class: 'card-action-btn',
         type: 'button',
@@ -1748,24 +1861,7 @@ function buildChatPage({ singleColumn = false } = {}) {
       }),
     }),
     h('div', { class: 'u-card-body' },
-      appState.threads.map((th) => {
-        const isActive = appState.activeThread === th.id;
-        return h('div', {
-          class: `u-row clickable chat-thread-row ${isActive ? 'active' : ''}`.trim(),
-          onclick: (e) => {
-            appState.activeThread = th.id;
-            appState.messages = th.messages;
-            reactTo(e.currentTarget, 'inspect', `Switched to "${th.title}".`);
-            renderApp();
-          },
-        },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: th.title }),
-            h('div', { class: 'u-row-sub', text: `${th.time} · ${th.preview}` }),
-          ),
-          h('span', { class: `u-pill ${th.kind}`, text: th.badge }),
-        );
-      }),
+      Beta.buildThreadHygieneList(getBetaCtx(), { compact: false }),
     ),
   );
 
@@ -1776,494 +1872,15 @@ function buildChatPage({ singleColumn = false } = {}) {
 }
 
 function buildProjectsPage() {
-  const filters = [
-    { id: 'all', label: 'All (4)' },
-    { id: 'needs', label: 'Needs you' },
-    { id: 'building', label: 'Building' },
-    { id: 'plan', label: 'Plan' },
-    { id: 'paused', label: 'Paused' },
-  ];
-
-  const filtered = appState.projects.filter((p) => appState.projectFilter === 'all' || p.status === appState.projectFilter);
-  const current = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
-
-  const leftCard = h('section', cardAttrs('proj-list', 'var(--plan)', 'projects-sidebar-card'),
-    makeCardHead({ cardId: 'proj-list', title: 'Projects', pillText: `${filtered.length}` }),
-    h('div', { class: 'kanban-filter' },
-      filters.map((f) =>
-        h('button', {
-          class: `u-pill ${appState.projectFilter === f.id ? 'accent' : ''}`,
-          type: 'button',
-          style: { cursor: 'pointer' },
-          text: f.label,
-          onclick: (e) => {
-            appState.projectFilter = f.id;
-            reactTo(e.currentTarget, 'inspect', `Filtering projects by "${f.label}".`);
-            renderApp();
-          },
-        }),
-      ),
-    ),
-    h('div', { class: 'u-card-body' },
-      filtered.length === 0
-        ? h('div', { class: 'u-empty-state' },
-            h('p', { text: `No projects match "${appState.projectFilter}".` }),
-            h('button', {
-              class: 'u-btn sm',
-              type: 'button',
-              text: 'Show all projects',
-              onclick: () => { appState.projectFilter = 'all'; renderApp(); },
-            }),
-          )
-        : h('div', { class: 'project-list' },
-            filtered.map((p) => {
-              const pillKind = p.status === 'needs' ? 'need' : (p.status === 'building' ? 'run' : p.status);
-              return h('button', {
-                class: `proj-item ${current.id === p.id ? 'on' : ''}`,
-                type: 'button',
-                onclick: (e) => {
-                  appState.activeProject = p.id;
-                  reactTo(e.currentTarget, p.status === 'needs' ? 'alert' : 'inspect', `Switched to ${p.name} (${p.statusLabel}).`);
-                  renderApp();
-                },
-              },
-                h('span', { class: `u-dot ${pillKind}` }),
-                h('div', { class: 'u-row-main' },
-                  h('div', { class: 'u-row-title', text: p.name }),
-                  h('div', { class: 'u-row-sub', text: p.branch }),
-                ),
-                h('span', { class: `u-pill ${pillKind}`, text: p.statusLabel }),
-              );
-            }),
-          ),
-    ),
-  );
-
-  const curKind = current.status === 'needs' ? 'need' : (current.status === 'building' ? 'run' : current.status);
-  const detailCard = h('section', cardAttrs('proj-detail', current.status === 'needs' ? 'var(--need)' : 'var(--run)'),
-    makeCardHead({ cardId: 'proj-detail', dotKind: curKind, title: `${current.name} · Plan & Workspace`, pillText: current.statusLabel, pillKind: curKind }),
-    h('div', { class: 'u-card-body' },
-      h('p', { style: { margin: '0 0 6px', color: 'var(--muted)', fontSize: '0.82rem' }, text: current.summary }),
-      current.steps.map((step) =>
-        h('div', {
-          class: `plan-step-row ${step.done ? 'done' : ''} ${step.active && !step.done ? 'active' : ''}`,
-          onclick: (e) => {
-            const prev = step.done;
-            step.done = !step.done;
-            reactTo(
-              e.currentTarget,
-              step.done ? 'approve' : 'inspect',
-              step.done ? `Checked off "${step.text}".` : `Reopened "${step.text}".`,
-            );
-            pushToast({
-              text: step.done ? `Completed: ${step.text}` : `Reopened: ${step.text}`,
-              kind: 'run',
-              durationMs: 5000,
-              undo: () => { step.done = prev; renderApp(); },
-            });
-          },
-        },
-          h('span', { class: 'step-chk', text: step.done ? '✓' : '' }),
-          h('span', { class: 'step-txt', style: { flex: 1, fontSize: '0.82rem' }, text: step.text }),
-        ),
-      ),
-      h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '6px' } },
-        h('button', {
-          class: 'u-btn pri',
-          type: 'button',
-          text: 'Open Preview',
-          onclick: (e) => reactTo(e.currentTarget, 'approve', 'You’re already inside the unified Preview — notice no flat slate tab mismatch.', 'working'),
-        }),
-        h('button', {
-          class: 'u-btn',
-          type: 'button',
-          text: 'Open Terminal',
-          onclick: (e) => {
-            appState.activeWorkbench = 'terminal';
-            reactTo(e.currentTarget, 'work', 'Opening Terminal inside the same unified theme.', 'working');
-            setPage('workbench');
-          },
-        }),
-      ),
-    ),
-  );
-
-  const wantLeft = appState.ambientSide === 'left';
-  return wantLeft
-    ? h('div', { class: 'projects-layout side-left' }, leftCard, detailCard)
-    : h('div', { class: 'projects-layout side-right' }, detailCard, leftCard);
+  return Beta.buildFullProjectsPage(getBetaCtx());
 }
 
 function buildSettingsPage() {
-  const engineRows = [
-    { id: 'chat', k: 'Primary Chat', v: 'Auto · Frontier + Quick Lane', kind: 'run', detail: 'Routes complex architecture and planning to frontier models while keeping quick checks snappy.' },
-    { id: 'worker', k: 'Local Grunt', v: 'Strata MI50 · OpenCode', kind: 'plan', detail: '32 GB VRAM local worker node for repo scouting, summaries, and single-file mechanical edits.' },
-    { id: 'stt', k: 'Phone Voice STT', v: 'GPU node · Kyutai 1B streaming', kind: 'run', detail: 'Live streaming transcription at ~257 ms end-of-speech latency over local LAN.' },
-    { id: 'devices', k: 'Paired Devices', v: 'Phone + Host Node + GPU Node', kind: 'accent', detail: 'Android 1.0.2 paired to host :8900 with live WebSocket sync and local GPU node linked.' },
-  ];
-
-  return h('div', { class: 'settings-grid' },
-    h('section', cardAttrs('settings-appear', 'var(--mood-2)'),
-      makeCardHead({ cardId: 'settings-appear', title: 'Appearance & 3D Neon', pillText: 'Unified', pillKind: 'accent' }),
-      h('div', { class: 'u-card-body' },
-        h('div', { class: 'u-row' },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: 'Portal Entrance & Exit' }),
-            h('div', { class: 'u-row-sub', text: 'Approved Blender v39 Portal Entrance & v44 Straight Digital Exit' }),
-          ),
-          h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
-            h('button', { class: 'u-btn sm pri', type: 'button', text: 'Enter', onclick: () => triggerPortalEntrance() }),
-            h('button', { class: 'u-btn sm', type: 'button', text: 'Exit', onclick: () => triggerPortalExit() }),
-          ),
-        ),
-        h('div', { class: 'u-row' },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: '3D Spatial Avatar' }),
-            h('div', { class: 'u-row-sub', text: 'Neon Portal & Idle combines v47 standing idle, v59 listening, v39 entrance, and v44 exit' }),
-          ),
-          h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
-            [['ambientPortal', 'Portal & Idle'], ['mixamo65', 'Mixamo65'], ['v72', 'v72'], ['2d', '2D']].map(([id, lbl]) =>
-              h('button', {
-                class: `u-btn sm ${appState.model === id ? 'pri' : ''}`,
-                type: 'button',
-                text: lbl,
-                onclick: (e) => {
-                  setModel(id, true);
-                  reactTo(e.currentTarget, 'poke', id === '2d' ? 'Switched to 2D low-power fallback.' : `Loaded ${lbl} 3D rig.`);
-                },
-              }),
-            ),
-          ),
-        ),
-        h('div', {
-          class: 'u-row clickable',
-          onclick: (e) => cycleVoiceRoute(e.currentTarget),
-        },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: 'Voice & Spoken Replies' }),
-            h('div', { class: 'u-row-sub', text: `ElevenLabs v4 Turbo · ${appState.voiceMode} · 250 wpm pacer` }),
-          ),
-          h('span', { class: `u-pill ${appState.voiceMode === 'Muted' ? 'paused' : 'run'}`, text: appState.voiceMode }),
-        ),
-        h('div', { class: 'u-row' },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: 'Quiet Degraded-State Preview' }),
-            h('div', { class: 'u-row-sub', text: 'Test non-blocking fallback notices for STT, TTS, or offline local node' }),
-          ),
-          h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
-            [['stt', 'STT fallback'], ['tts', 'TTS fallback'], ['node', 'Node offline'], [null, 'Clear']].map(([k, lbl]) =>
-              h('button', {
-                class: `u-btn sm ${appState.degradedNotice?.id === k ? 'need' : ''}`.trim(),
-                type: 'button',
-                text: lbl,
-                onclick: () => setDegradedNotice(k),
-              }),
-            ),
-          ),
-        ),
-        h('div', { class: 'u-row clickable', onclick: () => openShortcutSheet() },
-          h('div', { class: 'u-row-main' },
-            h('div', { class: 'u-row-title', text: 'Keyboard & Voice Shortcuts' }),
-            h('div', { class: 'u-row-sub', text: 'Press ? anytime to view hotkeys and deterministic spoken commands' }),
-          ),
-          h('span', { class: 'u-pill accent', text: '?' }),
-        ),
-      ),
-    ),
-    h('section', cardAttrs('settings-engines', 'var(--mood-1)'),
-      makeCardHead({ cardId: 'settings-engines', title: 'Engine Roles & Nodes', pillText: 'One modal style' }),
-      h('div', { class: 'u-card-body' },
-        engineRows.map((row) => {
-          const open = Boolean(appState.expandedRows[`eng:${row.id}`]);
-          return h('div', { class: `u-row-wrap ${open ? 'open' : ''}` },
-            h('div', {
-              class: 'u-row clickable',
-              onclick: (e) => {
-                toggleRowExpanded(`eng:${row.id}`);
-                reactTo(e.currentTarget, 'inspect', `${row.k}: ${row.detail}`);
-                renderApp();
-              },
-            },
-              h('div', { class: 'u-row-main' },
-                h('div', { class: 'u-row-title', text: row.k }),
-                h('div', { class: 'u-row-sub', text: row.v }),
-              ),
-              h('span', { class: `u-pill ${row.kind}`, text: 'Ready' }),
-            ),
-            open
-              ? h('div', { class: 'u-row-expand' }, h('p', { text: row.detail }))
-              : null,
-          );
-        }),
-      ),
-    ),
-  );
+  return Beta.buildFullSettingsPage(getBetaCtx());
 }
 
 function buildWorkbenchPage() {
-  const groups = [
-    {
-      label: 'Build & Preview',
-      items: [
-        {
-          id: 'previews',
-          ico: '◈',
-          label: 'Live Previews',
-          sub: 'Dev servers · hot reload',
-          note: 'Active local & LAN previews inside unified Neon chrome — test changes without juggling browser tabs.',
-        },
-        {
-          id: 'mockups',
-          ico: '◫',
-          label: 'UI Mockups',
-          sub: 'Schemes · 3D sanctuary',
-          note: 'Interactive layout mockups, component previews, and Neon 3D stage experiments.',
-        },
-        {
-          id: 'dev-env',
-          ico: '⌘',
-          label: 'Dev Environments',
-          sub: 'Code · Strata · Blender',
-          note: 'Live workspaces, local worker nodes, and host bridges managed from one place.',
-        },
-      ],
-    },
-    {
-      label: 'Docs & Work',
-      items: [
-        {
-          id: 'genoffice',
-          ico: '✎',
-          label: 'GenOffice',
-          sub: 'Docs · Writing · Grading',
-          note: 'Unified GenOffice suite — Writing and Grading are folded directly into GenOffice with Nextcloud ~/Writing mounted.',
-        },
-        {
-          id: 'money',
-          ico: '◎',
-          label: 'Money Matters',
-          sub: 'Finance · SSO frame',
-          note: 'Embedded finance dashboard and accounts workspace (SSO protected).',
-        },
-      ],
-    },
-    {
-      label: 'Systems',
-      items: [
-        {
-          id: 'terminal',
-          ico: '▸',
-          label: 'Host Terminals',
-          sub: 'Primary · Ops · GPU node',
-          note: 'Direct interactive host shells inheriting unified Neon theme tokens with zero mismatched chrome.',
-        },
-      ],
-    },
-  ];
-
-  const allItems = groups.flatMap((g) => g.items);
-  // Map legacy 'office' / 'writing' keys cleanly into GenOffice
-  const normalizedId = (appState.activeWorkbench === 'office' || appState.activeWorkbench === 'writing')
-    ? 'genoffice'
-    : appState.activeWorkbench;
-  const active = allItems.find((a) => a.id === normalizedId) || allItems[0];
-
-  const renderToolStage = () => {
-    if (active.id === 'previews') {
-      const previews = [
-        { name: 'Neon Web Preview', url: 'http://localhost:8900', state: 'Live · 200 OK', detail: 'Ambient Presence + Tech Sanctuary 3D preview running on primary host.' },
-        { name: 'Rental Listing Staging', url: 'http://localhost:8912', state: 'Ready', detail: 'Draft property page and tenant intake flow.' },
-        { name: 'GenOffice Web Stream', url: 'http://localhost:6901', state: 'Connected', detail: 'KasmVNC desktop stream with WebDAV ~/Writing mount.' },
-      ];
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
-        h('div', { class: 'wb-preview-bar' },
-          h('span', { class: 'u-dot run' }),
-          h('code', { text: 'http://localhost:8900/mockups/ui-schemes.html' }),
-          h('span', { style: { marginLeft: 'auto' }, text: 'Desktop · Tablet · Mobile' }),
-        ),
-        h('div', { class: 'wb-surface-grid' },
-          previews.map((p) =>
-            h('div', { class: 'wb-tile' },
-              h('div', { class: 'wb-tile-top' },
-                h('strong', { text: p.name }),
-                h('span', { class: 'u-pill run', text: p.state }),
-              ),
-              h('code', { style: { fontSize: '0.71rem', color: 'var(--mood-1)' }, text: p.url }),
-              h('p', { text: p.detail }),
-            ),
-          ),
-        ),
-      );
-    }
-
-    if (active.id === 'mockups') {
-      const mocks = [
-        { name: 'Tech Sanctuary + Bimodal UI', tag: 'Active', detail: 'Bounded 36.5% / 63.5% split with procedural Three.js sanctuary, illuminated dais, and Neon present/hidden transitions.' },
-        { name: 'Mobile Radial Glass Dock', tag: 'Synced', detail: 'Iridescent radial bubble menu + pull-down full-figure Neon hangout mode.' },
-        { name: 'Avatar Motion & Portal Clips', tag: '6 clips', detail: 'v39 entrance, v44 straight exit, attentive idle, listening, thinking, and seamless walk.' },
-      ];
-      return h('div', { class: 'wb-surface-grid' },
-        mocks.map((m) =>
-          h('div', { class: 'wb-tile' },
-            h('div', { class: 'wb-tile-top' },
-              h('strong', { text: m.name }),
-              h('span', { class: 'u-pill plan', text: m.tag }),
-            ),
-            h('p', { text: m.detail }),
-          ),
-        ),
-      );
-    }
-
-    if (active.id === 'dev-env') {
-      const envs = [
-        { name: 'Neon Core Repo (~/neon)', status: 'main · active', detail: 'Node 22 + Express + Three.js preview server on primary host.' },
-        { name: 'Local GPU Worker', status: 'Standby', detail: 'OpenCode CLI local worker for repo scouting and mechanical edits.' },
-        { name: 'Workstation Blender MCP Bridge', status: 'Linked', detail: 'Remote rig inspection, animation baking, and GLB export pipeline.' },
-      ];
-      return h('div', { class: 'wb-surface-grid' },
-        envs.map((env) =>
-          h('div', { class: 'wb-tile' },
-            h('div', { class: 'wb-tile-top' },
-              h('strong', { text: env.name }),
-              h('span', { class: 'u-pill run', text: env.status }),
-            ),
-            h('p', { text: env.detail }),
-          ),
-        ),
-      );
-    }
-
-    if (active.id === 'genoffice') {
-      const subTabs = [
-        { id: 'writing', label: 'Writing', desc: 'Drafts, essays, and long-form notes synced directly to Nextcloud ~/Writing.' },
-        { id: 'grading', label: 'Grading', desc: 'Rubric templates, feedback drafts, and batch document review inside GenOffice.' },
-        { id: 'docs',    label: 'Documents & Sheets', desc: 'Full LibreOffice / GenOffice KasmVNC suite for DOCX, spreadsheets, and PDFs.' },
-      ];
-      const curSub = subTabs.find((s) => s.id === appState.activeGenOfficeTab) || subTabs[0];
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
-        h('div', { class: 'wb-subtab-row' },
-          subTabs.map((st) =>
-            h('button', {
-              class: `u-btn sm ${curSub.id === st.id ? 'pri' : ''}`,
-              type: 'button',
-              text: st.label,
-              onclick: () => {
-                appState.activeGenOfficeTab = st.id;
-                renderApp();
-              },
-            }),
-          ),
-        ),
-        h('div', { class: 'wb-tile' },
-          h('div', { class: 'wb-tile-top' },
-            h('strong', { text: `GenOffice · ${curSub.label}` }),
-            h('span', { class: 'u-pill run', text: 'Nextcloud ~/Writing mounted' }),
-          ),
-          h('p', { text: curSub.desc }),
-        ),
-        h('div', { class: 'wb-surface-grid' },
-          h('div', { class: 'wb-tile' },
-            h('strong', { text: 'Writing absorbed into GenOffice' }),
-            h('p', { text: 'One rich editor for drafts, comments, and formatted exports instead of splitting Writing into a separate tool.' }),
-          ),
-          h('div', { class: 'wb-tile' },
-            h('strong', { text: 'Grading workflow unified' }),
-            h('p', { text: 'Grading rubrics and annotated submissions stay right beside Writing inside the same GenOffice workspace.' }),
-          ),
-        ),
-      );
-    }
-
-    if (active.id === 'terminal') {
-      const hosts = [
-        {
-          id: 'host-primary',
-          label: 'Primary host (local)',
-          log: 'neon@host:~/neon$ systemctl is-active neon1.service\nactive\nneon@host:~/neon$ git status -sb\n## main...origin/main\nneon@host:~/neon$ # Unified host shell inside Workbench — zero hardcoded slate mismatch.',
-        },
-        {
-          id: 'host-ops',
-          label: 'Ops node',
-          log: 'neon@ops:~$ uptime\n 18:14:22 up 19 days,  4:12,  1 user,  load average: 0.14, 0.19, 0.16\nneon@ops:~$ docker ps --format "table {{.Names}}\\t{{.Status}}"\nNAMES         STATUS\nnextcloud     Up 19 days\ngenoffice     Up 19 days',
-        },
-        {
-          id: 'gpu-node',
-          label: 'GPU node',
-          log: 'neon@gpu:~$ rocm-smi --showmemuse --showtemp\nGPU[0] : Temp: 46.0c | VRAM%: 54% | Model: standby\nneon@gpu:~$ # Ready for local_worker tasks.',
-        },
-      ];
-      const curHost = hosts.find((hst) => hst.id === appState.activeTerminalHost) || hosts[0];
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-        h('div', { class: 'wb-subtab-row' },
-          hosts.map((hst) =>
-            h('button', {
-              class: `u-btn sm ${curHost.id === hst.id ? 'pri' : ''}`,
-              type: 'button',
-              text: hst.label,
-              onclick: () => {
-                appState.activeTerminalHost = hst.id;
-                renderApp();
-              },
-            }),
-          ),
-        ),
-        h('pre', { class: 'wb-terminal-box', text: curHost.log }),
-      );
-    }
-
-    return h('div', { class: 'wb-surface-grid' },
-      h('div', { class: 'wb-tile' },
-        h('div', { class: 'wb-tile-top' },
-          h('strong', { text: 'Money Matters · Embedded SSO Frame' }),
-          h('span', { class: 'u-pill run', text: 'Protected' }),
-        ),
-        h('p', { text: 'Accounts, budgets, and monthly cashflow inside the same unified Neon chrome.' }),
-      ),
-    );
-  };
-
-  return h('section', cardAttrs('workbench-main', 'var(--mood-1)', 'wb-frame-box'),
-    h('div', { class: 'wb-hub' },
-      h('aside', { class: 'wb-sidebar', 'aria-label': 'Workbench tools' },
-        groups.map((grp) =>
-          h('div', { class: 'wb-group' },
-            h('div', { class: 'wb-group-label', text: grp.label }),
-            grp.items.map((item) =>
-              h('button', {
-                class: `wb-nav-item ${active.id === item.id ? 'on' : ''}`,
-                type: 'button',
-                'data-wb-tool': item.id,
-                onclick: (e) => {
-                  appState.activeWorkbench = item.id;
-                  reactTo(e.currentTarget, 'work', `Switched Workbench to ${item.label}.`);
-                  renderApp();
-                },
-              },
-                h('span', { class: 'wb-nav-ico', text: item.ico }),
-                h('span', { class: 'wb-nav-meta' },
-                  h('span', { class: 'wb-nav-title', text: item.label }),
-                  h('span', { class: 'wb-nav-sub', text: item.sub }),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-      h('div', { class: 'wb-doc-canvas' },
-        h('div', { class: 'wb-stage-head' },
-          h('div', null,
-            h('h3', { text: active.label }),
-            h('p', { text: active.note }),
-          ),
-          h('div', { class: 'wb-stage-actions' },
-            h('span', { class: 'u-pill plan', text: groups.find((g) => g.items.some((i) => i.id === active.id))?.label || 'Workbench' }),
-          ),
-        ),
-        renderToolStage(),
-      ),
-    ),
-  );
+  return Beta.buildPersistentWorkbenchPage(getBetaCtx());
 }
 
 // ============================================================================
@@ -2954,10 +2571,19 @@ const DICTATION_SAMPLE = 'um can you, uh, check on the rental listing draft and 
 
 const SLASH_COMMANDS = [
   { cmd: '/new', label: 'New chat', desc: 'Start a fresh conversation thread', run: () => startFreshThread() },
-  { cmd: '/plan', label: 'Plan-First', desc: 'Frame the next reply with a structured Plan card', run: () => {
-    pushToast({ text: 'Plan-First mode active for next prompt.', kind: 'info' });
+  { cmd: '/plan', label: 'Plan-First', desc: 'Switch to Plan-First mode (propose steps before edits)', run: () => {
+    appState.chatMode = 'plan';
+    pushToast({ text: 'Plan-First mode active.', kind: 'info' });
     setPersonaLine('Plan-First active — I will lay out concrete steps before editing.');
+    renderApp();
   } },
+  { cmd: '/build', label: 'Build mode', desc: 'Switch to Build mode (execute changes directly)', run: () => {
+    appState.chatMode = 'build';
+    pushToast({ text: 'Build mode active.', kind: 'run' });
+    setPersonaLine('Build mode active — ready to edit and verify directly.');
+    renderApp();
+  } },
+  { cmd: '/compact', label: 'Compact context', desc: 'Summarize earlier turns to free context window headroom', run: () => Beta.runCompactContext(getBetaCtx()) },
   { cmd: '/private', label: 'Toggle Private', desc: 'Lock exchange to local Strata GPU only', run: () => togglePrivateMode() },
   { cmd: '/voice', label: 'Voice Control', desc: 'Toggle hands-free spoken commands & live talk', run: () => toggleLiveTalk() },
   { cmd: '/stop', label: 'Stop / Barge-in', desc: 'Interrupt current speech or active run', run: () => bargeInStop() },
@@ -2965,6 +2591,8 @@ const SLASH_COMMANDS = [
 ];
 
 const DEGRADED_PRESETS = {
+  sse: { id: 'sse', kind: 'warn', title: 'Live stream reconnecting…', detail: 'SSE channel interrupted — retrying automatically with backoff.' },
+  auth401: { id: 'auth401', kind: 'need', title: 'Session expired (401)', detail: 'Authelia token expired — sign in again to resume approvals and live sync.' },
   stt: { id: 'stt', kind: 'warn', title: 'STT fallback · Browser mic', detail: 'Kyutai GPU node unreachable — fell back cleanly to browser speech.' },
   tts: { id: 'tts', kind: 'warn', title: 'TTS fallback · Local voice', detail: 'ElevenLabs quota low — speaking with local Piper voice.' },
   autoplay: { id: 'autoplay', kind: 'info', title: 'Audio paused · Tap to enable', detail: 'Browser blocked autoplay; tap once to unlock spoken replies.' },
@@ -3003,16 +2631,34 @@ function syncRunTimerForState(state, activity = null) {
   const isBusy = state === 'working' || state === 'thinking';
   if (isBusy) {
     if (!appState.runStartedAt) appState.runStartedAt = Date.now();
-    appState.runActivity = activity || (state === 'working' ? 'Running host checks' : 'Weighing options');
+    appState.runHeartbeatAt = Date.now();
+    appState.runStalled = false;
+    appState.runActivity = activity || (state === 'working' ? 'Running layout & contrast checks' : 'Weighing options');
     if (!runElapsedTimer) {
       runElapsedTimer = setInterval(() => {
         if (!appState.runStartedAt) return;
-        const txt = `${appState.runActivity}… ${formatElapsed(Date.now() - appState.runStartedAt)}`;
+        const elapsedMs = Date.now() - appState.runStartedAt;
+        if (!appState.runStalled) {
+          // Advance simulated heartbeat & tool step gently every 4s
+          if (Math.floor(elapsedMs / 1000) % 4 === 0) {
+            appState.runHeartbeatAt = Date.now();
+            appState.runStepIdx = (appState.runStepIdx + 1) % appState.runSteps.length;
+            const step = appState.runSteps[appState.runStepIdx];
+            if (step) {
+              document.querySelectorAll('[data-run-step-label]').forEach((el) => { el.textContent = step.label; });
+            }
+          }
+        }
+        const txt = `${appState.runActivity}… ${formatElapsed(elapsedMs)}`;
         document.querySelectorAll('[data-run-elapsed]').forEach((el) => { el.textContent = txt; });
+        const hbSec = appState.runHeartbeatAt ? Math.max(0, Math.floor((Date.now() - appState.runHeartbeatAt) / 1000)) : 0;
+        document.querySelectorAll('[data-run-heartbeat]').forEach((el) => { el.textContent = `heartbeat ${hbSec}s ago`; });
       }, 1000);
     }
   } else {
     appState.runStartedAt = null;
+    appState.runHeartbeatAt = null;
+    appState.runStalled = false;
     appState.runActivity = '';
     if (runElapsedTimer) { clearInterval(runElapsedTimer); runElapsedTimer = null; }
   }
@@ -3118,8 +2764,10 @@ function buildToastStack() {
 
 function setDegradedNotice(presetKey) {
   appState.degradedNotice = presetKey ? (DEGRADED_PRESETS[presetKey] || null) : null;
+  if (presetKey === 'sse') appState.sseReconnectAttempt = 2;
   if (appState.degradedNotice) {
     setPersonaLine(`${appState.degradedNotice.title} — ${appState.degradedNotice.detail}`);
+    Beta.logActivity(appState, { kind: 'system', title: appState.degradedNotice.title, detail: appState.degradedNotice.detail });
   } else {
     setPersonaLine('All speech, voice, and local GPU paths healthy.');
   }
@@ -3127,36 +2775,15 @@ function setDegradedNotice(presetKey) {
 }
 
 function buildDegradedNoticeBar() {
-  const n = appState.degradedNotice;
-  if (!n) return null;
-  return h('div', { class: `degraded-notice-bar kind-${n.kind}`, 'data-degraded-notice': n.id, role: 'status' },
-    h('span', { class: 'u-dot need' }),
-    h('strong', { text: n.title }),
-    h('span', { class: 'degraded-notice-detail', text: n.detail }),
-    h('button', {
-      class: 'u-btn sm',
-      type: 'button',
-      text: 'Retry',
-      onclick: () => {
-        appState.degradedNotice = null;
-        pushToast({ text: 'Connection restored — primary voice path active.', kind: 'run', durationMs: 3600 });
-        renderApp();
-      },
-    }),
-    h('button', {
-      class: 'degraded-notice-dismiss',
-      type: 'button',
-      'aria-label': 'Dismiss degraded notice',
-      text: '×',
-      onclick: () => { appState.degradedNotice = null; renderApp(); },
-    }),
-  );
+  return Beta.buildEnhancedDegradedBar(getBetaCtx());
 }
 
 // Unified approval action with 5-second Undo toast everywhere (Home, Voice, Palette, Mobile)
 function approveNeedItem(item, sourceEl = null) {
   if (!item || item.done) return;
   item.done = true;
+  item.decision = 'approved';
+  Beta.logActivity(appState, { kind: 'approvals', title: `Approved: ${item.title}`, detail: item.meta, page: item.projectId ? 'projects' : 'home', projectId: item.projectId || null });
   const rem = appState.needs.filter((n) => !n.done).length;
   const nextState = rem === 0 ? 'idle' : 'needs-you';
   syncRunTimerForState(nextState);
@@ -3271,6 +2898,7 @@ function bargeInStop() {
   appState.liveTalkHeard = '';
   appState.dictating = false;
   appState.speakingMsgId = null;
+  appState.runStalled = false;
   appState.neonState = 'idle';
   syncRunTimerForState('idle');
   stage.setState('idle');
@@ -3589,6 +3217,7 @@ function cycleVoiceRoute(fromEl) {
 
 function togglePrivateMode(fromEl = null) {
   appState.privateMode = !appState.privateMode;
+  appState.selectedEngine = appState.privateMode ? 'local' : 'auto';
   const line = appState.privateMode
     ? 'Private mode on — local Strata GPU only, nothing sent to cloud.'
     : 'Private mode off — back to Auto routing.';
@@ -3598,12 +3227,26 @@ function togglePrivateMode(fromEl = null) {
   renderApp();
 }
 
-function addSampleAttachment() {
+function addSampleAttachment({ simulateError = false } = {}) {
+  if (simulateError) {
+    Beta.queueAttachmentWithProgress(getBetaCtx(), {
+      name: 'screen-recording-4k.mov',
+      kind: 'doc',
+      size: '38.4 MB',
+      simulateError: true,
+    });
+    return;
+  }
   const sample = SAMPLE_ATTACHMENTS[attachSeq % SAMPLE_ATTACHMENTS.length];
   attachSeq += 1;
-  appState.attachments.push({ id: `att-${attachSeq}`, ...sample });
-  pushToast({ text: `Attached ${sample.name} (${sample.size}).`, kind: 'info', durationMs: 2600 });
-  renderApp();
+  // Every 4th sample click demonstrates the upload error + Retry state
+  const triggerErr = attachSeq % 4 === 0;
+  Beta.queueAttachmentWithProgress(getBetaCtx(), {
+    name: triggerErr ? 'large-capture.mov' : sample.name,
+    kind: sample.kind,
+    size: triggerErr ? '32 MB' : sample.size,
+    simulateError: triggerErr,
+  });
 }
 
 function removeAttachment(id) {
@@ -3701,34 +3344,79 @@ function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = fal
   }
 
   const scope = getActiveScope();
-  const attachedNames = appState.attachments.map((a) => a.name);
+  const readyAttachments = appState.attachments.filter((a) => a.status !== 'error');
+  const attachedNames = readyAttachments.map((a) => a.name);
+  const attachedObjects = readyAttachments.map((a) => ({ ...a }));
   appState.attachments = [];
+
+  if (appState.simulateNextSendFail) {
+    appState.simulateNextSendFail = false;
+    appState.messages.push({
+      id: nextMsgId(),
+      role: 'me',
+      text,
+      attachments: attachedNames,
+      attachmentObjects: attachedObjects,
+      privateOnly: appState.privateMode,
+      failed: true,
+      failReason: 'Failed to deliver · SSE write timed out',
+    });
+    Beta.logActivity(appState, { kind: 'system', title: 'Message delivery failed', detail: `"${text.slice(0, 48)}" — awaiting Retry`, page: 'chat' });
+    pushToast({ text: 'Send failed — tap Retry send on the message bubble.', kind: 'need', durationMs: 4500 });
+    renderApp();
+    return;
+  }
 
   appState.messages.push({
     id: nextMsgId(),
     role: 'me',
     text,
     attachments: attachedNames,
+    attachmentObjects: attachedObjects,
     privateOnly: appState.privateMode,
   });
 
-  const engineLabel = appState.privateMode ? 'Private · Local GPU' : (fromVoiceControl ? 'Voice Control · v4 Turbo' : 'Auto · Neon');
+  appState.contextPct = Math.min(94, (appState.contextPct || 68) + 6);
+  const engMeta = Beta.getEngineMeta(appState.privateMode ? 'local' : appState.selectedEngine);
+  const engineLabel = fromVoiceControl ? 'Voice Control · v4 Turbo' : engMeta.label;
+  const modeTag = appState.chatMode === 'plan' ? 'Plan-First' : 'Build';
   const steerPrefix = isBusy ? 'Steered active run: ' : '';
-  const replyText = `${steerPrefix}Handled "${text}" in ${scope.label}${attachedNames.length ? ` with ${attachedNames.join(', ')}` : ''}.`;
-  appState.messages.push({
+  const replyText = `${steerPrefix}Handled "${text}" in ${scope.label} (${modeTag})${attachedNames.length ? ` with ${attachedNames.join(', ')}` : ''}.`;
+  const wantsCode = /\b(code|snippet|js|css|example|diff)\b/i.test(text);
+  const replyMsg = {
     id: nextMsgId(),
     role: 'neon',
     engine: engineLabel,
     privateOnly: appState.privateMode,
-    meta: `${scope.label} · ${appState.voiceMode === 'Muted' ? 'Muted' : 'Spoken head'}`,
+    meta: `${scope.label} · ${modeTag} · ${appState.voiceMode === 'Muted' ? 'Muted' : 'Spoken head'}`,
     text: replyText,
+    codeBlocks: wantsCode
+      ? [{
+          id: `cb-${Date.now()}`,
+          lang: 'js',
+          filename: 'example.mjs',
+          code: `// ${modeTag} mode · ${engineLabel}\nexport function checkScope() {\n  return { scope: "${scope.label}", ready: true };\n}`,
+        }]
+      : undefined,
     cards: {
       checked: [
-        `Scope: ${scope.label}`,
-        `Routing: ${engineLabel} · Output: ${appState.voiceMode}`,
+        `Scope: ${scope.label} · Mode: ${modeTag}`,
+        `Routing: ${engineLabel} · Context: ${appState.contextPct}%`,
       ],
     },
-  });
+  };
+  appState.messages.push(replyMsg);
+  Beta.logActivity(appState, { kind: 'runs', title: `Prompt in ${scope.label}`, detail: text.slice(0, 64), page: appState.page });
+
+  if (appState.page === 'workbench' || appState.page === 'projects' || appState.page === 'settings') {
+    appState.replyDrawerMessages.push(
+      { id: nextMsgId(), role: 'me', text, attachments: attachedNames, attachmentObjects: attachedObjects, privateOnly: appState.privateMode },
+      { ...replyMsg, id: nextMsgId() },
+    );
+    if (appState.page === 'workbench') {
+      appState.replyDrawerOpen = true;
+    }
+  }
 
   appState.ambientWhisperReply = appState.voiceMode === 'Muted'
     ? `Text reply (${scope.label}): ${replyText}`
@@ -3899,9 +3587,34 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
     );
   }
   appState.attachments.forEach((att) => {
+    const isErr = att.status === 'error';
+    const isUploading = att.status === 'uploading';
     metaStripItems.push(
-      h('span', { class: 'composer-attach-chip', 'data-attachment-chip': att.id },
-        h('span', { text: `📎 ${att.name}` }),
+      h('span', {
+        class: `composer-attach-chip ${isErr ? 'is-error' : ''} ${isUploading ? 'is-uploading' : ''}`.trim(),
+        'data-attachment-chip': att.id,
+        'data-attachment-status': att.status || 'ready',
+      },
+        att.kind === 'image' && !isErr
+          ? h('button', {
+              class: 'attach-thumb-btn',
+              type: 'button',
+              title: `Preview ${att.name}`,
+              onclick: () => { appState.lightboxAttachment = att; renderApp(); },
+            },
+              h('img', { src: att.previewUrl || Beta.makeSamplePreviewDataUrl(att.name), alt: att.name }),
+            )
+          : null,
+        h('span', { text: isErr ? `⚠ ${att.name} (${att.error})` : (isUploading ? `↑ ${att.name} ${att.progress}%` : `📎 ${att.name}`) }),
+        isUploading ? h('span', { class: 'attach-prog-bar' }, h('i', { style: { width: `${att.progress}%` } })) : null,
+        isErr
+          ? h('button', {
+              class: 'attach-retry-btn',
+              type: 'button',
+              text: 'Retry',
+              onclick: () => Beta.retryFailedAttachment(getBetaCtx(), att),
+            })
+          : null,
         h('button', {
           type: 'button',
           'aria-label': `Remove ${att.name}`,
@@ -3955,7 +3668,54 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
     ),
   );
 
-  return h('div', { class: `composer-shell ${compact ? 'compact' : ''}`.trim(), 'data-composer-shell': 'true' },
+  const handleFilesDropOrPaste = (files) => {
+    if (!files || !files.length) return;
+    Array.from(files).slice(0, 4).forEach((file) => {
+      const isImg = (file.type || '').startsWith('image/');
+      const tooBig = file.size > 25 * 1024 * 1024;
+      const previewUrl = isImg ? URL.createObjectURL(file) : null;
+      Beta.queueAttachmentWithProgress(getBetaCtx(), {
+        name: file.name || 'pasted-image.png',
+        kind: isImg ? 'image' : 'doc',
+        size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+        previewUrl,
+        simulateError: tooBig,
+      });
+    });
+  };
+
+  ta.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.files;
+    if (items && items.length) {
+      e.preventDefault();
+      handleFilesDropOrPaste(items);
+    }
+  });
+
+  return h('div', {
+    class: `composer-shell ${compact ? 'compact' : ''} ${appState.chatDragOver ? 'drag-over' : ''}`.trim(),
+    'data-composer-shell': 'true',
+    ondragover: (e) => {
+      e.preventDefault();
+      if (!appState.chatDragOver) {
+        appState.chatDragOver = true;
+        e.currentTarget.classList.add('drag-over');
+      }
+    },
+    ondragleave: (e) => {
+      if (e.currentTarget.contains(e.relatedTarget)) return;
+      appState.chatDragOver = false;
+      e.currentTarget.classList.remove('drag-over');
+    },
+    ondrop: (e) => {
+      e.preventDefault();
+      appState.chatDragOver = false;
+      e.currentTarget.classList.remove('drag-over');
+      if (e.dataTransfer?.files?.length) handleFilesDropOrPaste(e.dataTransfer.files);
+      else addSampleAttachment();
+    },
+  },
+    h('div', { class: 'composer-drop-hint', 'aria-hidden': 'true', text: 'Drop images, logs, or docs to attach' }),
     slashMenu,
     metaStripItems.length ? h('div', { class: 'composer-meta-strip' }, metaStripItems) : null,
     h('div', { class: `composer-field ${appState.dictating ? 'dictating' : ''} ${appState.privateMode ? 'private' : ''}`.trim(), 'data-composer-field': 'true' },
@@ -4067,59 +3827,76 @@ function buildAmbientWhisperDock({ isSubPage = false, presenceMode = getPresence
       ),
     ),
     appState.ambientWhisperReply
-      ? h('div', { class: 'ambient-whisper-note visible neon-persona-text', text: appState.ambientWhisperReply })
+      ? h('div', { class: 'ambient-whisper-note visible neon-persona-text' },
+          h('span', { text: appState.ambientWhisperReply }),
+          isSubPage
+            ? h('button', {
+                class: 'msg-action-btn',
+                type: 'button',
+                style: { marginLeft: '8px' },
+                'data-open-reply-drawer': 'true',
+                text: appState.replyDrawerOpen ? 'Hide drawer' : 'Reply drawer ↗',
+                onclick: () => { appState.replyDrawerOpen = !appState.replyDrawerOpen; renderApp(); },
+              })
+            : null,
+        )
       : null,
   );
 }
 
 function buildCompactThreadStrip() {
-  return h('div', { class: 'ambient-thread-strip', role: 'tablist', 'aria-label': 'Chat threads' },
-    h('div', { class: 'ambient-thread-pills' },
-      appState.threads.map((th) => {
-        const isActive = appState.activeThread === th.id;
-        return h('button', {
-          class: `ambient-thread-pill ${isActive ? 'on' : ''}`.trim(),
-          type: 'button',
-          role: 'tab',
-          'aria-selected': isActive ? 'true' : 'false',
-          onclick: (e) => {
-            appState.activeThread = th.id;
-            appState.messages = th.messages;
-            reactTo(e.currentTarget, 'inspect', `Switched to "${th.title}".`);
-            renderApp();
+  const visible = Beta.getFilteredThreads(appState);
+  const filters = ['all', 'unread', 'pinned', 'archived'];
+  return h('div', { class: 'ambient-thread-strip-wrap' },
+    h('div', { class: 'ambient-thread-strip', role: 'tablist', 'aria-label': 'Chat threads' },
+      h('div', { class: 'ambient-thread-pills' },
+        visible.map((th) => {
+          const isActive = appState.activeThread === th.id;
+          return h('button', {
+            class: `ambient-thread-pill ${isActive ? 'on' : ''}`.trim(),
+            type: 'button',
+            role: 'tab',
+            'aria-selected': isActive ? 'true' : 'false',
+            'data-thread-pill': th.id,
+            onclick: (e) => {
+              Beta.selectThread(getBetaCtx(), th);
+              reactTo(e.currentTarget, 'inspect', `Switched to "${th.title}".`);
+            },
           },
+            h('span', { class: `u-dot ${th.kind === 'need' ? 'need' : 'run'}` }),
+            th.pinned ? h('span', { text: '📌' }) : null,
+            h('span', { text: th.title }),
+            th.unread > 0 ? h('span', { class: 'thread-unread-badge', text: String(th.unread) }) : null,
+          );
+        }),
+      ),
+      h('button', {
+        class: 'card-action-btn ambient-thread-manage',
+        type: 'button',
+        title: 'Filter / manage threads',
+        'data-thread-manage-btn': 'true',
+        text: appState.threadFilter === 'all' ? '⚙' : appState.threadFilter,
+        onclick: () => {
+          appState.threadManageOpen = !appState.threadManageOpen;
+          renderApp();
         },
-          h('span', { class: `u-dot ${th.kind === 'need' ? 'need' : 'run'}` }),
-          h('span', { text: th.title }),
-        );
+      }),
+      h('button', {
+        class: 'card-action-btn ambient-thread-new',
+        type: 'button',
+        title: 'Start a fresh thread',
+        text: '+ New',
+        onclick: () => startFreshThread(),
       }),
     ),
-    h('button', {
-      class: 'card-action-btn ambient-thread-new',
-      type: 'button',
-      title: 'Start a fresh thread',
-      text: '+ New',
-      onclick: (e) => {
-        const idx = appState.threads.length + 1;
-        const id = `t-new-${idx}`;
-        const fresh = {
-          id,
-          title: `Quick Chat ${idx}`,
-          preview: 'Fresh thread ready for your prompt.',
-          time: 'Just now',
-          badge: 'New',
-          kind: 'run',
-          messages: [
-            { role: 'neon', meta: 'New thread', text: 'Fresh thread open. What are we tackling?' },
-          ],
-        };
-        appState.threads.unshift(fresh);
-        appState.activeThread = id;
-        appState.messages = fresh.messages;
-        reactTo(e.currentTarget, 'present', 'Opened a fresh chat thread.');
-        renderApp();
-      },
-    }),
+    appState.threadManageOpen
+      ? h('div', { class: 'thread-manage-popover', 'data-thread-manage-popover': 'true' },
+          Beta.buildThreadHygieneList(getBetaCtx(), {
+            compact: true,
+            onSelect: () => { appState.threadManageOpen = false; renderApp(); },
+          }),
+        )
+      : null,
   );
 }
 
@@ -4218,9 +3995,12 @@ function renderAmbientDesktop() {
     ),
     h('nav', { class: 'ambient-nav-pills', 'aria-label': 'Ambient navigation' },
       PAGES.map((p) => {
+        const unreadTotal = Beta.getUnreadThreadTotal(appState);
         const badge = p.id === 'home'
           ? (pendingCount > 0 ? { text: String(pendingCount), need: true } : null)
-          : (p.badge ? { text: p.badge, need: false } : null);
+          : (p.id === 'chat'
+              ? (unreadTotal > 0 ? { text: String(unreadTotal), need: false } : null)
+              : (p.badge ? { text: p.badge, need: false } : null));
         const activeNavPage = appState.pendingPage || appState.page;
         return h('button', {
           class: `ambient-nav-tab ${activeNavPage === p.id ? 'on' : ''}`,
@@ -4235,6 +4015,7 @@ function renderAmbientDesktop() {
       }),
     ),
     h('div', { class: 'ambient-bar-right' },
+      Beta.buildSplitPresetsPill(getBetaCtx()),
       h('button', {
         class: `ambient-presence-toggle ${isAvatarMode ? 'in-room' : 'voice-only'}`.trim(),
         type: 'button',
@@ -4261,6 +4042,15 @@ function renderAmbientDesktop() {
           : h('span', { text: info.label }),
       ),
       h('button', {
+        class: `ambient-help-btn ${appState.activityDrawerOpen ? 'on' : ''}`.trim(),
+        type: 'button',
+        'data-activity-btn': 'true',
+        title: 'Recent Activity audit drawer',
+        'aria-label': 'Recent Activity',
+        text: '◷',
+        onclick: () => { appState.activityDrawerOpen = !appState.activityDrawerOpen; renderApp(); },
+      }),
+      h('button', {
         class: 'ambient-help-btn',
         type: 'button',
         'data-shortcuts-btn': 'true',
@@ -4269,10 +4059,12 @@ function renderAmbientDesktop() {
         text: '?',
         onclick: () => openShortcutSheet(),
       }),
+      Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: false }),
     ),
   );
 
   const voiceControlBar = buildVoiceControlBar({ mobile: false });
+  const liveRunBar = Beta.buildLiveRunBar(getBetaCtx(), { mobile: false });
   const degradedBar = buildDegradedNoticeBar();
 
   const homeCustomizeBtn = h('button', {
@@ -4283,12 +4075,13 @@ function renderAmbientDesktop() {
     onclick: () => { appState.homeCustomizeOpen = !appState.homeCustomizeOpen; renderApp(); },
   });
 
+  const splitStyle = { '--ambient-left-pct': `${appState.desktopSplitPct || 36.5}%` };
   let body;
   if (isHome && !appState.expandedCard) {
     if (isAvatarMode) {
-      // Avatar-Present Home: asymmetric left single-column card stack + right open Neon Tech Sanctuary
+      // Avatar-Present Home: resizable left single-column card stack + draggable divider + right Tech Sanctuary
       body = h('div', { class: 'ambient-home-world presence-avatar' },
-        h('div', { class: 'ambient-room-split home-split' },
+        h('div', { class: 'ambient-room-split home-split', style: splitStyle },
           h('div', { class: 'ambient-left-deck' },
             h('div', { class: 'ambient-home-head' },
               h('div', { class: 'ambient-home-head-left' },
@@ -4298,16 +4091,18 @@ function renderAmbientDesktop() {
               homeCustomizeBtn,
             ),
             buildHomeCustomizePopover(),
+            Beta.buildFirstRunOnboarding(getBetaCtx(), { mobile: false }),
             buildVoiceCatchupBar(),
             h('div', { class: 'ambient-compact-cards' },
               ...buildEnabledHomeCards(),
             ),
           ),
+          Beta.buildDraggableSplitDivider(getBetaCtx()),
           buildLivingRoomPanel({ includeDock: true, compact: false }),
         ),
       );
     } else {
-      // Manual Voice-Work Home: 100% full-bleed bento cards + live Voice bar
+      // Full-width Home (Neon hidden): 100% full-bleed bento cards + live whisper dock
       body = h('div', { class: 'ambient-home-world presence-voice' },
         h('div', { class: 'ambient-home-head' },
           h('div', { class: 'ambient-home-head-left' },
@@ -4317,6 +4112,7 @@ function renderAmbientDesktop() {
           homeCustomizeBtn,
         ),
         buildHomeCustomizePopover(),
+        Beta.buildFirstRunOnboarding(getBetaCtx(), { mobile: false }),
         buildVoiceCatchupBar(),
         h('div', { class: 'ambient-bento-grid' },
           ...buildEnabledHomeCards(),
@@ -4344,8 +4140,9 @@ function renderAmbientDesktop() {
         ),
       ),
       isAvatarMode
-        ? h('div', { class: 'ambient-room-split work-summon' },
+        ? h('div', { class: 'ambient-room-split work-summon', style: splitStyle },
             focusContent,
+            Beta.buildDraggableSplitDivider(getBetaCtx()),
             buildLivingRoomPanel({ includeDock: false, compact: true }),
           )
         : focusContent,
@@ -4353,13 +4150,14 @@ function renderAmbientDesktop() {
     );
   } else if (isChat) {
     if (isAvatarMode) {
-      // Avatar-Present Chat (default): asymmetric chat on the left (~37%) + Neon's open living room on the right (~63%)
+      // Avatar-Present Chat (default): resizable chat on the left + draggable divider + Neon's room on the right
       body = h('div', { class: 'ambient-chat-world presence-avatar' },
-        h('div', { class: 'ambient-room-split chat-split' },
+        h('div', { class: 'ambient-room-split chat-split', style: splitStyle },
           h('div', { class: 'ambient-left-deck chat-deck' },
             buildCompactThreadStrip(),
             h('div', { class: 'ambient-chat-card-host' }, buildChatPage({ singleColumn: true })),
           ),
+          Beta.buildDraggableSplitDivider(getBetaCtx()),
           buildLivingRoomPanel({ includeDock: false, compact: false }),
         ),
       );
@@ -4380,7 +4178,7 @@ function renderAmbientDesktop() {
     const subMeta = {
       projects: { title: 'Projects', sub: '1 building · 1 waiting on your tap · live plans synced' },
       workbench: { title: 'Workbench', sub: 'Previews, Mockups, Dev Environments, GenOffice (Writing & Grading), Finance & Host Terminals' },
-      settings: { title: 'Settings', sub: 'One palette and voice config across every screen' },
+      settings: { title: 'Settings', sub: 'All 7 workspace settings tabs · unified across desktop and mobile' },
     }[appState.page] || { title: 'Neon', sub: '' };
 
     const pageView = appState.page === 'projects' ? buildProjectsPage()
@@ -4395,8 +4193,9 @@ function renderAmbientDesktop() {
         ),
       ),
       isAvatarMode
-        ? h('div', { class: 'ambient-room-split work-summon' },
+        ? h('div', { class: 'ambient-room-split work-summon', style: splitStyle },
             h('div', { class: 'ambient-sub-cards' }, pageView),
+            Beta.buildDraggableSplitDivider(getBetaCtx()),
             buildLivingRoomPanel({ includeDock: false, compact: true }),
           )
         : h('div', { class: 'ambient-sub-cards' }, pageView),
@@ -4411,7 +4210,7 @@ function renderAmbientDesktop() {
     'data-presence-mode': presenceMode,
     'data-portal-status': appState.portalStatus,
     'data-offscreen': isOffscreen ? 'true' : 'false',
-  }, cmdBar, voiceControlBar, degradedBar, body, worldLayer, edgeAura);
+  }, cmdBar, voiceControlBar, liveRunBar, degradedBar, body, worldLayer, edgeAura);
   return {
     root,
     mountInfo: {
@@ -4574,35 +4373,73 @@ function getMobileDirectorCue() {
 // Spacious single-focus Mobile Home body (ONE spotlight card at a time, never 5 stacked cards!)
 function buildMobileHomeBody({ compactTabs = false } = {}) {
   const pending = appState.needs.filter((n) => !n.done);
-  const tabs = [
-    { id: 'now', label: 'Now', badge: pending.length > 0 ? String(pending.length) : null },
-    { id: 'today', label: 'Today' },
-    { id: 'inflight', label: 'In flight' },
-    { id: 'lab', label: 'Lab' },
+  const allTabs = [
+    { id: 'now',      cardKey: 'needs',    label: 'Now',       badge: pending.length > 0 ? String(pending.length) : null },
+    { id: 'today',    cardKey: 'today',    label: 'Today' },
+    { id: 'inflight', cardKey: 'inflight', label: 'In flight' },
+    { id: 'goals',    cardKey: 'goals',    label: 'Goals' },
+    { id: 'money',    cardKey: 'money',    label: 'Money' },
+    { id: 'done',     cardKey: 'done',     label: 'Shipped' },
+    { id: 'lab',      cardKey: 'lab',      label: 'Lab' },
   ];
+  const tabs = allTabs.filter((t) => appState.homeCards[t.cardKey] !== false);
+  const safeTabs = tabs.length ? tabs : [allTabs[0]];
+  if (!safeTabs.some((t) => t.id === appState.mobileHomeTab)) {
+    appState.mobileHomeTab = safeTabs[0].id;
+  }
 
-  const segRow = h('div', { class: 'mob-seg-pills', role: 'tablist', 'aria-label': 'Home focus' },
-    tabs.map((t) =>
-      h('button', {
-        class: `mob-seg-btn ${appState.mobileHomeTab === t.id ? 'on' : ''}`,
-        type: 'button',
-        onclick: () => {
-          appState.mobileHomeTab = t.id;
-          stage.directTo(0, 0.3, 'present');
-          renderApp();
+  const segRow = h('div', { class: 'mob-home-tabs-bar' },
+    h('div', { class: 'mob-seg-pills scrollable', role: 'tablist', 'aria-label': 'Home focus' },
+      safeTabs.map((t) =>
+        h('button', {
+          class: `mob-seg-btn ${appState.mobileHomeTab === t.id ? 'on' : ''}`,
+          type: 'button',
+          'data-mob-home-tab': t.id,
+          onclick: () => {
+            appState.mobileHomeTab = t.id;
+            stage.directTo(0, 0.3, 'present');
+            renderApp();
+          },
         },
-      },
-        h('span', { text: t.label }),
-        t.badge ? h('span', { class: 'badge-num', text: t.badge }) : null,
+          h('span', { text: t.label }),
+          t.badge ? h('span', { class: 'badge-num', text: t.badge }) : null,
+        ),
       ),
     ),
+    h('button', {
+      class: `mob-home-cust-btn ${appState.mobileHomeCustomizeOpen ? 'on' : ''}`.trim(),
+      type: 'button',
+      'data-mob-home-customize': 'true',
+      title: 'Customize Home cards',
+      text: appState.mobileHomeCustomizeOpen ? 'Done' : '⚙',
+      onclick: () => { appState.mobileHomeCustomizeOpen = !appState.mobileHomeCustomizeOpen; renderApp(); },
+    }),
   );
+
+  const custPanel = appState.mobileHomeCustomizeOpen
+    ? h('div', { class: 'home-customize-popover mob', 'data-mob-customize-panel': 'true' },
+        allTabs.map((t) =>
+          h('label', { class: 'home-cust-item' },
+            h('input', {
+              type: 'checkbox',
+              checked: appState.homeCards[t.cardKey] !== false ? 'checked' : null,
+              onchange: (e) => {
+                appState.homeCards[t.cardKey] = e.target.checked;
+                renderApp();
+              },
+            }),
+            h('span', { text: t.label }),
+          ),
+        ),
+      )
+    : null;
 
   let spotlight;
   if (appState.mobileHomeTab === 'now') {
     if (pending.length > 0) {
       const idx = appState.mobileNeedIdx % pending.length;
       const item = pending[idx];
+      const mobInspectOpen = Boolean(appState.expandedRows[`mob-need:${item.id}`]);
       spotlight = h('section', { class: 'mob-spot-card' },
         h('div', { class: 'mob-spot-kicker' },
           h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } },
@@ -4613,20 +4450,51 @@ function buildMobileHomeBody({ compactTabs = false } = {}) {
         ),
         h('h2', { class: 'mob-spot-title', text: item.title }),
         h('p', { class: 'mob-spot-sub', text: item.meta }),
+        mobInspectOpen && item.inspectContent
+          ? Beta.buildDiffOrCommandBlock(getBetaCtx(), {
+              title: item.inspectTitle || 'Inspect',
+              type: item.inspectType || 'command',
+              content: item.inspectContent,
+            })
+          : null,
         h('div', { class: 'mob-spot-actions' },
           h('button', {
             class: 'u-btn need',
             type: 'button',
-            text: 'Approve',
+            'data-approve-need': item.id,
+            text: item.category === 'watch' ? 'Retry' : 'Approve',
             onclick: (e) => {
               approveNeedItem(item, e.currentTarget);
             },
           }),
+          h('button', {
+            class: 'u-btn sm',
+            type: 'button',
+            'data-deny-need': item.id,
+            text: 'Deny',
+            onclick: (e) => Beta.denyNeedItem(getBetaCtx(), item, e.currentTarget),
+          }),
+          h('button', {
+            class: 'u-btn sm',
+            type: 'button',
+            'data-snooze-need': item.id,
+            text: 'Snooze',
+            onclick: (e) => Beta.snoozeNeedItem(getBetaCtx(), item, e.currentTarget),
+          }),
+          item.inspectContent
+            ? h('button', {
+                class: `u-btn sm ${mobInspectOpen ? 'pri' : ''}`.trim(),
+                type: 'button',
+                'data-inspect-need': item.id,
+                text: mobInspectOpen ? 'Hide diff' : 'Inspect',
+                onclick: () => { toggleRowExpanded(`mob-need:${item.id}`); renderApp(); },
+              })
+            : null,
           pending.length > 1
             ? h('button', {
-                class: 'u-btn',
+                class: 'u-btn sm',
                 type: 'button',
-                text: 'Next item ›',
+                text: 'Next ›',
                 onclick: () => {
                   appState.mobileNeedIdx = (idx + 1) % pending.length;
                   stage.directTo(0.25, 0.28, 'inspect');
@@ -4763,6 +4631,8 @@ function buildMobileHomeBody({ compactTabs = false } = {}) {
         ),
       ),
     );
+  } else if (appState.mobileHomeTab === 'goals' || appState.mobileHomeTab === 'money' || appState.mobileHomeTab === 'done') {
+    spotlight = Beta.buildMobileExtraHomeTab(getBetaCtx(), appState.mobileHomeTab);
   } else {
     const meters = [
       { name: 'Host CPU', val: '24%', pct: 24 },
@@ -4792,7 +4662,7 @@ function buildMobileHomeBody({ compactTabs = false } = {}) {
     );
   }
 
-  return h('div', { class: 'mob-content' }, compactTabs ? null : segRow, buildVoiceCatchupBar(), spotlight, compactTabs ? segRow : null);
+  return h('div', { class: 'mob-content' }, compactTabs ? null : segRow, custPanel, Beta.buildFirstRunOnboarding(getBetaCtx(), { mobile: true }), buildVoiceCatchupBar(), spotlight, compactTabs ? segRow : null);
 }
 
 // Spacious full-bleed Mobile Chat
@@ -4846,307 +4716,29 @@ function buildMobileChatBody({ onFocusInput = null } = {}) {
     }),
   );
 
-  const wrap = h('div', { class: 'mob-chat-shell' }, feed, quickStrip, composer);
+  const wrap = h('div', { class: 'mob-chat-shell' },
+    Beta.buildMobileChatTopBar(getBetaCtx()),
+    Beta.buildChatControlsBar(getBetaCtx(), { mobile: true }),
+    feed,
+    quickStrip,
+    composer,
+  );
   return { el: wrap, scrollEl: feed };
 }
 
-// Spacious single-project Mobile Projects (picker pill instead of stacked master+detail!)
+// Spacious single-project Mobile Projects (full Plan / Chat / Checklist / Branch Job / Settings tabs)
 function buildMobileProjectsBody() {
-  const current = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
-  const doneCount = current.steps.filter((s) => s.done).length;
-  const curKind = current.status === 'needs' ? 'need' : (current.status === 'building' ? 'run' : current.status);
-
-  const head = h('div', { class: 'mob-proj-head' },
-    h('button', {
-      class: 'mob-proj-picker-btn',
-      type: 'button',
-      onclick: () => {
-        appState.mobileProjectPickerOpen = !appState.mobileProjectPickerOpen;
-        stage.directTo(0, 0.2, 'present');
-        renderApp();
-      },
-    },
-      h('span', { class: `u-dot ${curKind}` }),
-      h('span', { text: current.name }),
-      h('span', { style: { color: 'var(--muted)', fontSize: '0.78rem' }, text: appState.mobileProjectPickerOpen ? '▴' : '▾' }),
-    ),
-    h('span', { class: `u-pill ${curKind}`, text: current.statusLabel }),
-    h('span', { class: 'u-pill', style: { marginLeft: 'auto' }, text: `${doneCount}/${current.steps.length}` }),
-  );
-
-  const dropdown = appState.mobileProjectPickerOpen
-    ? h('div', { class: 'mob-proj-dropdown' },
-        appState.projects.map((p) => {
-          const pk = p.status === 'needs' ? 'need' : (p.status === 'building' ? 'run' : p.status);
-          return h('div', {
-            class: 'mob-clean-row',
-            style: p.id === current.id ? { borderColor: 'var(--border-hi)', background: 'rgba(255,255,255,0.07)' } : null,
-            onclick: () => {
-              appState.activeProject = p.id;
-              appState.mobileProjectPickerOpen = false;
-              stage.directTo(0, 0.28, p.status === 'needs' ? 'alert' : 'present');
-              renderApp();
-            },
-          },
-            h('span', { class: `u-dot ${pk}` }),
-            h('div', { class: 'mob-clean-row-main' },
-              h('div', { class: 'mob-clean-row-title', text: p.name }),
-              h('div', { class: 'mob-clean-row-sub', text: p.branch }),
-            ),
-            h('span', { class: `u-pill ${pk}`, text: p.statusLabel }),
-          );
-        }),
-      )
-    : null;
-
-  const body = h('div', { class: 'mob-content' },
-    head,
-    dropdown,
-    h('p', { class: 'mob-spot-sub', style: { padding: '0 2px' }, text: current.summary }),
-    h('div', { class: 'mob-list-clean' },
-      current.steps.map((step) =>
-        h('div', {
-          class: `mob-step-item ${step.done ? 'done' : ''} ${step.active && !step.done ? 'active' : ''}`,
-          onclick: () => {
-            step.done = !step.done;
-            stage.directTo(0, 0.28, step.done ? 'approve' : 'inspect');
-            renderApp();
-          },
-        },
-          h('span', { class: 'step-chk', text: step.done ? '✓' : '' }),
-          h('span', { class: 'step-txt', style: { flex: 1, fontSize: '0.86rem', lineHeight: 1.4 }, text: step.text }),
-        ),
-      ),
-    ),
-    h('div', { class: 'mob-spot-actions', style: { paddingTop: '4px' } },
-      h('button', {
-        class: 'u-btn pri',
-        type: 'button',
-        text: 'Open Terminal',
-        onclick: () => {
-          appState.activeWorkbench = 'terminal';
-          setPage('workbench');
-        },
-      }),
-      h('button', {
-        class: 'u-btn',
-        type: 'button',
-        text: 'Ask Neon about this',
-        onclick: () => {
-          appState.messages.push({ role: 'me', text: `What's next on ${current.name}?` });
-          const next = current.steps.find((s) => !s.done);
-          appState.messages.push({ role: 'neon', meta: 'Project guide', text: next ? `Next open step on ${current.name}: ${next.text}.` : `${current.name} has all steps checked off.` });
-          setPage('chat');
-        },
-      }),
-    ),
-  );
-
-  return { el: body, scrollEl: body };
+  return Beta.buildMobileFullProjectsBody(getBetaCtx());
 }
 
-// Spacious Mobile Workbench (1 row pill switcher + 1 clean workspace card)
+// Spacious Mobile Workbench (unified tabs + host switcher + terminal modifier & copy/capture sheet)
 function buildMobileWorkbenchBody() {
-  const apps = [
-    { id: 'office',   label: 'Office',   note: 'GenOffice KasmVNC stream · Nextcloud ~/Writing mounted cleanly.' },
-    { id: 'writing',  label: 'Writing',  note: 'Native writing & grading workspace inheriting unified Neon tokens.' },
-    { id: 'money',    label: 'Money',    note: 'Embedded finance view inside the same calm mobile shell.' },
-    { id: 'terminal', label: 'Terminal', note: 'Direct host shell without mismatched slate chrome.' },
-  ];
-  const active = apps.find((a) => a.id === appState.activeWorkbench) || apps[0];
-
-  const pills = h('div', { class: 'mob-seg-pills' },
-    apps.map((a) =>
-      h('button', {
-        class: `mob-seg-btn ${active.id === a.id ? 'on' : ''}`,
-        type: 'button',
-        text: a.label,
-        onclick: () => {
-          appState.activeWorkbench = a.id;
-          stage.directTo(0, 0.25, 'work');
-          renderApp();
-        },
-      }),
-    ),
-  );
-
-  const card = h('section', { class: 'mob-spot-card' },
-    h('div', { class: 'mob-spot-kicker' },
-      h('span', { text: active.label }),
-      h('span', { class: 'u-pill accent', text: 'Unified frame' }),
-    ),
-    h('p', { class: 'mob-spot-sub', text: active.note }),
-    active.id === 'terminal'
-      ? h('pre', {
-          style: {
-            margin: 0,
-            padding: '12px',
-            borderRadius: '12px',
-            background: 'rgba(0,0,0,0.36)',
-            border: '1px solid var(--border)',
-            fontFamily: 'var(--font-mono)',
-            fontSize: '0.78rem',
-            lineHeight: 1.5,
-            overflowX: 'auto',
-          },
-          text: 'neon@host:~/neon$ systemctl is-active neon1.service\nactive\nneon@host:~/neon$ # Spacious mobile shell, Neon ready above.',
-        })
-      : h('div', { class: 'mob-clean-row' },
-          h('div', { class: 'mob-clean-row-main' },
-            h('div', { class: 'mob-clean-row-title', text: `${active.label} full-width viewport` }),
-            h('div', { class: 'mob-clean-row-sub', text: 'No boxed double-headers or desktop sidebars fighting for thumb space.' }),
-          ),
-        ),
-  );
-
-  const body = h('div', { class: 'mob-content' }, pills, card);
-  return { el: body, scrollEl: body };
+  return Beta.buildMobileUnifiedWorkbenchBody(getBetaCtx());
 }
 
-// Spacious Mobile Settings (one clean group at a time)
+// Spacious Mobile Settings (all 7 real Settings tabs)
 function buildMobileSettingsBody() {
-  const tabs = [
-    { id: 'avatar', label: '3D & Theme' },
-    { id: 'voice', label: 'Voice' },
-    { id: 'engines', label: 'Engines' },
-  ];
-
-  const pills = h('div', { class: 'mob-seg-pills' },
-    tabs.map((t) =>
-      h('button', {
-        class: `mob-seg-btn ${appState.mobileSettingsTab === t.id ? 'on' : ''}`,
-        type: 'button',
-        text: t.label,
-        onclick: () => {
-          appState.mobileSettingsTab = t.id;
-          stage.directTo(0, 0.25, 'inspect');
-          renderApp();
-        },
-      }),
-    ),
-  );
-
-  let card;
-  if (appState.mobileSettingsTab === 'avatar') {
-    const modelLabels = {
-      ambientPortal: 'Neon Portal & Idle (v39/v44/v47)',
-      mixamo65: 'Mixamo65 Actions Rig',
-      v72: 'v72 Thinking Rig',
-      '2d': '2D Fallback Sprite',
-    };
-    const cycleRig = () => {
-      const order = ['ambientPortal', 'mixamo65', 'v72'];
-      const next = order[(order.indexOf(appState.model) + 1) % order.length];
-      setModel(next, true);
-    };
-    card = h('section', { class: 'mob-spot-card' },
-      h('div', { class: 'mob-spot-kicker' },
-        h('span', { text: '3D Neon & Portal' }),
-        h('span', { class: 'u-pill accent', text: AMBIENT_INFO.short }),
-      ),
-      h('div', { class: 'mob-list-clean' },
-        h('div', { class: 'mob-clean-row', onclick: () => togglePortalPresence() },
-          h('div', { class: 'mob-clean-row-main' },
-            h('div', { class: 'mob-clean-row-title', text: 'Portal Entrance & Exit' }),
-            h('div', { class: 'mob-clean-row-sub', text: appState.portalStatus === 'gone' ? 'Tap to arrive via v39 Portal Entrance' : 'Tap to step out via v44 Straight Exit' }),
-          ),
-          h('span', { class: 'u-pill accent', text: appState.portalStatus === 'gone' ? 'Enter' : 'Exit' }),
-        ),
-        h('div', { class: 'mob-clean-row', onclick: cycleRig },
-          h('div', { class: 'mob-clean-row-main' },
-            h('div', { class: 'mob-clean-row-title', text: '3D Rig Model' }),
-            h('div', { class: 'mob-clean-row-sub', text: modelLabels[appState.model] || '3D Rig' }),
-          ),
-          h('span', { class: 'u-pill accent', text: 'Switch' }),
-        ),
-        h('div', { class: 'mob-clean-row', onclick: () => setModel(appState.model === '2d' ? 'ambientPortal' : '2d', true) },
-          h('div', { class: 'mob-clean-row-main' },
-            h('div', { class: 'mob-clean-row-title', text: 'Low-Power 2D Fallback' }),
-            h('div', { class: 'mob-clean-row-sub', text: 'Zero WebGL load for battery saver mode' }),
-          ),
-          h('span', { class: `u-pill ${appState.model === '2d' ? 'run' : ''}`, text: appState.model === '2d' ? 'On' : 'Off' }),
-        ),
-      ),
-    );
-  } else if (appState.mobileSettingsTab === 'voice') {
-    card = h('section', { class: 'mob-spot-card' },
-      h('div', { class: 'mob-spot-kicker' },
-        h('span', { text: 'Voice Pipeline' }),
-        h('span', { class: 'u-pill run', text: 'Fast path' }),
-      ),
-      h('div', { class: 'mob-list-clean' },
-        h('div', {
-          class: 'mob-clean-row',
-          onclick: () => {
-            const modes = ['Headphones', 'Always', 'Muted'];
-            appState.voiceMode = modes[(modes.indexOf(appState.voiceMode) + 1) % modes.length];
-            stage.directTo(0, 0.25, 'poke');
-            setPersonaLine(`Spoken replies switched to ${appState.voiceMode}.`);
-            renderApp();
-          },
-        },
-          h('div', { class: 'mob-clean-row-main' },
-            h('div', { class: 'mob-clean-row-title', text: 'Spoken Replies' }),
-            h('div', { class: 'mob-clean-row-sub', text: `ElevenLabs v4 Turbo · ${appState.voiceMode} mode` }),
-          ),
-          h('span', { class: `u-pill ${appState.voiceMode === 'Muted' ? 'paused' : 'run'}`, text: appState.voiceMode }),
-        ),
-        h('div', {
-          class: 'mob-clean-row',
-          onclick: () => {
-            const ms = 244 + Math.floor(Math.random() * 24);
-            appState.sttCheckNote = `Pinged · ${ms} ms`;
-            stage.directTo(0, 0.25, 'approve');
-            setPersonaLine(`Kyutai 1B streaming STT pinged at ${ms} ms.`);
-            renderApp();
-          },
-        },
-          h('div', { class: 'mob-clean-row-main' },
-            h('div', { class: 'mob-clean-row-title', text: 'Streaming STT' }),
-            h('div', { class: 'mob-clean-row-sub', text: appState.sttCheckNote ? `Kyutai 1B · ${appState.sttCheckNote}` : 'Kyutai 1B on GPU node · 257 ms' }),
-          ),
-          h('span', { class: 'u-pill accent', text: 'Ping' }),
-        ),
-      ),
-    );
-  } else {
-    card = h('section', { class: 'mob-spot-card' },
-      h('div', { class: 'mob-spot-kicker' },
-        h('span', { text: 'Engines & Nodes' }),
-        h('span', { class: 'u-pill', text: '3 connected' }),
-      ),
-      h('div', { class: 'mob-list-clean' },
-        [
-          ['m-chat', 'Primary Chat', 'Auto · Frontier + Quick Lane', 'run', 'Routes architecture and planning to frontier models, quick replies to fast lane.'],
-          ['m-worker', 'Local Worker', 'Strata MI50 · OpenCode', 'plan', '32 GB VRAM local worker node on standby for repo scouting and mechanical edits.'],
-          ['m-dev', 'Paired Devices', 'Phone · Host Node · GPU Node', 'accent', 'Android 1.0.2 paired to host :8900 with local GPU node linked.'],
-        ].map(([id, k, v, kind, detail]) => {
-          const open = Boolean(appState.expandedRows[id]);
-          return h('div', { class: `u-row-wrap ${open ? 'open' : ''}` },
-            h('div', {
-              class: 'mob-clean-row',
-              onclick: () => {
-                toggleRowExpanded(id);
-                stage.directTo(0, 0.25, 'inspect');
-                setPersonaLine(`${k}: ${detail}`);
-                renderApp();
-              },
-            },
-              h('div', { class: 'mob-clean-row-main' },
-                h('div', { class: 'mob-clean-row-title', text: k }),
-                h('div', { class: 'mob-clean-row-sub', text: v }),
-              ),
-              h('span', { class: `u-pill ${kind}`, text: 'Ready' }),
-            ),
-            open ? h('div', { class: 'u-row-expand' }, h('p', { text: detail })) : null,
-          );
-        }),
-      ),
-    );
-  }
-
-  const body = h('div', { class: 'mob-content' }, pills, card);
-  return { el: body, scrollEl: body };
+  return Beta.buildMobileFullSettingsBody(getBetaCtx());
 }
 
 function buildMobileActivePage({ onFocusInput = null } = {}) {
@@ -5250,11 +4842,21 @@ function renderAmbientMobile() {
       h('button', {
         class: 'mob-ambient-search-btn',
         type: 'button',
+        'data-activity-btn': 'true',
+        title: 'Recent Activity',
+        'aria-label': 'Open Recent Activity',
+        text: '◷',
+        onclick: () => { appState.activityDrawerOpen = !appState.activityDrawerOpen; renderApp(); },
+      }),
+      h('button', {
+        class: 'mob-ambient-search-btn',
+        type: 'button',
         title: `Quick command (${getShortcutLabel()})`,
         'aria-label': 'Open Neon command search',
         text: '⌕',
         onclick: () => openCommandPalette(),
       }),
+      Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: true }),
     ),
     h('p', { text: appState.runStartedAt ? getRunProgressLabel() : (appState.page === 'home' ? `${pendingCount === 0 ? 'All clear' : `${pendingCount} items need you`} · 1 project building · Lab calm` : cue.text) }),
   );
@@ -5376,9 +4978,12 @@ function renderAmbientMobile() {
 
   const ambientNav = h('nav', { class: 'mob-ambient-nav', 'aria-label': 'Ambient Presence mobile nav' },
     PAGES.map((p) => {
+      const unreadTotal = Beta.getUnreadThreadTotal(appState);
       const badge = p.id === 'home'
         ? (pendingCount > 0 ? { text: String(pendingCount), need: true } : null)
-        : (p.badge ? { text: p.badge, need: false } : null);
+        : (p.id === 'chat'
+            ? (unreadTotal > 0 ? { text: String(unreadTotal), need: false } : null)
+            : (p.badge ? { text: p.badge, need: false } : null));
       const activeNavPage = appState.pendingPage || appState.page;
       return h('button', {
         class: `mob-ambient-nav-btn ${activeNavPage === p.id ? 'on' : ''}`,
@@ -5402,6 +5007,7 @@ function renderAmbientMobile() {
   },
     deckHandle,
     buildVoiceControlBar({ mobile: true }),
+    Beta.buildLiveRunBar(getBetaCtx(), { mobile: true }),
     buildDegradedNoticeBar(),
     deckBody,
     mobAskBar,
@@ -5410,10 +5016,11 @@ function renderAmbientMobile() {
 
   const edgeAura = buildPortalEdgeAura({ mobile: true, active: isOffscreen });
   const root = h('div', {
-    class: `mob-ambient-root world-active ${isOffscreen ? 'is-offscreen' : ''}`.trim(),
+    class: `mob-ambient-root world-active ${isOffscreen ? 'is-offscreen' : ''} ${appState.mobileKeyboardOpen ? 'keyboard-open' : ''}`.trim(),
     'data-snap': appState.mobileDeckSnap,
     'data-portal-status': appState.portalStatus,
     'data-offscreen': isOffscreen ? 'true' : 'false',
+    'data-keyboard-open': appState.mobileKeyboardOpen ? 'true' : 'false',
   }, topBrief, deck, worldLayer, edgeAura);
   return {
     root,
@@ -5450,6 +5057,20 @@ function renderApp() {
   if (palette) extras.push(palette);
   const shortcutSheet = buildShortcutSheet();
   if (shortcutSheet) extras.push(shortcutSheet);
+  const activityDrawer = Beta.buildActivityDrawer(getBetaCtx());
+  if (activityDrawer) extras.push(activityDrawer);
+  const reauthModal = Beta.buildReauthModal(getBetaCtx());
+  if (reauthModal) extras.push(reauthModal);
+  const newProjModal = Beta.buildNewProjectModal(getBetaCtx());
+  if (newProjModal) extras.push(newProjModal);
+  const lightbox = Beta.buildImageLightbox(getBetaCtx());
+  if (lightbox) extras.push(lightbox);
+  const replyDrawer = Beta.buildWhisperReplyDrawer(getBetaCtx());
+  if (replyDrawer) extras.push(replyDrawer);
+  const mobThreadSheet = Beta.buildMobileThreadSheet(getBetaCtx());
+  if (mobThreadSheet) extras.push(mobThreadSheet);
+  const mobTermCapture = Beta.buildMobileTerminalCaptureSheet(getBetaCtx());
+  if (mobTermCapture) extras.push(mobTermCapture);
   shell.replaceChildren(rendered.root, ...extras);
 
   // Mount the single shared 3D WebGL canvas into the active Ambient world layer
@@ -5701,7 +5322,22 @@ function init() {
       }
     }
     if (e.key === 'Escape') {
-      if (appState.shortcutSheetOpen) {
+      if (appState.lightboxAttachment) {
+        appState.lightboxAttachment = null;
+        renderApp();
+      } else if (appState.replyDrawerOpen) {
+        appState.replyDrawerOpen = false;
+        renderApp();
+      } else if (appState.newProjectOpen) {
+        appState.newProjectOpen = false;
+        renderApp();
+      } else if (appState.accountMenuOpen) {
+        appState.accountMenuOpen = false;
+        renderApp();
+      } else if (appState.activityDrawerOpen) {
+        appState.activityDrawerOpen = false;
+        renderApp();
+      } else if (appState.shortcutSheetOpen) {
         closeShortcutSheet();
       } else if (appState.slashMenuOpen) {
         appState.slashMenuOpen = false;
@@ -5747,11 +5383,31 @@ function init() {
     syncStudioControls();
   });
 
-  // Calm focus stillness while typing in any input (and gently step back to center dais if relaxing on bench/window)
+  // Calm focus stillness while typing in any input (and soft-keyboard stage collapse on Mobile)
+  const setMobileKeyboardOpen = (open) => {
+    const next = Boolean(open) && appState.device === 'mobile';
+    if (appState.mobileKeyboardOpen === next) return;
+    appState.mobileKeyboardOpen = next;
+    document.querySelectorAll('.mob-ambient-root').forEach((el) => {
+      el.classList.toggle('keyboard-open', next);
+      el.dataset.keyboardOpen = next ? 'true' : 'false';
+    });
+    stage.setPaused?.(next);
+  };
+  if (window.visualViewport) {
+    let baseH = window.visualViewport.height;
+    window.visualViewport.addEventListener('resize', () => {
+      const curH = window.visualViewport.height;
+      if (curH > baseH) baseH = curH;
+      const shrunk = baseH - curH > 130;
+      if (appState.device === 'mobile') setMobileKeyboardOpen(shrunk);
+    });
+  }
   document.addEventListener('focusin', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
       stage.setCalmFocus(true);
+      if (appState.device === 'mobile') setMobileKeyboardOpen(true);
       if (stage.sanctuaryMode && (perchState.key === 'room:bench' || perchState.key === 'room:window')) {
         goToSanctuarySpot('room:center', { silent: true });
       }
@@ -5760,9 +5416,28 @@ function init() {
   document.addEventListener('focusout', () => {
     setTimeout(() => {
       const tag = (document.activeElement?.tagName || '').toLowerCase();
-      if (tag !== 'input' && tag !== 'textarea') stage.setCalmFocus(false);
-    }, 30);
+      if (tag !== 'input' && tag !== 'textarea') {
+        stage.setCalmFocus(false);
+        setMobileKeyboardOpen(false);
+      }
+    }, 60);
   });
+
+  // Respect OS prefers-reduced-motion live: calm mode + automatic 2D fallback unless user picked 3D
+  const rmMq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const applyReducedMotion = (reduced) => {
+    document.documentElement.classList.toggle('reduced-motion', Boolean(reduced));
+    stage.setReducedMotion?.(Boolean(reduced));
+    if (reduced && !appState.userPickedModel && appState.model !== '2d') {
+      setModel('2d', false);
+    }
+  };
+  if (rmMq) {
+    if (rmMq.matches) applyReducedMotion(true);
+    rmMq.addEventListener?.('change', (ev) => {
+      if (appState.reducedMotionOverride === null) applyReducedMotion(ev.matches);
+    });
+  }
 
   // Gentle ambient pointer tracking across the simulated device
   document.getElementById('device-frame')?.addEventListener('pointermove', (e) => {
@@ -5831,6 +5506,10 @@ function init() {
     openShortcutSheet,
     approveNeedItem,
     submitComposerPrompt,
+    triggerSimulatedStall: () => Beta.triggerSimulatedStall(getBetaCtx()),
+    applyDesktopSplitPreset: (p) => Beta.applyDesktopSplitPreset(getBetaCtx(), p),
+    runCompactContext: () => Beta.runCompactContext(getBetaCtx()),
+    setMobileKeyboardOpen,
   };
 }
 

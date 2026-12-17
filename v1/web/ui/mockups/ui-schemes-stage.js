@@ -350,9 +350,40 @@ export class NeonSpatialStage {
     // ResizeObserver for whichever habitat currently holds the canvas
     this.resizeObserver = new ResizeObserver(() => this._resize());
 
-    // Animation loop
+    // Animation loop + hidden-tab / reduced-motion / keyboard pause hygiene
     this._prevTime = performance.now();
-    this.renderer.setAnimationLoop((now) => this._tick(now));
+    this._loopActive = false;
+    this._externalPaused = false;
+    this._boundTick = (now) => this._tick(now);
+    this._boundVis = () => this._syncLoopState();
+    document.addEventListener('visibilitychange', this._boundVis);
+    this._syncLoopState();
+  }
+
+  _syncLoopState() {
+    if (!this.webglReady || !this.renderer) return;
+    const shouldRun = !document.hidden && !this._externalPaused && this.mode === '3d';
+    if (shouldRun && !this._loopActive) {
+      this._prevTime = performance.now();
+      this.renderer.setAnimationLoop(this._boundTick);
+      this._loopActive = true;
+    } else if (!shouldRun && this._loopActive) {
+      this.renderer.setAnimationLoop(null);
+      this._loopActive = false;
+    }
+  }
+
+  setPaused(paused) {
+    this._externalPaused = Boolean(paused);
+    this._syncLoopState();
+  }
+
+  setReducedMotion(reduced) {
+    this.reducedMotion = Boolean(reduced);
+  }
+
+  isLoopActive() {
+    return Boolean(this._loopActive);
   }
 
   _initPortalFX() {
@@ -2128,6 +2159,7 @@ export class NeonSpatialStage {
     } else {
       this.onStatus({ phase: '2d', model: this.modelKey });
     }
+    this._syncLoopState();
   }
 
   setFraming(framingKey) {
