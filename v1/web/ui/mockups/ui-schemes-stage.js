@@ -2237,7 +2237,7 @@ export class NeonSpatialStage {
       this.sanctuaryRect = activeRoomRect;
       if (hasLiveRoom) this.sanctuaryLastRect = layout.roomRect;
       // Show the opaque 3D sanctuary set ONLY when the room panel is actually on screen;
-      // during non-blocking v44 exits onto full-width Voice Work pages, keep the background transparent
+      // during non-blocking v44 exits onto full-width Neon-hidden pages, keep the background transparent
       // so Projects/Workbench/Settings stay 100% visible while Neon portals out cleanly!
       if (this.sanctuaryGroup) this.sanctuaryGroup.visible = hasLiveRoom;
       if (this.habitatGroup) this.habitatGroup.visible = false;
@@ -3574,7 +3574,7 @@ export class NeonSpatialStage {
       this._prevTime = now;
       return;
     }
-    // Pause WebGL rendering while Neon is portaled out in Voice Work mode (zero idle GPU spin)
+    // Pause WebGL rendering while Neon is portaled out (hidden) — zero idle GPU spin
     if (this.worldMode && this.portalPhase === 'gone' && !this.portalPendingEnter) {
       this._prevTime = now;
       if (!this._goneCleared) {

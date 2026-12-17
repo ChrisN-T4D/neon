@@ -3839,10 +3839,10 @@ button, input, select {
 }
 
 /* ============================================================================
-   BIMODAL AMBIENT UI — ASYMMETRIC OPEN ROOM (AVATAR-PRESENT) & VOICE WORK MODE
+   BIMODAL AMBIENT UI — ASYMMETRIC OPEN ROOM (NEON PRESENT) & NEON HIDDEN MODE
    ============================================================================ */
 
-/* Top bar presence mode toggle (In room <-> Voice · Summon) */
+/* Top bar presence mode toggle (Neon present <-> Neon hidden) */
 .ambient-presence-toggle {
   display: inline-flex;
   align-items: center;
@@ -4267,7 +4267,7 @@ button, input, select {
   display: none;
 }
 
-/* Live Voice-Presence Bar (Work-Present mode: full-width workspace + Hard-Light Presence Beacon + 1-tap Summon) */
+/* Live Voice-Presence Bar (Neon-hidden mode: full-width workspace + Hard-Light Presence Beacon + 1-tap Summon) */
 .ambient-whisper-pill.voice-mode {
   position: relative;
   overflow: visible;

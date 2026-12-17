@@ -16,9 +16,9 @@ const PAGES = [
 const AMBIENT_INFO = {
   name: 'Ambient Presence',
   short: 'Ambient UI',
-  tagline: 'Bimodal Ambient UI: Compact Home cards and Chat stay cleanly bounded on the left (~36.5%) while Neon lives large and centered in her 3D Tech Sanctuary on the right (~63.5%), then portals cleanly into Voice Work mode for full-width Projects and Workbench.',
+  tagline: 'Bimodal Ambient UI: Compact Home cards and Chat stay cleanly bounded on the left (~36.5%) while Neon lives large and centered in her 3D Tech Sanctuary on the right (~63.5%), then portals cleanly into Neon-hidden full-width mode for Projects and Workbench.',
   unifies: 'Keeps Home, Chat, Projects, Workbench (Previews, Mockups, Dev Environments, GenOffice Writing/Grading, Terminals), and Settings on one unified matte-slate + frosted-chrome language.',
-  neonSpace: 'Lives full-figure at hero scale centered inside her framed 3D Tech Sanctuary on Home and Chat, and steps cleanly into Voice Work mode via v44 exit whenever you dive into heavy graphical work—returning via v39 portal when you come back.',
+  neonSpace: 'Lives full-figure at hero scale centered inside her framed 3D Tech Sanctuary on Home and Chat, and steps out of the room — Neon hidden — via v44 exit whenever you dive into heavy graphical work—returning via v39 portal when you come back.',
   mobileNote: 'Full-height cards with a persistent bottom Ask Neon input bar above the nav so Neon stands full-figure right by the input on every tab. Pull the deck down anytime for big hangout mode.',
 };
 
@@ -202,7 +202,7 @@ const appState = {
       role: 'neon',
       engine: 'Auto · Neon',
       meta: 'Spoken head · 178 chars',
-      text: 'Both pages now pull from the same matte-slate and hard-light tokens, and I stay in the Tech Sanctuary on Home and Chat before stepping into full-width voice mode for heavy work.',
+      text: 'Both pages now pull from the same matte-slate and hard-light tokens, and I stay in the Tech Sanctuary on Home and Chat before stepping out — Neon hidden — for heavy work.',
       cards: {
         plan: {
           title: 'Plan · Ambient UI UX Parity',
@@ -240,7 +240,7 @@ const appState = {
           role: 'neon',
           engine: 'Auto · Neon',
           meta: 'Spoken head · 178 chars',
-          text: 'Both pages now pull from the same matte-slate and hard-light tokens, and I stay in the Tech Sanctuary on Home and Chat before stepping into full-width voice mode for heavy work.',
+          text: 'Both pages now pull from the same matte-slate and hard-light tokens, and I stay in the Tech Sanctuary on Home and Chat before stepping out — Neon hidden — for heavy work.',
           cards: {
             plan: {
               title: 'Plan · Ambient UI UX Parity',
@@ -390,7 +390,7 @@ function toggleCardExpand(cardId, el) {
   renderApp();
   transitionPresenceTo(nextMode, {
     reason: nextMode === 'voice'
-      ? `Expanded ${cardId} — stepped into voice mode so you have full width.`
+      ? `Expanded ${cardId} — Neon hidden so you have full width.`
       : 'Returned to Home — stepping back into the room.',
   });
 }
@@ -443,7 +443,7 @@ function transitionPresenceTo(targetMode, { reason = '', timeScale = null } = {}
     const seq = ++appState.tabTransitionSeq;
     appState.pendingPage = null;
     appState.portalStatus = 'exiting';
-    appState.ambientWhisperReply = reason || 'Voice mode active — tap Summon anytime to bring me back.';
+    appState.ambientWhisperReply = reason || 'Neon hidden — tap Summon anytime to bring me back.';
     setPersonaLine(appState.ambientWhisperReply);
     syncStudioControls();
     stage.playPortalExit({
@@ -504,7 +504,7 @@ function triggerPortalExit() {
   appState.presenceOverride = defMode === 'voice' ? null : 'voice';
   renderApp();
   transitionPresenceTo('voice', {
-    reason: 'Switched to voice mode — tap Summon anytime to bring me back.',
+    reason: 'Neon hidden — tap Summon anytime to bring me back.',
     timeScale: 1.55,
   });
 }
@@ -2098,7 +2098,7 @@ function buildWorkbenchPage() {
 
     if (active.id === 'mockups') {
       const mocks = [
-        { name: 'Tech Sanctuary + Bimodal UI', tag: 'Active', detail: 'Bounded 36.5% / 63.5% split with procedural Three.js sanctuary, illuminated dais, and Voice Work transitions.' },
+        { name: 'Tech Sanctuary + Bimodal UI', tag: 'Active', detail: 'Bounded 36.5% / 63.5% split with procedural Three.js sanctuary, illuminated dais, and Neon present/hidden transitions.' },
         { name: 'Mobile Radial Glass Dock', tag: 'Synced', detail: 'Iridescent radial bubble menu + pull-down full-figure Neon hangout mode.' },
         { name: 'Avatar Motion & Portal Clips', tag: '6 clips', detail: 'v39 entrance, v44 straight exit, attentive idle, listening, thinking, and seamless walk.' },
       ];
@@ -2402,7 +2402,7 @@ function createDesktopAmbientWorldProvider(rootEl) {
       radius: isTablet ? 18 : 22,
     } : null;
 
-    // Freeze Neon's world anchor while in Voice Work mode or finishing a non-blocking v44 portal exit
+    // Freeze Neon's world anchor while Neon is hidden or finishing a non-blocking v44 portal exit
     if ((getPresenceMode() === 'voice' || stage.portalPhase === 'exiting' || stage.portalPhase === 'gone') && perchState.best) {
       const frozen = perchState.best;
       const frozenH = frozen.heightPx || Math.round(isTablet ? Math.max(240, Math.min(340, H * 0.45)) : Math.max(360, Math.min(520, H * 0.58)));
@@ -3745,7 +3745,7 @@ function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = fal
   renderApp();
 }
 
-// One unified composer shared by Home dock, Voice Work dock, Chat, Mobile Chat, and Mobile Ask bar:
+// One unified composer shared by Home dock, Neon-hidden dock, Chat, Mobile Chat, and Mobile Ask bar:
 // - Multi-line textarea (Shift+Enter newline, Enter sends, '/' opens slash menu)
 // - Dictate mic INSIDE the text field (never fires commands)
 // - Scope chip, Attachments, Queue/Steer while busy, Attach, Private, Voice route/Mute, and Send/Stop barge-in
@@ -4038,7 +4038,7 @@ function buildAmbientWhisperDock({ isSubPage = false, presenceMode = getPresence
         : h('button', {
             class: 'ambient-whisper-badge clickable',
             type: 'button',
-            title: 'Step Neon out into Voice Work mode (v44 exit)',
+            title: 'Hide Neon — full-width workspace (v44 exit)',
             onclick: () => triggerPortalExit(),
           },
             h('span', { class: `u-dot ${appState.neonState === 'needs-you' ? 'need' : 'run'}` }),
@@ -4240,12 +4240,12 @@ function renderAmbientDesktop() {
         type: 'button',
         'data-presence-toggle': 'true',
         title: isAvatarMode
-          ? 'Switch to Voice Work mode (v44 exit, full-width workspace)'
-          : 'Summon Neon back into her open room (v39 entrance)',
+          ? 'Hide Neon for the full-width workspace (Neon hidden, v44 exit)'
+          : 'Summon Neon back into her open room (Neon present, v39 entrance)',
         onclick: () => togglePortalPresence(),
       },
         h('span', { class: 'presence-ico', text: isAvatarMode ? '✦' : '◉' }),
-        h('span', { text: isAvatarMode ? 'In room' : 'Voice · Summon' }),
+        h('span', { text: isAvatarMode ? 'Neon present' : 'Neon hidden' }),
       ),
       buildVoiceControlBtn({ mobile: false }),
       h('button', {
@@ -4364,12 +4364,12 @@ function renderAmbientDesktop() {
         ),
       );
     } else {
-      // Voice-Mode Chat: 100% full-bleed 2-column Threads + Conversation + Live Voice bar
+      // Neon-hidden Chat: 100% full-bleed 2-column Threads + Conversation + Live Voice bar
       body = h('div', { class: 'ambient-sub-world presence-voice' },
         h('div', { class: 'ambient-sub-head' },
           h('div', { class: 'ambient-sub-title' },
             h('h2', { text: 'Chat' }),
-            h('p', { text: 'Full-width Threads + Conversation · Neon active in voice mode' }),
+            h('p', { text: 'Full-width Threads + Conversation · Neon hidden, still listening' }),
           ),
         ),
         h('div', { class: 'ambient-sub-cards' }, buildChatPage()),
@@ -5550,7 +5550,7 @@ function setDevice(device) {
   const nextMode = getPresenceMode();
   setPersonaLine(nextMode === 'avatar'
     ? `Viewport switched to ${device}. Open ambient room active.`
-    : `Viewport switched to ${device}. Voice work mode active for full-width workspace.`);
+    : `Viewport switched to ${device}. Neon hidden for the full-width workspace.`);
   renderApp();
   transitionPresenceTo(nextMode);
 }
@@ -5613,7 +5613,7 @@ function setPage(page) {
 
   transitionPresenceTo(nextMode, {
     reason: nextMode === 'voice'
-      ? `Switched to ${PAGES.find((p) => p.id === page)?.label || page} — stepping into voice mode so you have full width.`
+      ? `Switched to ${PAGES.find((p) => p.id === page)?.label || page} — Neon hidden so you have full width.`
       : `Back in ${PAGES.find((p) => p.id === page)?.label || page} — stepping into the room.`,
   });
 }
