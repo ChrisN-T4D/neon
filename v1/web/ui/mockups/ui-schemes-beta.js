@@ -361,6 +361,9 @@ export function initBetaState(appState) {
   appState.replyDrawerOpen = false;
   appState.replyDrawerMessages = [];
   appState.workbenchScrollTop = {};
+  appState.homeCardsScrollTop = 0;
+  appState.bentoScrollTop = 0;
+  appState.mobileScrollTop = {};
   appState.genOfficeDraft = 'Spring HVAC Maintenance Checklist\n\n1. Inspect heat pump condenser coils and condensate drain.\n2. Replace 20x25x4 MERV-11 air filter.\n3. Verify smart thermostat schedule and backup battery.';
   appState.previewUrlInput = 'http://neon.lan:8900/mockups/ui-schemes.html';
   appState.terminalSessions = {
@@ -3894,4 +3897,346 @@ export function buildMobileUnifiedWorkbenchBody(ctx) {
 
   const body = h('div', { class: 'mob-content' }, pills, card);
   return { el: body, scrollEl: body };
+}
+
+// ============================================================================
+// AMBIENT SCROLL INDICATORS (Compact Card Rail, Bento Fades & Mobile Progress)
+// ============================================================================
+
+const HOME_CARD_META = {
+  needs:    { label: 'Needs you',        accent: 'var(--need)' },
+  today:    { label: 'Today',            accent: 'var(--plan)' },
+  inflight: { label: 'In flight',        accent: 'var(--run)' },
+  goals:    { label: 'Goals',            accent: 'var(--plan)' },
+  money:    { label: 'Money Matters',    accent: 'var(--mood-2)' },
+  done:     { label: 'Recently shipped', accent: 'var(--mood-2)' },
+  lab:      { label: 'Home Lab',         accent: 'var(--mood-1)' },
+};
+
+function flashCardTarget(cardEl) {
+  if (!cardEl) return;
+  cardEl.classList.remove('scroll-target-flash');
+  void cardEl.offsetWidth;
+  cardEl.classList.add('scroll-target-flash');
+}
+
+function enhanceHorizontalPillScroll(container) {
+  if (!container) return;
+  const pills = container.querySelectorAll('.mob-seg-pills');
+  pills.forEach((strip) => {
+    const sync = () => {
+      const maxX = Math.max(0, strip.scrollWidth - strip.clientWidth);
+      strip.dataset.scrollLeft = strip.scrollLeft > 4 ? 'true' : 'false';
+      strip.dataset.scrollRight = maxX > 6 && strip.scrollLeft < maxX - 4 ? 'true' : 'false';
+    };
+    strip.addEventListener('scroll', sync, { passive: true });
+    requestAnimationFrame(sync);
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => {
+        if (!strip.isConnected) { ro.disconnect(); return; }
+        sync();
+      });
+      ro.observe(strip);
+    }
+  });
+}
+
+export function buildCompactCardsDeck(ctx, cards) {
+  const { h, appState } = ctx;
+  const scroller = h('div', { class: 'ambient-compact-cards', 'data-compact-scroller': 'true' }, ...cards);
+  const progressFill = h('i', { class: 'compact-scroll-progress-fill' });
+  const progressTop = h('div', { class: 'compact-scroll-progress-top', 'aria-hidden': 'true' }, progressFill);
+  const fadeTop = h('div', { class: 'compact-scroll-fade top', 'aria-hidden': 'true' });
+  const fadeBottom = h('div', { class: 'compact-scroll-fade bottom', 'aria-hidden': 'true' });
+  const moreText = h('span', { class: 'compact-more-text', text: 'More below' });
+  const morePill = h('button', {
+    class: 'compact-more-pill',
+    type: 'button',
+    'data-compact-more-pill': 'true',
+    'aria-label': 'Scroll to next card below',
+    onclick: () => {
+      const cardEls = Array.from(scroller.children).filter((el) => el.classList?.contains('u-card'));
+      const foldY = scroller.scrollTop + scroller.clientHeight - 28;
+      const nextCard = cardEls.find((el) => el.offsetTop >= foldY)
+        || cardEls.find((el) => el.offsetTop > scroller.scrollTop + 24);
+      if (nextCard) {
+        scroller.scrollTo({ top: Math.max(0, nextCard.offsetTop - 6), behavior: 'smooth' });
+        flashCardTarget(nextCard);
+      } else {
+        scroller.scrollBy({ top: Math.max(180, scroller.clientHeight * 0.7), behavior: 'smooth' });
+      }
+    },
+  },
+    h('span', { class: 'compact-more-ico', 'aria-hidden': 'true', text: '↓' }),
+    moreText,
+  );
+
+  const pendingNeeds = (appState.needs || []).some((n) => !n.done);
+  const cardEntries = cards.map((cardEl, idx) => {
+    const id = cardEl?.dataset?.worldCard || `card-${idx}`;
+    const meta = HOME_CARD_META[id] || {
+      label: cardEl?.querySelector?.('.u-card-title')?.textContent?.trim() || `Card ${idx + 1}`,
+      accent: 'var(--mood-1)',
+    };
+    const dotBtn = h('button', {
+      class: `compact-rail-dot ${id === 'needs' && pendingNeeds ? 'has-alert' : ''}`.trim(),
+      type: 'button',
+      'data-rail-card': id,
+      style: { '--dot-h': meta.accent },
+      'aria-label': `Jump to ${meta.label}`,
+      onclick: () => {
+        scroller.scrollTo({ top: Math.max(0, cardEl.offsetTop - 6), behavior: 'smooth' });
+        flashCardTarget(cardEl);
+      },
+    },
+      h('span', { class: 'compact-rail-pip', 'aria-hidden': 'true' }),
+      h('span', { class: 'compact-rail-tip', text: meta.label }),
+    );
+    return { id, cardEl, dotBtn };
+  });
+
+  const railThumb = h('div', { class: 'compact-rail-thumb' });
+  const railTrack = h('div', { class: 'compact-rail-track', 'aria-hidden': 'true' }, railThumb);
+  const showRail = cardEntries.length > 1;
+  const rail = showRail
+    ? h('nav', {
+        class: 'compact-card-rail',
+        'aria-label': 'Home cards scroll position',
+        'data-compact-card-rail': 'true',
+      },
+        railTrack,
+        h('div', { class: 'compact-rail-dots' }, cardEntries.map((e) => e.dotBtn)),
+      )
+    : null;
+
+  const viewport = h('div', { class: 'compact-scroll-viewport' },
+    progressTop,
+    fadeTop,
+    scroller,
+    fadeBottom,
+    morePill,
+  );
+
+  const shell = h('div', {
+    class: 'compact-scroll-shell',
+    'data-compact-scroll-shell': 'true',
+    'data-can-scroll': 'false',
+    'data-at-top': 'true',
+    'data-at-bottom': 'true',
+    'data-rail-hidden': showRail ? 'false' : 'true',
+  }, viewport, rail);
+
+  let scrollIdleTimer = null;
+
+  const updateMetrics = () => {
+    const scrollTop = scroller.scrollTop;
+    const clientHeight = scroller.clientHeight;
+    const scrollHeight = scroller.scrollHeight;
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    const canScroll = maxScroll > 6;
+    const atTop = scrollTop <= 4;
+    const atBottom = !canScroll || scrollTop >= maxScroll - 6;
+
+    shell.dataset.canScroll = canScroll ? 'true' : 'false';
+    shell.dataset.atTop = atTop ? 'true' : 'false';
+    shell.dataset.atBottom = atBottom ? 'true' : 'false';
+
+    const pct = maxScroll > 0 ? Math.min(100, Math.max(0, (scrollTop / maxScroll) * 100)) : 0;
+    progressFill.style.width = `${pct.toFixed(1)}%`;
+
+    if (showRail) {
+      const thumbPct = scrollHeight > 0 ? Math.max(14, Math.min(100, (clientHeight / scrollHeight) * 100)) : 100;
+      const thumbTopPct = maxScroll > 0 ? (scrollTop / maxScroll) * (100 - thumbPct) : 0;
+      railThumb.style.height = `${thumbPct.toFixed(1)}%`;
+      railThumb.style.top = `${thumbTopPct.toFixed(1)}%`;
+
+      // Active card tracking: first card at top, last card at bottom, otherwise closest to upper third
+      let activeIdx = 0;
+      if (canScroll && atBottom) {
+        activeIdx = Math.max(0, cardEntries.length - 1);
+      } else if (!atTop && cardEntries.length > 0) {
+        const probeY = scrollTop + Math.min(90, clientHeight * 0.28);
+        for (let i = 0; i < cardEntries.length; i++) {
+          if (cardEntries[i].cardEl.offsetTop <= probeY) {
+            activeIdx = i;
+          }
+        }
+      }
+      cardEntries.forEach((entry, idx) => {
+        const isActive = idx === activeIdx;
+        entry.dotBtn.classList.toggle('active', isActive);
+        if (isActive) entry.dotBtn.setAttribute('aria-current', 'true');
+        else entry.dotBtn.removeAttribute('aria-current');
+      });
+    }
+
+    // Count cards still below the bottom edge of the viewport
+    const bottomEdge = scrollTop + clientHeight - 18;
+    const belowCount = cardEntries.filter((e) => e.cardEl.offsetTop >= bottomEdge).length;
+    moreText.textContent = belowCount > 0
+      ? `${belowCount} more ${belowCount === 1 ? 'card' : 'cards'} below`
+      : 'More below';
+  };
+
+  scroller.addEventListener('scroll', () => {
+    appState.homeCardsScrollTop = scroller.scrollTop;
+    shell.classList.add('is-scrolling');
+    scroller.classList.add('is-scrolling');
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => {
+      shell.classList.remove('is-scrolling');
+      scroller.classList.remove('is-scrolling');
+    }, 680);
+    updateMetrics();
+  }, { passive: true });
+
+  requestAnimationFrame(() => {
+    if (appState.homeCardsScrollTop > 0) {
+      scroller.scrollTop = appState.homeCardsScrollTop;
+    }
+    updateMetrics();
+    requestAnimationFrame(updateMetrics);
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (!scroller.isConnected) { ro.disconnect(); return; }
+      updateMetrics();
+    });
+    ro.observe(scroller);
+  }
+
+  return shell;
+}
+
+export function buildBentoCardsDeck(ctx, cards) {
+  const { h, appState } = ctx;
+  const grid = h('div', { class: 'ambient-bento-grid', 'data-bento-scroller': 'true' }, ...cards);
+  const fadeTop = h('div', { class: 'compact-scroll-fade top', 'aria-hidden': 'true' });
+  const fadeBottom = h('div', { class: 'compact-scroll-fade bottom', 'aria-hidden': 'true' });
+  const morePill = h('button', {
+    class: 'compact-more-pill',
+    type: 'button',
+    'data-bento-more-pill': 'true',
+    'aria-label': 'Scroll down for more cards',
+    onclick: () => {
+      grid.scrollBy({ top: Math.max(220, grid.clientHeight * 0.65), behavior: 'smooth' });
+    },
+  },
+    h('span', { class: 'compact-more-ico', 'aria-hidden': 'true', text: '↓' }),
+    h('span', { class: 'compact-more-text', text: 'More cards below' }),
+  );
+
+  const shell = h('div', {
+    class: 'bento-scroll-shell',
+    'data-bento-scroll-shell': 'true',
+    'data-can-scroll': 'false',
+    'data-at-top': 'true',
+    'data-at-bottom': 'true',
+  }, fadeTop, grid, fadeBottom, morePill);
+
+  let idleTimer = null;
+  const sync = () => {
+    const maxScroll = Math.max(0, grid.scrollHeight - grid.clientHeight);
+    const canScroll = maxScroll > 6;
+    shell.dataset.canScroll = canScroll ? 'true' : 'false';
+    shell.dataset.atTop = grid.scrollTop <= 4 ? 'true' : 'false';
+    shell.dataset.atBottom = !canScroll || grid.scrollTop >= maxScroll - 6 ? 'true' : 'false';
+  };
+
+  grid.addEventListener('scroll', () => {
+    appState.bentoScrollTop = grid.scrollTop;
+    grid.classList.add('is-scrolling');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => grid.classList.remove('is-scrolling'), 680);
+    sync();
+  }, { passive: true });
+
+  requestAnimationFrame(() => {
+    if (appState.bentoScrollTop > 0) {
+      grid.scrollTop = appState.bentoScrollTop;
+    }
+    sync();
+    requestAnimationFrame(sync);
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (!grid.isConnected) { ro.disconnect(); return; }
+      sync();
+    });
+    ro.observe(grid);
+  }
+
+  return shell;
+}
+
+export function wrapMobileScrollDeck(ctx, pageView, pageKey = 'home') {
+  const { h, appState } = ctx;
+  if (!pageView || !pageView.el) return pageView?.el || null;
+
+  enhanceHorizontalPillScroll(pageView.el);
+
+  const scroller = pageView.scrollEl;
+  if (!scroller || !scroller.classList?.contains('mob-content')) {
+    return pageView.el;
+  }
+
+  const fadeTop = h('div', { class: 'mob-scroll-fade top', 'aria-hidden': 'true' });
+  const fadeBottom = h('div', { class: 'mob-scroll-fade bottom', 'aria-hidden': 'true' });
+  const thumb = h('div', { class: 'mob-scroll-thumb' });
+  const rail = h('div', { class: 'mob-scroll-rail', 'aria-hidden': 'true' }, thumb);
+
+  const shell = h('div', {
+    class: 'mob-scroll-shell',
+    'data-mob-scroll-shell': pageKey,
+    'data-can-scroll': 'false',
+    'data-at-top': 'true',
+    'data-at-bottom': 'true',
+  }, fadeTop, pageView.el, fadeBottom, rail);
+
+  let idleTimer = null;
+  const sync = () => {
+    const scrollTop = scroller.scrollTop;
+    const clientHeight = scroller.clientHeight;
+    const scrollHeight = scroller.scrollHeight;
+    const maxScroll = Math.max(0, scrollHeight - clientHeight);
+    const canScroll = maxScroll > 8;
+    shell.dataset.canScroll = canScroll ? 'true' : 'false';
+    shell.dataset.atTop = scrollTop <= 4 ? 'true' : 'false';
+    shell.dataset.atBottom = !canScroll || scrollTop >= maxScroll - 6 ? 'true' : 'false';
+
+    if (canScroll) {
+      const thumbPct = Math.max(16, Math.min(85, (clientHeight / scrollHeight) * 100));
+      const topPct = (scrollTop / maxScroll) * (100 - thumbPct);
+      thumb.style.height = `${thumbPct.toFixed(1)}%`;
+      thumb.style.top = `${topPct.toFixed(1)}%`;
+    }
+  };
+
+  scroller.addEventListener('scroll', () => {
+    if (!appState.mobileScrollTop) appState.mobileScrollTop = {};
+    appState.mobileScrollTop[pageKey] = scroller.scrollTop;
+    shell.classList.add('is-scrolling');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => shell.classList.remove('is-scrolling'), 650);
+    sync();
+  }, { passive: true });
+
+  requestAnimationFrame(() => {
+    const saved = appState.mobileScrollTop?.[pageKey] || 0;
+    if (saved > 0) scroller.scrollTop = saved;
+    sync();
+    requestAnimationFrame(sync);
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (!scroller.isConnected) { ro.disconnect(); return; }
+      sync();
+    });
+    ro.observe(scroller);
+  }
+
+  return shell;
 }

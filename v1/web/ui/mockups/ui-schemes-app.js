@@ -4093,9 +4093,7 @@ function renderAmbientDesktop() {
             buildHomeCustomizePopover(),
             Beta.buildFirstRunOnboarding(getBetaCtx(), { mobile: false }),
             buildVoiceCatchupBar(),
-            h('div', { class: 'ambient-compact-cards' },
-              ...buildEnabledHomeCards(),
-            ),
+            Beta.buildCompactCardsDeck(getBetaCtx(), buildEnabledHomeCards()),
           ),
           Beta.buildDraggableSplitDivider(getBetaCtx()),
           buildLivingRoomPanel({ includeDock: true, compact: false }),
@@ -4114,9 +4112,7 @@ function renderAmbientDesktop() {
         buildHomeCustomizePopover(),
         Beta.buildFirstRunOnboarding(getBetaCtx(), { mobile: false }),
         buildVoiceCatchupBar(),
-        h('div', { class: 'ambient-bento-grid' },
-          ...buildEnabledHomeCards(),
-        ),
+        Beta.buildBentoCardsDeck(getBetaCtx(), buildEnabledHomeCards()),
         buildAmbientWhisperDock({ isSubPage: false, presenceMode: 'voice' }),
       );
     }
@@ -4942,7 +4938,7 @@ function renderAmbientMobile() {
         }
       },
     });
-    deckBody = pageView.el;
+    deckBody = Beta.wrapMobileScrollDeck(getBetaCtx(), pageView, `${appState.page}:${appState.mobileHomeTab || ''}`);
   }
 
   // Persistent unified composer bar on non-Chat tabs so Neon always stands right by a consistent input!
