@@ -3427,7 +3427,7 @@ function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = fal
 // - Multi-line textarea (Shift+Enter newline, Enter sends, '/' opens slash menu)
 // - Dictate mic INSIDE the text field (never fires commands)
 // - Scope chip, Attachments, Queue/Steer while busy, Attach, Private, Voice route/Mute, and Send/Stop barge-in
-function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, showScope = true, onFocusInput = null } = {}) {
+function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, showScope = true, onFocusInput = null, leadingAction = null } = {}) {
   const scope = getActiveScope();
   const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking';
   const isInterruptible = isBusy || appState.neonState === 'speaking' || appState.liveTalk;
@@ -3713,6 +3713,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
         ta,
         micBtn,
       ),
+      leadingAction,
       auxGroup,
       (appState.dictating || appState.dictationDraft)
         ? h('button', {
@@ -4639,13 +4640,13 @@ function buildMobileChatBody({ onFocusInput = null } = {}) {
     'data-world-surface': 'mob-input',
     'data-world-radius': '14',
   },
-    buildNeonToggle(),
     buildComposerField({
       placeholder: 'Message Neon…',
       sendLabel: 'Send',
       compact: true,
       showScope: false,
       onFocusInput,
+      leadingAction: buildNeonToggle(),
     }),
   );
 
@@ -4769,18 +4770,25 @@ function renderAmbientMobile() {
   const worldLayer = h('div', { class: 'mob-ambient-canvas mob-world-layer', 'data-neon-habitat': 'true' }, portal.host);
 
   const topBrief = h('div', { class: 'mob-ambient-top' },
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
-      h('h1', { text: appState.page === 'home' ? getGreeting() : PAGES.find((p) => p.id === appState.page)?.label || 'Neon' }),
-      buildVoiceControlBtn({ mobile: true }),
-      h('button', {
-        class: 'mob-ambient-search-btn',
-        type: 'button',
-        title: `Quick command (${getShortcutLabel()})`,
-        'aria-label': 'Open Neon command search',
-        text: '⌕',
-        onclick: () => openCommandPalette(),
-      }),
-      Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: true }),
+    h('div', { class: 'mob-ambient-top-row' },
+      h('div', { class: 'mob-ambient-top-left' },
+        h('h1', { text: appState.page === 'home' ? getGreeting() : PAGES.find((p) => p.id === appState.page)?.label || 'Neon' }),
+      ),
+      h('div', { class: 'mob-camera-slot', 'aria-hidden': 'true' },
+        h('span', { class: 'mob-camera-dot' }),
+      ),
+      h('div', { class: 'mob-ambient-top-right' },
+        buildVoiceControlBtn({ mobile: true }),
+        h('button', {
+          class: 'mob-ambient-search-btn',
+          type: 'button',
+          title: `Quick command (${getShortcutLabel()})`,
+          'aria-label': 'Open Neon command search',
+          text: '⌕',
+          onclick: () => openCommandPalette(),
+        }),
+        Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: true }),
+      ),
     ),
     h('p', { text: appState.runStartedAt ? getRunProgressLabel() : (appState.page === 'home' ? `${pendingCount === 0 ? 'All clear' : `${pendingCount} items need you`} · 1 project building · Lab calm` : cue.text) }),
   );
@@ -4877,12 +4885,12 @@ function renderAmbientMobile() {
       'data-world-surface': 'mob-input',
       'data-world-radius': '16',
     },
-      buildNeonToggle(),
       buildComposerField({
         placeholder: 'Ask Neon…',
         sendLabel: 'Ask',
         compact: true,
         showScope: false,
+        leadingAction: buildNeonToggle(),
       }),
     );
   }

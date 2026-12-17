@@ -2959,9 +2959,9 @@ button, input, select {
 
 .mob-ambient-top {
   position: absolute;
-  top: 10px;
+  top: max(9px, env(safe-area-inset-top));
   left: 14px;
-  right: 112px;
+  right: 14px;
   z-index: 5;
   display: flex;
   flex-direction: column;
@@ -2970,18 +2970,60 @@ button, input, select {
   transition: right 0.24s ease, top 0.24s ease;
 }
 
+.mob-ambient-top-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+.mob-ambient-top-left {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.mob-ambient-top-right {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.mob-camera-slot {
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  pointer-events: none;
+}
+
+.mob-camera-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 34%, #1e293b 0%, #070b14 58%, #02040a 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 0 0 2px rgba(2, 4, 10, 0.72);
+}
+
 .mob-ambient-root[data-snap="peek"] .mob-ambient-top,
 .mob-ambient-root[data-snap="half"] .mob-ambient-top {
-  top: 14px;
-  right: 16px;
+  top: max(12px, env(safe-area-inset-top));
+  right: 14px;
 }
 
 .mob-ambient-top > * { pointer-events: auto; }
 
 .mob-ambient-top h1 {
   margin: 0;
-  font-size: 1.18rem;
-  letter-spacing: -0.02em;
+  font-size: 1.04rem;
+  letter-spacing: -0.025em;
   background: linear-gradient(120deg, #fff 38%, color-mix(in srgb, var(--mood-1) 70%, #fff));
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -2992,7 +3034,7 @@ button, input, select {
 
 .mob-ambient-root[data-snap="peek"] .mob-ambient-top h1,
 .mob-ambient-root[data-snap="half"] .mob-ambient-top h1 {
-  font-size: 1.36rem;
+  font-size: 1.12rem;
 }
 
 .mob-ambient-top p {
@@ -3039,7 +3081,7 @@ button, input, select {
 
 .mob-ambient-deck[data-snap="peek"] { height: 158px; }
 .mob-ambient-deck[data-snap="half"] { height: 58%; }
-.mob-ambient-deck[data-snap="full"] { height: calc(100% - 50px); }
+.mob-ambient-deck[data-snap="full"] { height: calc(100% - 50px - env(safe-area-inset-top, 0px)); }
 
 /* Persistent slim Ask Neon bar above mobile nav so Neon stands right by the text input on every tab */
 .mob-ambient-input-bar {
@@ -3208,19 +3250,25 @@ button, input, select {
   }
 
   .mobile-preview-bar {
-    position: fixed;
-    top: max(10px, env(safe-area-inset-top));
-    right: 10px;
+    order: 3;
+    position: static;
+    flex: none;
     z-index: 52;
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 3px;
-    border-radius: 999px;
-    background: rgba(9, 13, 24, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    backdrop-filter: blur(14px);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 12px max(6px, env(safe-area-inset-bottom));
+    border-radius: 0;
+    background: rgba(7, 10, 18, 0.96);
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  body:has(.mob-ambient-root.keyboard-open) .mobile-preview-bar {
+    display: none;
   }
 
   .mobile-preview-chip {
@@ -3325,7 +3373,9 @@ button, input, select {
   }
 
   .mob-ambient-top {
-    padding-right: 148px;
+    left: 12px;
+    right: 12px;
+    padding-right: 0;
   }
 
   .mob-studio-strip {
@@ -7493,4 +7543,102 @@ button, input, select {
 /* Narrow tablet cards: let row titles wrap instead of cutting them off. */
 .device-frame[data-device="tablet"] .u-row-title {
   white-space: normal;
+}
+
+/* ============================================================================
+   PHONE PASS: FLATTENED SINGLE-BOX MESSAGE BAR
+   ============================================================================ */
+.mob-composer.unified,
+.mob-ambient-input-bar.unified {
+  display: block;
+  padding: 7px 9px 8px;
+  border-radius: 18px;
+  background: rgba(15, 21, 36, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.72);
+  transition: border-color 0.16s, background 0.16s, box-shadow 0.16s;
+}
+
+.mob-composer.unified {
+  margin: 0;
+}
+
+.mob-composer.unified:focus-within,
+.mob-ambient-input-bar.unified:focus-within {
+  border-color: var(--border-hi);
+  background: rgba(18, 25, 43, 0.96);
+}
+
+.mob-composer.unified:has(.composer-field.dictating),
+.mob-ambient-input-bar.unified:has(.composer-field.dictating) {
+  border-color: color-mix(in srgb, var(--mood-1) 70%, #fff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mood-1) 22%, transparent);
+}
+
+.mob-composer.unified:has(.composer-field.private),
+.mob-ambient-input-bar.unified:has(.composer-field.private) {
+  border-color: color-mix(in srgb, var(--mood-2) 55%, rgba(255, 255, 255, 0.16));
+}
+
+.mob-composer.unified > .composer-shell,
+.mob-ambient-input-bar.unified > .composer-shell {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Strip all inner boxes so the message bar reads as one clean container */
+.mob-composer.unified .composer-field,
+.mob-ambient-input-bar.unified .composer-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+  gap: 6px;
+}
+
+.mob-composer.unified .composer-field:focus-within,
+.mob-ambient-input-bar.unified .composer-field:focus-within {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.mob-composer.unified .composer-input-wrap,
+.mob-ambient-input-bar.unified .composer-input-wrap {
+  flex: 1 1 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 1px 0 4px 2px;
+}
+
+.mob-composer.unified .composer-input,
+.mob-ambient-input-bar.unified .composer-input {
+  font-size: 0.84rem;
+  padding: 2px 4px 2px 2px;
+}
+
+.mob-composer.unified .neon-toggle,
+.mob-ambient-input-bar.unified .neon-toggle {
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 0.72rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mob-composer.unified .neon-toggle-label,
+.mob-ambient-input-bar.unified .neon-toggle-label {
+  width: auto;
+  white-space: nowrap;
+}
+
+.mob-composer.unified .composer-send,
+.mob-ambient-input-bar.unified .composer-send {
+  margin-left: auto;
 }
