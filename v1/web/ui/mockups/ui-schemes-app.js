@@ -4780,9 +4780,7 @@ function renderAmbientMobile() {
       h('div', { class: 'mob-ambient-top-left' },
         h('h1', { text: appState.page === 'home' ? getGreeting() : PAGES.find((p) => p.id === appState.page)?.label || 'Neon' }),
       ),
-      h('div', { class: 'mob-camera-slot', 'aria-hidden': 'true' },
-        h('span', { class: 'mob-camera-dot' }),
-      ),
+      h('div', { class: 'mob-camera-slot', 'aria-hidden': 'true' }),
       h('div', { class: 'mob-ambient-top-right' },
         buildVoiceControlBtn({ mobile: true }),
         h('button', {
