@@ -1092,9 +1092,10 @@ button, input, select {
 }
 
 .ambient-cmd-bar {
-  display: flex;
+  display: grid;
+  /* Equal side columns keep the page tabs still when the status pill comes and goes. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
   border-radius: 999px;
@@ -1111,7 +1112,6 @@ button, input, select {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 210px;
   min-width: 0;
 }
 
@@ -1258,8 +1258,6 @@ button, input, select {
   text-overflow: ellipsis;
 }
 
-.device-frame[data-device="tablet"] .ambient-status-pill span:not(.u-dot),
-.device-frame[data-device="tablet"] .ambient-cmd-input > span,
 .device-frame[data-device="tablet"] .account-name,
 .device-frame[data-device="tablet"] .ambient-brand-mark span {
   display: none;
@@ -1288,7 +1286,6 @@ button, input, select {
 }
 
 .device-frame[data-device="tablet"] .ambient-cmd-bar {
-  grid-template-columns: auto 1fr auto;
   gap: 8px;
 }
 
@@ -1296,18 +1293,9 @@ button, input, select {
   display: none;
 }
 
-.device-frame[data-device="tablet"] .ambient-cmd-input {
-  max-width: 148px;
-  padding: 5px 7px 5px 10px;
-}
-
 .device-frame[data-device="tablet"] .ambient-nav-tab {
   padding: 5px 8px;
   font-size: 0.73rem;
-}
-
-.device-frame[data-device="tablet"] .ambient-status-pill span:last-child {
-  display: none;
 }
 
 /* On Ambient Chat, full-height Threads sidebar stretches cleanly beside Conversation with zero dead void */
@@ -3084,30 +3072,6 @@ button, input, select {
   color: var(--muted);
 }
 
-.mob-ambient-portal-dot {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--mood-1);
-  padding: 4px 8px;
-  border-radius: 999px;
-  font-size: 0.67rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  font-family: inherit;
-  cursor: pointer;
-}
-
-.mob-ambient-portal-dot.away {
-  color: var(--fg);
-  border-color: color-mix(in srgb, var(--mood-1) 48%, rgba(255, 255, 255, 0.18));
-  background: color-mix(in srgb, var(--mood-1) 16%, rgba(255, 255, 255, 0.06));
-}
-
 .mob-deck-handle-bar {
   flex: none;
   display: flex;
@@ -3183,7 +3147,7 @@ button, input, select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 6px 9px;
+  padding: 6px 4px 9px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(7, 10, 18, 0.82);
 }
@@ -3193,9 +3157,9 @@ button, input, select {
   border: 0;
   background: transparent;
   color: var(--muted);
-  padding: 5px 6px;
+  padding: 5px 4px;
   border-radius: 999px;
-  font-size: 0.69rem;
+  font-size: 0.67rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -3527,39 +3491,6 @@ button, input, select {
   margin: 0 auto;
 }
 
-.ambient-whisper-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.69rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--mood-1);
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  background: rgba(255, 255, 255, 0.04);
-  font-family: inherit;
-}
-
-.ambient-whisper-badge.clickable {
-  cursor: pointer;
-  transition: background 0.16s, border-color 0.16s;
-}
-
-.ambient-whisper-badge.clickable:hover {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: var(--border-hi);
-}
-
-.ambient-whisper-badge.away {
-  color: var(--fg);
-  border-color: color-mix(in srgb, var(--mood-1) 50%, rgba(255, 255, 255, 0.18));
-  background: color-mix(in srgb, var(--mood-1) 18%, rgba(255, 255, 255, 0.06));
-}
-
 .ambient-whisper-input-row {
   flex: 1 1 200px;
   min-width: 140px;
@@ -3869,56 +3800,6 @@ button, input, select {
    BIMODAL AMBIENT UI — ASYMMETRIC OPEN ROOM (NEON PRESENT) & NEON HIDDEN MODE
    ============================================================================ */
 
-/* Top bar presence mode toggle (Neon present <-> Neon hidden) */
-.ambient-presence-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  background: rgba(255, 255, 255, 0.045);
-  color: var(--fg);
-  font-size: 0.73rem;
-  font-weight: 700;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 0.16s, background 0.16s, box-shadow 0.16s;
-}
-
-.ambient-presence-toggle:hover {
-  border-color: var(--border-hi);
-  background: rgba(255, 255, 255, 0.09);
-}
-
-.ambient-presence-toggle.in-room {
-  border-color: color-mix(in srgb, var(--mood-1) 42%, rgba(255, 255, 255, 0.14));
-  background: color-mix(in srgb, var(--mood-1) 14%, rgba(255, 255, 255, 0.05));
-  color: #fff;
-}
-
-.ambient-presence-toggle.voice-only {
-  border-color: color-mix(in srgb, var(--mood-2) 48%, rgba(255, 255, 255, 0.16));
-  background: color-mix(in srgb, var(--mood-2) 16%, rgba(255, 255, 255, 0.05));
-  color: #fff;
-  box-shadow: 0 4px 16px -8px color-mix(in srgb, var(--mood-2) 70%, transparent);
-}
-
-.ambient-presence-toggle .presence-ico {
-  font-size: 0.78rem;
-  line-height: 1;
-  color: var(--mood-1);
-}
-
-.ambient-presence-toggle.voice-only .presence-ico {
-  color: var(--mood-2);
-}
-
-.device-frame[data-device="tablet"] .ambient-presence-toggle {
-  padding: 5px 9px;
-  font-size: 0.71rem;
-}
 
 /* Asymmetric Room Split: cards/chat on the left (~36.5%), Neon's framed Tech Sanctuary on the right (~63.5%) */
 .ambient-chat-world {
@@ -4070,7 +3951,8 @@ button, input, select {
   gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 2px 0;
+  padding: 2px 18px 2px 0;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 18px), transparent);
 }
 
 .ambient-thread-pills::-webkit-scrollbar {
@@ -4329,277 +4211,12 @@ button, input, select {
 }
 
 /* ============================================================================
-   OFF-SCREEN HARD-LIGHT PRESENCE BEACON + PORTAL EDGE AURA (OPTION A)
+   PORTAL EDGE AURA (shown while Neon is hidden)
    ============================================================================ */
 
-.neon-presence-beacon {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  padding: 4px 12px 4px 5px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--mood-1) 38%, rgba(255, 255, 255, 0.14));
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--mood-1) 14%, rgba(12, 18, 34, 0.92)),
-    color-mix(in srgb, var(--mood-2) 12%, rgba(9, 13, 25, 0.90))
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 0 18px -6px color-mix(in srgb, var(--mood-1) 52%, transparent);
-  color: var(--fg);
-  font-family: inherit;
-  cursor: pointer;
-  transition: transform 0.16s ease, border-color 0.18s ease, box-shadow 0.2s ease, background 0.2s ease;
-}
-
-.neon-presence-beacon:hover,
-.neon-presence-beacon:focus-visible {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--mood-1) 74%, #fff);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 0 24px -4px color-mix(in srgb, var(--mood-1) 70%, transparent);
-  outline: none;
-}
-
-.neon-presence-beacon.orb-only {
-  padding: 3px;
-  gap: 0;
-}
-
-.neon-presence-beacon.compact {
-  gap: 7px;
-  padding: 3px 9px 3px 4px;
-}
-
-.neon-presence-beacon.compact.orb-only {
-  padding: 2px;
-}
-
-.neon-beacon-orb {
-  position: relative;
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: radial-gradient(
-    circle at 50% 45%,
-    color-mix(in srgb, var(--mood-1) 24%, rgba(10, 17, 34, 0.94)) 0%,
-    rgba(6, 10, 22, 0.96) 72%
-  );
-  box-shadow:
-    inset 0 0 10px color-mix(in srgb, var(--mood-1) 32%, transparent),
-    0 0 14px -2px color-mix(in srgb, var(--mood-1) 48%, transparent);
-}
-
-.neon-presence-beacon.compact .neon-beacon-orb {
-  width: 26px;
-  height: 26px;
-}
-
-.neon-beacon-halo {
-  position: absolute;
-  inset: -4px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--mood-1) 34%, transparent) 0%,
-    color-mix(in srgb, var(--mood-2) 18%, transparent) 48%,
-    transparent 74%
-  );
-  animation: neon-beacon-breathe 3.4s ease-in-out infinite;
-  pointer-events: none;
-}
-
-.neon-beacon-ring-outer {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: conic-gradient(
-    from 0deg,
-    var(--mood-1) 0deg,
-    color-mix(in srgb, var(--mood-2) 85%, #fff) 110deg,
-    transparent 175deg,
-    color-mix(in srgb, var(--mood-1) 70%, transparent) 245deg,
-    var(--mood-1) 360deg
-  );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  animation: neon-beacon-spin 6.4s linear infinite;
-  pointer-events: none;
-}
-
-.neon-beacon-ring-inner {
-  position: absolute;
-  inset: 4px;
-  border-radius: 50%;
-  border: 1px dashed color-mix(in srgb, var(--mood-2) 62%, rgba(255, 255, 255, 0.25));
-  opacity: 0.72;
-  animation: neon-beacon-spin-rev 9.5s linear infinite;
-  pointer-events: none;
-}
-
-.neon-presence-beacon.compact .neon-beacon-ring-inner {
-  inset: 3px;
-}
-
-.neon-beacon-wave {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: 12px;
-}
-
-.neon-beacon-wave i {
-  display: block;
-  width: 2px;
-  height: 5px;
-  border-radius: 99px;
-  background: linear-gradient(180deg, #fff 0%, var(--mood-1) 100%);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--mood-1) 75%, transparent);
-  animation: neon-voice-idle 2.4s ease-in-out infinite;
-}
-
-.neon-beacon-wave i:nth-child(2) { height: 10px; animation-delay: 0.16s; }
-.neon-beacon-wave i:nth-child(3) { height: 7px; animation-delay: 0.34s; }
-.neon-beacon-wave i:nth-child(4) { height: 11px; animation-delay: 0.50s; }
-
-.neon-presence-beacon.compact .neon-beacon-wave {
-  height: 10px;
-  gap: 1.5px;
-}
-
-.neon-presence-beacon.compact .neon-beacon-wave i {
-  width: 1.8px;
-}
-
 /* State-reactive cadences for the Hard-Light Presence Beacon */
-.neon-presence-beacon.state-listening .neon-beacon-ring-outer,
-.neon-presence-beacon.state-speaking .neon-beacon-ring-outer {
-  animation-duration: 2.1s;
-}
-
-.neon-presence-beacon.state-listening .neon-beacon-halo,
-.neon-presence-beacon.state-speaking .neon-beacon-halo {
-  animation: neon-beacon-pulse-fast 1.25s ease-in-out infinite;
-}
-
-.neon-presence-beacon.state-listening .neon-beacon-wave i,
-.neon-presence-beacon.state-speaking .neon-beacon-wave i {
-  animation: neon-voice-active 0.78s ease-in-out infinite;
-}
-
-.neon-presence-beacon.state-thinking .neon-beacon-ring-outer,
-.neon-presence-beacon.state-working .neon-beacon-ring-outer {
-  animation-duration: 3.1s;
-}
-
-.neon-presence-beacon.state-thinking .neon-beacon-ring-inner,
-.neon-presence-beacon.state-working .neon-beacon-ring-inner {
-  animation-duration: 4.2s;
-  opacity: 0.92;
-}
-
-.neon-presence-beacon.state-thinking .neon-beacon-wave i,
-.neon-presence-beacon.state-working .neon-beacon-wave i {
-  background: linear-gradient(180deg, #fff 0%, var(--mood-2) 100%);
-  animation: neon-voice-active 1.28s ease-in-out infinite;
-}
-
-.neon-presence-beacon.state-needs-you {
-  border-color: color-mix(in srgb, var(--need) 68%, rgba(255, 255, 255, 0.22));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 0 22px -4px color-mix(in srgb, var(--need) 64%, transparent);
-}
-
-.neon-presence-beacon.state-needs-you .neon-beacon-halo {
-  animation: neon-beacon-alert 1.5s ease-in-out infinite;
-}
-
-.neon-presence-beacon.state-needs-you .neon-beacon-wave i {
-  background: linear-gradient(180deg, #fff6db 0%, var(--need) 100%);
-  animation: neon-voice-active 1.15s ease-in-out infinite;
-}
-
-.neon-beacon-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.1;
-  min-width: 0;
-  text-align: left;
-}
-
-.neon-beacon-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.03em;
-  color: #fff;
-  white-space: nowrap;
-}
-
-.neon-beacon-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--mood-1);
-  box-shadow: 0 0 8px var(--mood-1);
-  animation: neon-beacon-breathe 2.4s ease-in-out infinite;
-}
-
-.neon-presence-beacon.state-needs-you .neon-beacon-live-dot {
-  background: var(--need);
-  box-shadow: 0 0 8px var(--need);
-}
-
-.neon-beacon-sub {
-  font-size: 0.63rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: color-mix(in srgb, var(--mood-1) 52%, rgba(226, 232, 240, 0.86));
-  white-space: nowrap;
-}
-
-.neon-presence-beacon.compact .neon-beacon-title {
-  font-size: 0.67rem;
-}
-
-.neon-presence-beacon.compact .neon-beacon-sub {
-  font-size: 0.58rem;
-  max-width: 82px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* Tablet compaction so the voice dock stays roomy */
-.device-frame[data-device="tablet"] .neon-presence-beacon {
-  padding: 3px 9px 3px 4px;
-  gap: 7px;
-}
-
-.device-frame[data-device="tablet"] .neon-beacon-orb {
-  width: 28px;
-  height: 28px;
-}
-
-.device-frame[data-device="tablet"] .neon-beacon-sub {
-  max-width: 86px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* Portal Edge Aura (whisper-thin living hard-light seam where Neon's Tech Sanctuary sits) */
 .neon-portal-edge-aura {
@@ -4719,78 +4336,6 @@ button, input, select {
   animation: neon-edge-active 1.8s ease-in-out infinite;
 }
 
-/* Slim right-edge portal handle: subtle filament until hovered, 1-click summon back to Tech Sanctuary */
-.neon-portal-edge-tab {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 10px 7px 10px 8px;
-  border-radius: 12px 0 0 12px;
-  border: 1px solid color-mix(in srgb, var(--mood-1) 38%, rgba(255, 255, 255, 0.14));
-  border-right: 0;
-  background: rgba(9, 14, 28, 0.84);
-  backdrop-filter: blur(12px);
-  color: var(--fg);
-  font-family: inherit;
-  cursor: pointer;
-  box-shadow:
-    -6px 0 22px -8px color-mix(in srgb, var(--mood-1) 52%, transparent),
-    0 8px 22px -12px rgba(0, 0, 0, 0.8);
-  transition: padding 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.neon-portal-edge-aura:not(.active) .neon-portal-edge-tab {
-  pointer-events: none;
-}
-
-.neon-edge-tab-filament {
-  width: 3px;
-  height: 22px;
-  border-radius: 99px;
-  background: linear-gradient(180deg, var(--mood-1), var(--mood-2));
-  box-shadow: 0 0 10px color-mix(in srgb, var(--mood-1) 82%, transparent);
-}
-
-.neon-edge-tab-spark {
-  font-size: 0.72rem;
-  color: var(--mood-1);
-  line-height: 1;
-}
-
-.neon-edge-tab-label {
-  max-width: 0;
-  opacity: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: 0.70rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: rgba(241, 245, 249, 0.96);
-  transition: max-width 0.24s ease, opacity 0.18s ease, margin 0.2s ease;
-}
-
-.neon-portal-edge-tab:hover,
-.neon-portal-edge-tab:focus-visible {
-  padding-left: 11px;
-  padding-right: 11px;
-  background: color-mix(in srgb, var(--mood-1) 14%, rgba(10, 16, 32, 0.94));
-  border-color: color-mix(in srgb, var(--mood-1) 72%, #fff);
-  box-shadow:
-    -8px 0 28px -6px color-mix(in srgb, var(--mood-1) 70%, transparent),
-    0 10px 26px -10px rgba(0, 0, 0, 0.85);
-  outline: none;
-}
-
-.neon-portal-edge-tab:hover .neon-edge-tab-label,
-.neon-portal-edge-tab:focus-visible .neon-edge-tab-label {
-  max-width: 220px;
-  opacity: 1;
-}
 
 /* Mobile composer & input bar luminous presence state when Neon is off-screen */
 .mob-ambient-input-bar.is-offscreen {
@@ -4860,31 +4405,6 @@ button, input, select {
 
 .voice-wave-bars.state-needs-you i {
   background: var(--need);
-}
-
-@keyframes neon-beacon-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-@keyframes neon-beacon-spin-rev {
-  from { transform: rotate(360deg); }
-  to { transform: rotate(0deg); }
-}
-
-@keyframes neon-beacon-breathe {
-  0%, 100% { transform: scale(0.92); opacity: 0.62; }
-  50% { transform: scale(1.08); opacity: 1; }
-}
-
-@keyframes neon-beacon-pulse-fast {
-  0%, 100% { transform: scale(0.90); opacity: 0.65; }
-  50% { transform: scale(1.16); opacity: 1; }
-}
-
-@keyframes neon-beacon-alert {
-  0%, 100% { transform: scale(0.92); opacity: 0.58; }
-  50% { transform: scale(1.20); opacity: 1; }
 }
 
 @keyframes neon-edge-breathe {
@@ -5033,30 +4553,6 @@ button, input, select {
 .ambient-voice-control-btn.on .vc-wave i:nth-child(4),
 .vc-wave.on i:nth-child(4) { animation-delay: 0.42s; }
 
-.ambient-help-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
-}
-
-.ambient-help-btn:hover {
-  color: var(--fg);
-  border-color: var(--border-hi);
-  background: rgba(255, 255, 255, 0.09);
-}
-
 .ambient-status-pill.is-running {
   border-color: color-mix(in srgb, var(--run) 48%, rgba(255, 255, 255, 0.14));
   background: color-mix(in srgb, var(--run) 12%, rgba(14, 22, 36, 0.85));
@@ -5069,10 +4565,6 @@ button, input, select {
 }
 
 .device-frame[data-device="tablet"] .ambient-voice-control-btn .vc-label {
-  display: none;
-}
-
-.device-frame[data-device="tablet"] .ambient-help-btn {
   display: none;
 }
 
@@ -5745,8 +5237,9 @@ button, input, select {
   font-size: 0.74rem;
   color: var(--fg);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .voice-catchup-actions {
@@ -5788,6 +5281,18 @@ button, input, select {
   gap: 6px;
   min-width: 0;
 }
+
+/* Titles that carry a decision wrap instead of being cut off. */
+.u-row-title-line .u-row-title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* Needs-you buttons drop under the title when the card is narrow. */
+.u-row:has(.need-cat-tag) { flex-wrap: wrap; row-gap: 6px; }
+.u-row:has(.need-cat-tag) > .u-row-main { flex: 1 1 230px; }
+.u-row:has(.need-cat-tag) > .need-inline-btns { margin-left: auto; }
 
 .need-cat-tag {
   flex: none;
@@ -6587,10 +6092,10 @@ button, input, select {
 .proj-subtabs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  padding: 0 14px 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
 }
 
 .proj-subtab-btn {
@@ -7028,7 +6533,10 @@ button, input, select {
 .thread-hygiene-wrap { display: flex; flex-direction: column; gap: 8px; }
 .thread-filter-bar { display: flex; flex-direction: column; gap: 6px; }
 .thread-list-scroll { display: flex; flex-direction: column; gap: 5px; max-height: 400px; overflow-y: auto; }
-.thread-row-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.thread-row-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; margin-left: auto; }
+/* Actions drop under the title when the list is narrow, so titles stay readable. */
+.chat-thread-row { flex-wrap: wrap; row-gap: 6px; }
+.chat-thread-row > .u-row-main { flex: 1 1 210px; }
 .thread-unread-badge {
   display: inline-flex;
   align-items: center;
@@ -7053,40 +6561,45 @@ button, input, select {
 }
 
 /* Step 7: Draggable Desktop Split, Presets Pill, Reply Drawer & Persistent Workbench */
-.split-presets-pill {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: rgba(2, 6, 23, 0.42);
-  padding: 2px;
-}
-
-.split-preset-btn {
-  padding: 3px 7px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font-size: 0.67rem;
-  font-family: var(--font-mono);
-  cursor: pointer;
-}
-
-.split-preset-btn.on {
-  background: rgba(56, 189, 248, 0.2);
-  color: var(--fg);
-}
-
 .ambient-split-divider {
   position: relative;
   z-index: 25;
   cursor: col-resize;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   touch-action: none;
   user-select: none;
+}
+
+/* Snap arrows above and below the grip. They overhang the narrow divider column. */
+.split-nudge {
+  flex: none;
+  width: 22px;
+  height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.92);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.split-nudge:hover,
+.split-nudge:focus-visible {
+  border-color: var(--mood-1);
+  outline: none;
+}
+
+.split-nudge:disabled {
+  opacity: 0.3;
+  cursor: default;
+  border-color: var(--border);
 }
 
 .ambient-split-grip {
@@ -7820,4 +7333,169 @@ button, input, select {
 .mob-seg-pills[data-scroll-left="true"][data-scroll-right="true"] {
   -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 18px, #000 calc(100% - 22px), transparent 100%);
   mask-image: linear-gradient(90deg, transparent 0%, #000 18px, #000 calc(100% - 22px), transparent 100%);
+}
+
+/* ============================================================================
+   SHOW NEON / HIDE NEON — one control, left end of every message bar
+   ============================================================================ */
+.neon-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 112px;
+  min-height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--mood-1) 40%, rgba(255, 255, 255, 0.14));
+  background: color-mix(in srgb, var(--mood-1) 12%, rgba(255, 255, 255, 0.04));
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.neon-toggle:hover {
+  border-color: var(--border-hi);
+  background: color-mix(in srgb, var(--mood-1) 22%, rgba(255, 255, 255, 0.06));
+}
+
+.neon-toggle:focus-visible {
+  outline: 2px solid var(--mood-1);
+  outline-offset: 2px;
+}
+
+.neon-toggle .u-dot { flex: none; }
+
+.chat-composer.unified {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  container-type: inline-size;
+}
+
+.chat-composer.unified > .composer-shell {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Narrow panes and phones: the label stacks on two lines to leave room for typing. */
+.mob-composer .neon-toggle,
+.mob-ambient-input-bar .neon-toggle,
+.device-frame[data-device="tablet"] .neon-toggle {
+  min-width: 0;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 0.68rem;
+  line-height: 1.15;
+  text-align: left;
+}
+
+.mob-composer .neon-toggle-label,
+.mob-ambient-input-bar .neon-toggle-label,
+.device-frame[data-device="tablet"] .neon-toggle-label {
+  width: min-content;
+  white-space: normal;
+}
+
+@container (max-width: 420px) {
+  .chat-composer .neon-toggle { min-width: 0; padding: 0 9px; line-height: 1.15; text-align: left; }
+  .chat-composer .neon-toggle-label { width: min-content; white-space: normal; }
+}
+
+/* The single-column chat must stay single-column inside the tablet frame. */
+.device-frame[data-device] .chat-layout.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* ============================================================================
+   DECLUTTER PASS: TOP BAR
+   ============================================================================ */
+.ambient-status-pill.on {
+  border-color: var(--border-hi);
+  background: rgba(255, 255, 255, 0.09);
+}
+
+/* ============================================================================
+   DECLUTTER PASS: SPACING
+   ============================================================================ */
+.proj-steps-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* In a narrow message bar the text box gets its own line, tools sit under it. */
+.composer-shell {
+  container: composer / inline-size;
+}
+
+@container composer (max-width: 340px) {
+  .composer-field { flex-wrap: wrap; }
+  .composer-input-wrap { flex-basis: 100%; }
+  .composer-field .composer-send { margin-left: auto; }
+}
+
+/* ============================================================================
+   DECLUTTER PASS: PROJECTS IN A NARROW PANE
+   The project list becomes a compact picker above a full-width workspace.
+   ============================================================================ */
+.ambient-sub-cards {
+  container: subcards / inline-size;
+}
+
+@container subcards (max-width: 640px) {
+  .app-shell[data-scheme="ambient"] .projects-layout,
+  .app-shell[data-scheme="ambient"] .projects-layout.side-right {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .app-shell[data-scheme="ambient"] .projects-layout > .projects-sidebar-card:not(.expanded) {
+    order: -1;
+    height: auto;
+    align-self: start;
+    width: 100%;
+  }
+
+  .app-shell[data-scheme="ambient"] .projects-layout > .projects-sidebar-card:not(.expanded) .u-card-body {
+    flex: 0 1 auto;
+    max-height: 104px;
+  }
+
+  .projects-layout > .projects-sidebar-card:not(.expanded) .project-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+
+  .projects-layout > .projects-sidebar-card:not(.expanded) .proj-item {
+    padding: 6px 10px;
+    gap: 7px;
+  }
+
+  .projects-layout > .projects-sidebar-card:not(.expanded) .proj-item .u-row-sub,
+  .projects-layout > .projects-sidebar-card:not(.expanded) .proj-item .u-pill {
+    display: none;
+  }
+}
+
+.proj-plan-banner > div {
+  min-width: 0;
+}
+
+.proj-plan-banner .u-row-sub {
+  white-space: normal;
+}
+
+.card-action-btn {
+  white-space: nowrap;
+}
+
+/* Narrow tablet cards: let row titles wrap instead of cutting them off. */
+.device-frame[data-device="tablet"] .u-row-title {
+  white-space: normal;
 }

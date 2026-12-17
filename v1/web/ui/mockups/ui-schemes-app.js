@@ -32,15 +32,6 @@ const STATE_INFO = {
   'needs-you': { label: 'Needs your tap',     sprite: 'greet',     line: 'Two approvals waiting — tap either card and I’ll handle the rest.' },
 };
 
-const OFFSCREEN_PRESENCE_META = {
-  idle:        { label: 'Present · Ready', edge: 'Neon is here · Ready' },
-  listening:   { label: 'Listening…',      edge: 'Neon is listening…' },
-  thinking:    { label: 'Thinking…',       edge: 'Neon is thinking…' },
-  working:     { label: 'Working · Live',  edge: 'Neon is working…' },
-  speaking:    { label: 'Speaking · Live', edge: 'Neon is speaking…' },
-  'needs-you': { label: 'Needs your tap',  edge: 'Neon needs your tap' },
-};
-
 const appState = {
   scheme: 'ambient',
   device: 'desktop',
@@ -485,7 +476,7 @@ function transitionPresenceTo(targetMode, { reason = '', timeScale = null } = {}
     const seq = ++appState.tabTransitionSeq;
     appState.pendingPage = null;
     appState.portalStatus = 'exiting';
-    appState.ambientWhisperReply = reason || 'Neon hidden — tap Summon anytime to bring me back.';
+    appState.ambientWhisperReply = reason || 'Neon hidden — tap Show Neon to bring me back.';
     setPersonaLine(appState.ambientWhisperReply);
     syncStudioControls();
     stage.playPortalExit({
@@ -546,7 +537,7 @@ function triggerPortalExit() {
   appState.presenceOverride = defMode === 'voice' ? null : 'voice';
   renderApp();
   transitionPresenceTo('voice', {
-    reason: 'Neon hidden — tap Summon anytime to bring me back.',
+    reason: 'Neon hidden — tap Show Neon to bring me back.',
     timeScale: 1.55,
   });
 }
@@ -894,14 +885,14 @@ function getCommandItems() {
     },
     {
       group: 'Portal & Presence',
-      title: 'Play Portal Entrance (v39)',
+      title: 'Show Neon',
       sub: 'Drop out of the glowing digital portal down by the text input',
       badge: 'Enter',
       run: () => triggerPortalEntrance(),
     },
     {
       group: 'Portal & Presence',
-      title: 'Play Straight Digital Exit (v44)',
+      title: 'Hide Neon',
       sub: 'Turn and step straight into the digital portal',
       badge: 'Exit',
       run: () => triggerPortalExit(),
@@ -1834,8 +1825,9 @@ function buildChatPage({ singleColumn = false } = {}) {
       ),
     ),
     h('div', { class: 'chat-composer unified', 'data-world-surface': 'chat-composer', 'data-world-radius': '16' },
+      buildNeonToggle(),
       buildComposerField({
-        placeholder: 'Message Neon, dictate, or type / for slash commands… (Shift+Enter for new line)',
+        placeholder: 'Message Neon…',
         sendLabel: 'Send',
         compact: false,
         showScope: true,
@@ -2496,42 +2488,26 @@ function createDesktopAmbientWorldProvider(rootEl) {
   };
 }
 
-function buildPresenceBeacon({ compact = false, showLabel = true, onClick = null } = {}) {
+// The one Show Neon / Hide Neon control. It sits at the left end of whichever
+// message bar is on screen, and the label always matches what a click will do.
+function buildNeonToggle() {
+  const hidden = getPresenceMode() === 'voice';
   const state = appState.neonState || 'idle';
-  const meta = OFFSCREEN_PRESENCE_META[state] || OFFSCREEN_PRESENCE_META.idle;
-  const phase = appState.portalStatus || 'gone';
+  const label = hidden ? 'Show Neon' : 'Hide Neon';
   return h('button', {
-    class: `neon-presence-beacon state-${state} phase-${phase} ${compact ? 'compact' : ''} ${showLabel ? 'with-label' : 'orb-only'}`.trim(),
+    class: `neon-toggle state-${state} ${hidden ? 'is-hidden' : 'is-shown'}`,
     type: 'button',
-    'data-presence-beacon': 'true',
-    'data-neon-state': state,
-    title: `${meta.edge} — click to summon Neon back into the room`,
-    'aria-label': `${meta.edge}. Summon Neon back into the room`,
-    onclick: onClick || (() => triggerPortalEntrance()),
+    'data-neon-toggle': hidden ? 'show' : 'hide',
+    title: hidden ? 'Bring Neon back into the room' : 'Hide Neon and use the full width',
+    onclick: () => (hidden ? triggerPortalEntrance() : triggerPortalExit()),
   },
-    h('span', { class: 'neon-beacon-orb', 'aria-hidden': 'true' },
-      h('span', { class: 'neon-beacon-halo' }),
-      h('span', { class: 'neon-beacon-ring-outer' }),
-      h('span', { class: 'neon-beacon-ring-inner' }),
-      h('span', { class: 'neon-beacon-wave' },
-        h('i'), h('i'), h('i'), h('i'),
-      ),
-    ),
-    showLabel
-      ? h('span', { class: 'neon-beacon-copy' },
-          h('span', { class: 'neon-beacon-title' },
-            h('span', { text: 'Neon' }),
-            h('span', { class: 'neon-beacon-live-dot', 'aria-hidden': 'true' }),
-          ),
-          h('span', { class: 'neon-beacon-sub', text: meta.label }),
-        )
-      : null,
+    h('span', { class: `u-dot ${state === 'needs-you' ? 'need' : 'run'}`, 'aria-hidden': 'true' }),
+    h('span', { class: 'neon-toggle-label', text: label }),
   );
 }
 
 function buildPortalEdgeAura({ mobile = false, active = isNeonOffscreen() } = {}) {
   const state = appState.neonState || 'idle';
-  const meta = OFFSCREEN_PRESENCE_META[state] || OFFSCREEN_PRESENCE_META.idle;
   const phase = appState.portalStatus || 'gone';
   return h('div', {
     class: `neon-portal-edge-aura state-${state} phase-${phase} ${mobile ? 'mobile' : 'desktop'} ${active ? 'active' : ''}`.trim(),
@@ -2541,20 +2517,6 @@ function buildPortalEdgeAura({ mobile = false, active = isNeonOffscreen() } = {}
   },
     !mobile ? h('div', { class: 'neon-portal-edge-seam', 'aria-hidden': 'true' }) : null,
     h('div', { class: 'neon-portal-bottom-seam', 'aria-hidden': 'true' }),
-    !mobile
-      ? h('button', {
-          class: 'neon-portal-edge-tab',
-          type: 'button',
-          'data-portal-edge-tab': 'true',
-          title: `${meta.edge} — click to summon Neon back into the room`,
-          'aria-label': `${meta.edge}. Summon Neon back into the room`,
-          onclick: () => triggerPortalEntrance(),
-        },
-          h('span', { class: 'neon-edge-tab-filament', 'aria-hidden': 'true' }),
-          h('span', { class: 'neon-edge-tab-spark', 'aria-hidden': 'true', text: '✦' }),
-          h('span', { class: 'neon-edge-tab-label', text: `${meta.edge} · Summon` }),
-        )
-      : null,
   );
 }
 
@@ -2651,6 +2613,7 @@ function syncRunTimerForState(state, activity = null) {
         }
         const txt = `${appState.runActivity}… ${formatElapsed(elapsedMs)}`;
         document.querySelectorAll('[data-run-elapsed]').forEach((el) => { el.textContent = txt; });
+        document.querySelectorAll('[data-run-elapsed-short]').forEach((el) => { el.textContent = formatElapsed(elapsedMs); });
         const hbSec = appState.runHeartbeatAt ? Math.max(0, Math.floor((Date.now() - appState.runHeartbeatAt) / 1000)) : 0;
         document.querySelectorAll('[data-run-heartbeat]').forEach((el) => { el.textContent = `heartbeat ${hbSec}s ago`; });
       }, 1000);
@@ -3117,6 +3080,39 @@ function handleSpokenCommand(phrase) {
   }
   // Not a command -> direct spoken turn to Neon
   submitComposerPrompt(text, { fromVoiceControl: true });
+}
+
+// Plain words for the top-right pill. It only exists while something is going on.
+const STATUS_PILL_LABELS = {
+  listening: 'Listening',
+  thinking: 'Thinking',
+  working: 'Working',
+  speaking: 'Speaking',
+  'needs-you': 'Needs you',
+};
+
+function buildStatusPill() {
+  const state = appState.neonState || 'idle';
+  // While Live Talk is on, the Voice button already says "Listening".
+  const quiet = state === 'idle' || (state === 'listening' && appState.liveTalk);
+  if (quiet && !appState.runStalled) return null;
+  const label = appState.runStalled ? 'Stalled' : (STATUS_PILL_LABELS[state] || 'Working');
+  const detail = appState.runStartedAt ? getRunProgressLabel() : label;
+  return h('button', {
+    class: `ambient-status-pill ${appState.runStartedAt ? 'is-running' : ''} ${appState.activityDrawerOpen ? 'on' : ''}`.trim(),
+    type: 'button',
+    'data-status-pill': 'true',
+    'data-activity-btn': 'true',
+    title: `${detail} · Show recent activity`,
+    'aria-label': `${label}. Show recent activity`,
+    onclick: () => { appState.activityDrawerOpen = !appState.activityDrawerOpen; renderApp(); },
+  },
+    h('span', { class: `u-dot ${appState.runStalled || state === 'needs-you' ? 'need' : 'run'}`, 'aria-hidden': 'true' }),
+    h('span', { text: label }),
+    appState.runStartedAt
+      ? h('span', { class: 'live-run-elapsed', 'data-run-elapsed-short': 'true', text: formatElapsed(Date.now() - appState.runStartedAt) })
+      : null,
+  );
 }
 
 function buildVoiceControlBtn({ mobile = false } = {}) {
@@ -3740,7 +3736,6 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
 
 function buildAmbientWhisperDock({ isSubPage = false, presenceMode = getPresenceMode(), inRoom = false } = {}) {
   const pending = appState.needs.filter((n) => !n.done);
-  const info = STATE_INFO[appState.neonState] || STATE_INFO.idle;
   const isVoiceMode = isNeonOffscreen(presenceMode);
   const quickChips = appState.page === 'home'
     ? [
@@ -3793,21 +3788,11 @@ function buildAmbientWhisperDock({ isSubPage = false, presenceMode = getPresence
       'data-world-surface': 'whisper-pill',
       'data-world-radius': '24',
     },
-      isVoiceMode
-        ? buildPresenceBeacon({ compact: false, showLabel: true })
-        : h('button', {
-            class: 'ambient-whisper-badge clickable',
-            type: 'button',
-            title: 'Hide Neon — full-width workspace (v44 exit)',
-            onclick: () => triggerPortalExit(),
-          },
-            h('span', { class: `u-dot ${appState.neonState === 'needs-you' ? 'need' : 'run'}` }),
-            h('span', { text: 'Neon' }),
-          ),
+      buildNeonToggle(),
       buildComposerField({
         placeholder: isVoiceMode
-          ? `Ask Neon (${info.label}) or type / for commands…`
-          : (appState.page === 'home' ? 'Ask Neon anything, dictate, or type /…' : `Ask Neon about ${pageLabel}…`),
+          ? 'Ask Neon or type /…'
+          : (appState.page === 'home' ? 'Ask Neon…' : `Ask about ${pageLabel}…`),
         sendLabel: isVoiceMode ? 'Send' : 'Ask',
         compact: inRoom,
         showScope: !inRoom,
@@ -4015,50 +4000,8 @@ function renderAmbientDesktop() {
       }),
     ),
     h('div', { class: 'ambient-bar-right' },
-      Beta.buildSplitPresetsPill(getBetaCtx()),
-      h('button', {
-        class: `ambient-presence-toggle ${isAvatarMode ? 'in-room' : 'voice-only'}`.trim(),
-        type: 'button',
-        'data-presence-toggle': 'true',
-        title: isAvatarMode
-          ? 'Hide Neon for the full-width workspace (Neon hidden, v44 exit)'
-          : 'Summon Neon back into her open room (Neon present, v39 entrance)',
-        onclick: () => togglePortalPresence(),
-      },
-        h('span', { class: 'presence-ico', text: isAvatarMode ? '✦' : '◉' }),
-        h('span', { text: isAvatarMode ? 'Neon present' : 'Neon hidden' }),
-      ),
       buildVoiceControlBtn({ mobile: false }),
-      h('button', {
-        class: `ambient-status-pill ${appState.runStartedAt ? 'is-running' : ''}`.trim(),
-        type: 'button',
-        'data-status-pill': 'true',
-        title: 'Open Neon command palette',
-        onclick: () => openCommandPalette(),
-      },
-        h('span', { class: `u-dot ${appState.neonState === 'needs-you' ? 'need' : 'run'}` }),
-        appState.runStartedAt
-          ? h('span', { class: 'live-run-elapsed', 'data-run-elapsed': 'true', text: getRunProgressLabel() })
-          : h('span', { text: info.label }),
-      ),
-      h('button', {
-        class: `ambient-help-btn ${appState.activityDrawerOpen ? 'on' : ''}`.trim(),
-        type: 'button',
-        'data-activity-btn': 'true',
-        title: 'Recent Activity audit drawer',
-        'aria-label': 'Recent Activity',
-        text: '◷',
-        onclick: () => { appState.activityDrawerOpen = !appState.activityDrawerOpen; renderApp(); },
-      }),
-      h('button', {
-        class: 'ambient-help-btn',
-        type: 'button',
-        'data-shortcuts-btn': 'true',
-        title: 'Keyboard & Voice Shortcuts (?)',
-        'aria-label': 'Keyboard and voice shortcuts',
-        text: '?',
-        onclick: () => openShortcutSheet(),
-      }),
+      buildStatusPill(),
       Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: false }),
     ),
   );
@@ -4166,8 +4109,8 @@ function renderAmbientDesktop() {
             h('p', { text: 'Full-width Threads + Conversation · Neon hidden, still listening' }),
           ),
         ),
+        // No whisper dock here: the conversation's own composer is the message bar.
         h('div', { class: 'ambient-sub-cards' }, buildChatPage()),
-        buildAmbientWhisperDock({ isSubPage: true, presenceMode: 'voice' }),
       );
     }
   } else {
@@ -4702,9 +4645,9 @@ function buildMobileChatBody({ onFocusInput = null } = {}) {
     'data-world-surface': 'mob-input',
     'data-world-radius': '14',
   },
-    isOffscreen ? buildPresenceBeacon({ compact: true, showLabel: false }) : null,
+    buildNeonToggle(),
     buildComposerField({
-      placeholder: 'Message Neon or tap mic to dictate…',
+      placeholder: 'Message Neon…',
       sendLabel: 'Send',
       compact: true,
       showScope: false,
@@ -4838,15 +4781,6 @@ function renderAmbientMobile() {
       h('button', {
         class: 'mob-ambient-search-btn',
         type: 'button',
-        'data-activity-btn': 'true',
-        title: 'Recent Activity',
-        'aria-label': 'Open Recent Activity',
-        text: '◷',
-        onclick: () => { appState.activityDrawerOpen = !appState.activityDrawerOpen; renderApp(); },
-      }),
-      h('button', {
-        class: 'mob-ambient-search-btn',
-        type: 'button',
         title: `Quick command (${getShortcutLabel()})`,
         'aria-label': 'Open Neon command search',
         text: '⌕',
@@ -4912,7 +4846,7 @@ function renderAmbientMobile() {
   if (appState.mobileDeckSnap === 'peek') {
     deckBody = h('div', { class: 'mob-deck-peek-ticker' },
       h('div', { class: 'mob-spot-actions', style: { marginTop: 0, alignItems: 'center' } },
-        isOffscreen ? buildPresenceBeacon({ compact: true, showLabel: true }) : null,
+        isOffscreen ? buildNeonToggle() : null,
         cue.actionLabel
           ? h('button', {
               class: 'u-btn need sm',
@@ -4944,27 +4878,14 @@ function renderAmbientMobile() {
   // Persistent unified composer bar on non-Chat tabs so Neon always stands right by a consistent input!
   let mobAskBar = null;
   if (appState.mobileDeckSnap !== 'peek' && appState.page !== 'chat') {
-    const info = STATE_INFO[appState.neonState] || STATE_INFO.idle;
     mobAskBar = h('div', {
       class: `mob-ambient-input-bar unified ${isOffscreen ? 'is-offscreen' : ''}`.trim(),
       'data-world-surface': 'mob-input',
       'data-world-radius': '16',
     },
-      isOffscreen
-        ? buildPresenceBeacon({ compact: true, showLabel: false })
-        : h('button', {
-            class: 'mob-ambient-portal-dot',
-            type: 'button',
-            title: 'Have Neon exit through portal',
-            onclick: () => togglePortalPresence(),
-          },
-            h('span', { class: `u-dot ${appState.neonState === 'needs-you' ? 'need' : 'run'}` }),
-            h('span', { text: 'Neon' }),
-          ),
+      buildNeonToggle(),
       buildComposerField({
-        placeholder: isOffscreen
-          ? `Neon (${info.label}) — ask or dictate…`
-          : 'Ask Neon or tap mic…',
+        placeholder: 'Ask Neon…',
         sendLabel: 'Ask',
         compact: true,
         showScope: false,

@@ -853,7 +853,7 @@ export function buildReauthModal(ctx) {
 // ============================================================================
 
 export function buildAccountIdentityChip(ctx, { mobile = false } = {}) {
-  const { h, appState, setPage, renderApp, pushToast } = ctx;
+  const { h, appState, setPage, renderApp, pushToast, openShortcutSheet } = ctx;
   const user = appState.userIdentity;
 
   return h('div', { class: `account-chip-wrap ${mobile ? 'mobile' : ''}`.trim() },
@@ -881,6 +881,28 @@ export function buildAccountIdentityChip(ctx, { mobile = false } = {}) {
               h('div', { class: 'account-pop-sub', text: user.sessionAge }),
             ),
           ),
+          h('button', {
+            class: 'account-pop-item',
+            type: 'button',
+            'data-activity-btn': 'true',
+            text: '◷ Recent activity',
+            onclick: () => {
+              appState.accountMenuOpen = false;
+              appState.activityDrawerOpen = true;
+              renderApp();
+            },
+          }),
+          h('button', {
+            class: 'account-pop-item',
+            type: 'button',
+            'data-shortcuts-btn': 'true',
+            text: '⌨ Keyboard & voice shortcuts',
+            onclick: () => {
+              appState.accountMenuOpen = false;
+              renderApp();
+              openShortcutSheet();
+            },
+          }),
           h('button', {
             class: 'account-pop-item',
             type: 'button',
@@ -2160,7 +2182,7 @@ export function buildFullProjectsPage(ctx) {
     makeCardHead({
       cardId: 'proj-detail',
       dotKind: curKind,
-      title: `${current.name} · Workspace`,
+      title: current.name,
       pillText: current.statusLabel,
       pillKind: curKind,
       extraRight: h('button', {
@@ -3097,12 +3119,10 @@ export function applyDesktopSplitPreset(ctx, preset) {
     appState.desktopSplitPct = 36.5;
     appState.presenceOverride = 'avatar';
     transitionPresenceTo('avatar', { reason: 'Sanctuary 36/64 split — Neon centered in her room.' });
-    pushToast({ text: 'Layout: Sanctuary (36/64)', kind: 'info', durationMs: 2200 });
   } else if (preset === 'work') {
     appState.desktopSplitPct = 68;
     appState.presenceOverride = 'avatar';
     transitionPresenceTo('avatar', { reason: 'Work 68/32 split — wider workspace with Neon beside you.' });
-    pushToast({ text: 'Layout: Work (68/32)', kind: 'info', durationMs: 2200 });
   } else {
     appState.desktopSplitPreset = 'full';
     appState.presenceOverride = 'voice';
@@ -3113,37 +3133,33 @@ export function applyDesktopSplitPreset(ctx, preset) {
   requestAnimationFrame(() => stage._resize?.());
 }
 
-export function buildSplitPresetsPill(ctx) {
-  const { h, appState, getPresenceMode } = ctx;
-  const isFull = getPresenceMode() !== 'avatar';
-  const curPreset = isFull
-    ? 'full'
-    : (appState.desktopSplitPct >= 54 ? 'work' : 'sanctuary');
-
-  const presets = [
-    { id: 'sanctuary', label: '36/64', title: 'Sanctuary split (36% workspace / 64% Neon room)' },
-    { id: 'work',      label: '68/32', title: 'Work split (68% workspace / 32% Neon room)' },
-    { id: 'full',      label: '100/0', title: 'Full-width workspace (Neon hidden)' },
-  ];
-
-  return h('div', { class: 'split-presets-pill', role: 'group', 'aria-label': 'Workspace split presets', 'data-split-presets': 'true' },
-    presets.map((p) =>
-      h('button', {
-        class: `split-preset-btn ${curPreset === p.id ? 'on' : ''}`.trim(),
-        type: 'button',
-        title: p.title,
-        'data-split-preset': p.id,
-        text: p.label,
-        onclick: () => applyDesktopSplitPreset(ctx, p.id),
-      }),
-    ),
-  );
-}
-
 export function buildDraggableSplitDivider(ctx) {
   const { h, appState, stage } = ctx;
 
   let dragging = false;
+
+  // Two arrows on the handle snap the divider either way. Hiding Neon is the
+  // Hide Neon button's job, so there is no third "full width" control here.
+  const nudge = (preset, glyph, label) => h('button', {
+    class: 'split-nudge',
+    type: 'button',
+    title: label,
+    'aria-label': label,
+    'data-split-preset': preset,
+    text: glyph,
+    onpointerdown: (e) => e.stopPropagation(),
+    ondblclick: (e) => e.stopPropagation(),
+    onclick: (e) => { e.stopPropagation(); applyDesktopSplitPreset(ctx, preset); },
+  });
+  const moreNeon = nudge('sanctuary', '‹', 'Give Neon more room');
+  const moreWork = nudge('work', '›', 'Give the workspace more room');
+  const syncNudges = () => {
+    const pct = appState.desktopSplitPct || 36.5;
+    moreNeon.disabled = pct <= 36.5;
+    moreWork.disabled = pct >= 68;
+  };
+  syncNudges();
+
   const divider = h('div', {
     class: 'ambient-split-divider',
     role: 'separator',
@@ -3152,7 +3168,7 @@ export function buildDraggableSplitDivider(ctx) {
     'aria-valuenow': String(Math.round(appState.desktopSplitPct || 36.5)),
     tabindex: '0',
     'data-split-divider': 'true',
-    title: 'Drag to resize split · Double-click to toggle 36/64 and 68/32',
+    title: 'Drag to resize · Double-click to switch sizes',
     ondblclick: () => {
       const next = appState.desktopSplitPct >= 54 ? 'sanctuary' : 'work';
       applyDesktopSplitPreset(ctx, next);
@@ -3165,6 +3181,7 @@ export function buildDraggableSplitDivider(ctx) {
         appState.desktopSplitPreset = appState.desktopSplitPct >= 54 ? 'work' : 'sanctuary';
         const splitEl = divider.parentElement;
         if (splitEl) splitEl.style.setProperty('--ambient-left-pct', `${appState.desktopSplitPct}%`);
+        syncNudges();
         stage._resize?.();
       }
     },
@@ -3197,7 +3214,9 @@ export function buildDraggableSplitDivider(ctx) {
       window.addEventListener('pointerup', onUp);
     },
   },
+    moreNeon,
     h('span', { class: 'ambient-split-grip', 'aria-hidden': 'true' }),
+    moreWork,
   );
 
   return divider;
@@ -3363,7 +3382,7 @@ export function buildPersistentWorkbenchPage(ctx) {
 
     if (active.id === 'mockups') {
       const mocks = [
-        { name: 'Tech Sanctuary + Draggable Split', tag: 'Active', detail: 'Sanctuary 36/64, Work 68/32, and Full-width 100/0 presets with smooth pointer drag.' },
+        { name: 'Tech Sanctuary + Draggable Split', tag: 'Active', detail: 'Drag the divider or tap its arrows to resize. Hide Neon gives the workspace the full width.' },
         { name: 'Mobile Director + Capture Sheet', tag: 'Synced', detail: 'Unified mobile tabs, keyboard stage collapse, and 1-tap terminal text capture.' },
         { name: 'Avatar Motion & Portal Clips', tag: '6 clips', detail: 'v39 entrance, v44 straight exit, attentive idle, listening, thinking, and walk.' },
       ];
