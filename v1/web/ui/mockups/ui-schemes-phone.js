@@ -135,7 +135,6 @@ export function buildPhoneDome(ctx, { pages, badgeFor }) {
     },
   },
     h('span', { class: 'nd-ring', 'aria-hidden': 'true' }),
-    h('span', { class: 'nd-mic', 'aria-hidden': 'true', text: '🎙' }),
     h('span', { class: 'nd-label', text: appState.radialHeld ? 'Listening' : active.label }),
     waiting > 0 ? h('span', { class: `nd-count ${needsYou ? 'need' : ''}`.trim(), text: String(waiting) }) : null,
   );

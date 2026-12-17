@@ -94,7 +94,7 @@
   transform: translateX(-50%);
   width: 100px;
   height: 52px;
-  padding: 0 6px 7px;
+  padding: 0 6px 13px;
   border: 0;
   border-radius: 100px 100px 0 0 / 52px 52px 0 0;
   background: linear-gradient(165deg, #8fa9ff, #5369da 70%);
@@ -104,7 +104,6 @@
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  gap: 2px;
   font: inherit;
   cursor: pointer;
   pointer-events: auto;
@@ -113,8 +112,6 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-
-.nd-mic { font-size: 10px; line-height: 1; opacity: 0.85; }
 
 .nd-label {
   font-size: 0.82rem;
