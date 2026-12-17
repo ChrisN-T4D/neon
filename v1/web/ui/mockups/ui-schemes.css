@@ -2591,7 +2591,6 @@ button, input, select {
 
 .mob-quick-strip::-webkit-scrollbar { display: none; }
 .mob-quick-strip .u-chip { flex: none; padding: 7px 13px; font-size: 0.78rem; }
-.mob-ambient-deck .mob-quick-strip { padding-right: 92px; }
 
 .mob-composer {
   display: flex;
@@ -4553,17 +4552,6 @@ button, input, select {
 .ambient-voice-control-btn.on .vc-wave i:nth-child(4),
 .vc-wave.on i:nth-child(4) { animation-delay: 0.42s; }
 
-.ambient-status-pill.is-running {
-  border-color: color-mix(in srgb, var(--run) 48%, rgba(255, 255, 255, 0.14));
-  background: color-mix(in srgb, var(--run) 12%, rgba(14, 22, 36, 0.85));
-}
-
-.live-run-elapsed {
-  font-family: var(--font-mono);
-  font-size: 0.71rem;
-  color: var(--fg);
-}
-
 .device-frame[data-device="tablet"] .ambient-voice-control-btn .vc-label {
   display: none;
 }
@@ -5074,6 +5062,13 @@ button, input, select {
   gap: 6px;
   padding: 6px 8px;
 }
+
+/* Floor space for Neon: the cards stop above her head, so she never stands over text.
+   Hiding her, or opening the keyboard, gives the space back. */
+.mob-ambient-deck .mob-ambient-input-bar:not(.is-offscreen),
+.mob-ambient-deck .mob-composer:not(.is-offscreen) { margin-top: 116px; }
+.mob-ambient-root.keyboard-open .mob-ambient-input-bar:not(.is-offscreen),
+.mob-ambient-root.keyboard-open .mob-composer:not(.is-offscreen) { margin-top: 0; }
 
 /* Non-blocking Toast Queue with 5-second Undo countdown */
 .ambient-toast-stack {

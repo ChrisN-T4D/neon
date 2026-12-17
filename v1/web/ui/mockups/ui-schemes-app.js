@@ -2613,7 +2613,6 @@ function syncRunTimerForState(state, activity = null) {
         }
         const txt = `${appState.runActivity}… ${formatElapsed(elapsedMs)}`;
         document.querySelectorAll('[data-run-elapsed]').forEach((el) => { el.textContent = txt; });
-        document.querySelectorAll('[data-run-elapsed-short]').forEach((el) => { el.textContent = formatElapsed(elapsedMs); });
         const hbSec = appState.runHeartbeatAt ? Math.max(0, Math.floor((Date.now() - appState.runHeartbeatAt) / 1000)) : 0;
         document.querySelectorAll('[data-run-heartbeat]').forEach((el) => { el.textContent = `heartbeat ${hbSec}s ago`; });
       }, 1000);
@@ -3085,33 +3084,28 @@ function handleSpokenCommand(phrase) {
 // Plain words for the top-right pill. It only exists while something is going on.
 const STATUS_PILL_LABELS = {
   listening: 'Listening',
-  thinking: 'Thinking',
-  working: 'Working',
   speaking: 'Speaking',
   'needs-you': 'Needs you',
 };
 
 function buildStatusPill() {
   const state = appState.neonState || 'idle';
+  // Thinking, working and stalled runs are already reported by the run bar under the header.
+  if (appState.runStalled || state === 'thinking' || state === 'working') return null;
   // While Live Talk is on, the Voice button already says "Listening".
-  const quiet = state === 'idle' || (state === 'listening' && appState.liveTalk);
-  if (quiet && !appState.runStalled) return null;
-  const label = appState.runStalled ? 'Stalled' : (STATUS_PILL_LABELS[state] || 'Working');
-  const detail = appState.runStartedAt ? getRunProgressLabel() : label;
+  if (state === 'idle' || (state === 'listening' && appState.liveTalk)) return null;
+  const label = STATUS_PILL_LABELS[state] || state;
   return h('button', {
-    class: `ambient-status-pill ${appState.runStartedAt ? 'is-running' : ''} ${appState.activityDrawerOpen ? 'on' : ''}`.trim(),
+    class: `ambient-status-pill ${appState.activityDrawerOpen ? 'on' : ''}`.trim(),
     type: 'button',
     'data-status-pill': 'true',
     'data-activity-btn': 'true',
-    title: `${detail} · Show recent activity`,
+    title: `${label} · Show recent activity`,
     'aria-label': `${label}. Show recent activity`,
     onclick: () => { appState.activityDrawerOpen = !appState.activityDrawerOpen; renderApp(); },
   },
-    h('span', { class: `u-dot ${appState.runStalled || state === 'needs-you' ? 'need' : 'run'}`, 'aria-hidden': 'true' }),
+    h('span', { class: `u-dot ${state === 'needs-you' ? 'need' : 'run'}`, 'aria-hidden': 'true' }),
     h('span', { text: label }),
-    appState.runStartedAt
-      ? h('span', { class: 'live-run-elapsed', 'data-run-elapsed-short': 'true', text: formatElapsed(Date.now() - appState.runStartedAt) })
-      : null,
   );
 }
 
@@ -4750,7 +4744,7 @@ function createMobileAmbientWorldProvider(rootEl) {
       }
     }
 
-    const heightPx = Math.max(138, Math.min(160, H * 0.20));
+    const heightPx = Math.max(96, Math.min(112, H * 0.14)); // fits the floor space in ui-schemes.css
     const wantLeft = appState.ambientSide === 'left';
     return {
       surfaces,
