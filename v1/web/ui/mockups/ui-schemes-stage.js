@@ -30,6 +30,9 @@ const MODELS = {
   },
 };
 
+// The bench's back panel reclines back by this X rotation; Neon's torso leans the same amount while seated on it.
+const BENCH_RECLINE = -0.14;
+
 // Camera framing presets for different spatial habitats (model normalized to height ~1.72, feet at y=0)
 const FRAMINGS = {
   full:            { pos: [0, 1.05, 3.05], target: [0, 0.88, 0], fov: 32, plinth: true },
@@ -1399,9 +1402,10 @@ export class NeonSpatialStage {
     root.add(body);
     const fillMats = [];
     const edgeMats = [];
-    // Edges a touch more saturated than the shared prop default, so they stay cyan and not white on a dark deck.
+    // Edges a touch more saturated than the shared prop default, so they stay cyan and not white on a dark deck,
+    // but kept dimmer than her other props so the glow reads as seating, not a spotlight on her.
     const add = (geo, opts, pos, rot = [0, 0, 0]) => {
-      const part = this._makeHardLightPart(geo, { color: 0x1ad0ff, edgeColor: 0x4fe3ff, ...opts });
+      const part = this._makeHardLightPart(geo, { color: 0x1ad0ff, edgeColor: 0x7ce9ff, ...opts });
       part.group.position.set(pos[0], pos[1], pos[2]);
       part.group.rotation.set(rot[0], rot[1], rot[2]);
       body.add(part.group);
@@ -1410,8 +1414,8 @@ export class NeonSpatialStage {
     };
 
     // Floating seat slab, and a dimmer plate hovering under it so the seat reads as held up by light.
-    add(new THREE.BoxGeometry(0.84, 0.05, 0.36), { opacity: 0.16, edgeOpacity: 0.85 }, [0, SEAT - 0.025, 0]);
-    add(new THREE.BoxGeometry(0.60, 0.008, 0.25), { opacity: 0.12, edgeOpacity: 0.55 }, [0, SEAT - 0.10, 0]);
+    add(new THREE.BoxGeometry(0.84, 0.05, 0.36), { opacity: 0.12, edgeOpacity: 0.55 }, [0, SEAT - 0.025, 0]);
+    add(new THREE.BoxGeometry(0.60, 0.008, 0.25), { opacity: 0.09, edgeOpacity: 0.35 }, [0, SEAT - 0.10, 0]);
 
     // Two tapered blade legs, a trapezoid in side view pushed out to a thin slab.
     const leg = new THREE.Shape();
@@ -1422,17 +1426,17 @@ export class NeonSpatialStage {
     leg.closePath();
     const legGeo = new THREE.ExtrudeGeometry(leg, { depth: 0.04, bevelEnabled: false });
     legGeo.translate(0, 0, -0.02);
-    for (const x of [-0.34, 0.34]) add(legGeo, { opacity: 0.14, edgeOpacity: 0.80 }, [x, 0, 0], [0, -Math.PI / 2, 0]);
+    for (const x of [-0.34, 0.34]) add(legGeo, { opacity: 0.10, edgeOpacity: 0.50 }, [x, 0, 0], [0, -Math.PI / 2, 0]);
 
     // A slim reclined back panel on two thin posts.
-    const lean = -0.14;
-    add(new THREE.BoxGeometry(0.78, 0.17, 0.025), { opacity: 0.14, edgeOpacity: 0.80 }, [0, SEAT + 0.24, -0.19], [lean, 0, 0]);
+    const lean = BENCH_RECLINE;
+    add(new THREE.BoxGeometry(0.78, 0.17, 0.025), { opacity: 0.10, edgeOpacity: 0.50 }, [0, SEAT + 0.24, -0.19], [lean, 0, 0]);
     for (const x of [-0.37, 0.37]) {
-      add(new THREE.BoxGeometry(0.022, 0.34, 0.022), { opacity: 0.30, edgeOpacity: 0.80 }, [x, SEAT + 0.15, -0.175], [lean, 0, 0]);
+      add(new THREE.BoxGeometry(0.022, 0.34, 0.022), { opacity: 0.20, edgeOpacity: 0.50 }, [x, SEAT + 0.15, -0.175], [lean, 0, 0]);
     }
 
     // Emitter line on the floor in front, so the whole thing looks projected.
-    add(new THREE.BoxGeometry(0.98, 0.008, 0.014), { edgesOnly: true, edgeOpacity: 0.80 }, [0, 0.006, 0.24]);
+    add(new THREE.BoxGeometry(0.98, 0.008, 0.014), { edgesOnly: true, edgeOpacity: 0.50 }, [0, 0.006, 0.24]);
 
     const scanMat = new THREE.MeshBasicMaterial({
       color: 0xa5f3fc,
@@ -1478,13 +1482,16 @@ export class NeonSpatialStage {
     }
     const p = b.progress;
     b.root.visible = p > 0.004;
-    if (!b.root.visible) return;
+    if (!b.root.visible) { b.lean = 0; return; }
 
     const s = p * p * (3 - 2 * p);
     const shimmer = (p > 0.02 && p < 0.98 && !this.reducedMotion) ? (0.90 + 0.10 * Math.sin(t * 34 + p * 12)) : 1.0;
     b.root.position.copy(this.worldPos);
     b.root.scale.setScalar(Math.max(0.01, this.worldScale));
     b.root.rotation.y = this.dragYaw + this.worldYawOffset;
+
+    // Her torso leans back with the bench's recline, so she reads as sitting in it rather than on top of it.
+    b.lean = BENCH_RECLINE * s;
 
     // Materialize upward from the floor, as her other props do.
     const sy = Math.max(0.02, s);
@@ -2225,7 +2232,7 @@ export class NeonSpatialStage {
       this.rigAnchor.position.set(0, 0, 0);
       this.rigAnchor.scale.setScalar(1);
       this.worldBenchWanted = false;
-      if (this.phoneBench) { this.phoneBench.root.visible = false; this.phoneBench.progress = 0; }
+      if (this.phoneBench) { this.phoneBench.root.visible = false; this.phoneBench.progress = 0; this.phoneBench.lean = 0; }
       this.worldPose = 'stand';
       this.worldYawOffset = 0;
       this.worldGoalYawOffset = 0;
@@ -3733,7 +3740,7 @@ export class NeonSpatialStage {
         if (this.portalGroup) this.portalGroup.visible = false;
         if (this.activeRig) this.activeRig.wrapper.visible = false;
         if (this.groundShadowGroup) this.groundShadowGroup.visible = false;
-        if (this.phoneBench) { this.phoneBench.root.visible = false; this.phoneBench.progress = 0; }
+        if (this.phoneBench) { this.phoneBench.root.visible = false; this.phoneBench.progress = 0; this.phoneBench.lean = 0; }
         if (this.sanctuaryGroup) this.sanctuaryGroup.visible = false;
         this.sanctuaryMode = false;
         this.sanctuaryRect = null;
@@ -3855,6 +3862,12 @@ export class NeonSpatialStage {
     if (this.activeRig) {
       this.activeRig.transitions.update(dt);
       this.activeRig.mixer.update(this.reducedMotion ? 0 : dt);
+
+      // Lean her torso back to the phone bench's reclined back angle while she is seated on it.
+      // Additive after the mixer, like the gaze offsets above; fades in and out with the bench.
+      if (this.phoneBench?.root.visible && this.phoneBench.lean && this.activeRig.hips) {
+        this.activeRig.hips.rotation.x += this.phoneBench.lean;
+      }
 
       // Return from one-shot reaction back to current state
       if (this.reactionTimer > 0 && !inPortal && this.portalPhase !== 'gone') {
