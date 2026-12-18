@@ -307,6 +307,74 @@ test('Ambient live-home helpers: lab meters, needs, today, running and the summa
   assert.equal(summaryLine({ needsReady: true, needs: 3 }), '3 need you');
 });
 
+test('Ambient quota helpers: Home meters, Settings engine lines and the routing sentence', async () => {
+  const { untilText, quotaMeters, describeLab } = await import('../web/ui/ambient/live-home.js');
+  const { engineQuotaLine } = await import('../web/ui/ambient/live-settings.js');
+  const { routeLineText } = await import('../web/ui/ambient/live-route.js');
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const at = (ms) => new Date(now + ms).toISOString();
+
+  assert.equal(untilText(at(-1000), now), '');
+  assert.equal(untilText('nonsense', now), '');
+  assert.equal(untilText(at(20 * 60_000), now), '20 min');
+  assert.equal(untilText(at(3 * 3600_000 + 5 * 60_000), now), '3 h 5 min');
+  assert.equal(untilText(at(31 * 3600_000), now), '31 h');
+  assert.equal(untilText(at(5 * 24 * 3600_000), now), '5 days');
+
+  // One meter per live window; a window already reset, a quiet third-party bucket and a missing reading are handled.
+  const q = quotaMeters({
+    clis: [
+      { id: 'claude', label: 'Claude Code', plan: 'Pro', windows: [
+        { kind: '5h', label: '5-hour', percent: 1, resetsAt: at(4 * 3600_000) },
+        { kind: 'weekly', label: 'weekly', percent: 92, resetsAt: at(50 * 3600_000) },
+        { kind: 'old', label: 'old', percent: 99, resetsAt: at(-60_000) },
+      ] },
+      { id: 'agy', label: 'Antigravity', plan: 'Pro', windows: [
+        { kind: 'weekly', label: 'weekly', percent: 99.9, resetsAt: at(31 * 3600_000) },
+        { kind: 'weekly-3p', label: '3P weekly', percent: 0, resetsAt: at(31 * 3600_000) },
+      ] },
+      { id: 'mystery', label: 'Mystery CLI', windows: [] },
+    ],
+  }, now);
+  assert.deepEqual(q.meters.map((m) => [m.id, m.val]), [
+    ['quota-claude-5h', '1%'], ['quota-claude-weekly', '92%'], ['quota-agy-weekly', '100%'], ['quota-mystery', 'n/a'],
+  ]);
+  assert.match(q.meters[1].detail, /prefers another engine/);
+  assert.match(q.meters[2].detail, /resets in 31 h.*skips it until then/);
+  assert.match(q.meters[3].detail, /assumes about half/);
+  assert.deepEqual(q.attention, ['Claude Code weekly at 92%', 'Antigravity weekly at 100%']);
+  assert.deepEqual(quotaMeters(null, now), { meters: [], attention: [] });
+
+  // The Lab card carries them, plus a paused engine; without readings it is exactly what it was.
+  const lab = { engines: [{ id: 'agy', label: 'Antigravity', enabled: true, ready: true, cooldownRemainingMs: 30 * 60_000 }] };
+  const withQuota = describeLab(lab, { clis: [{ id: 'agy', label: 'Antigravity', windows: [{ kind: 'weekly', label: 'weekly', percent: 50, resetsAt: at(3600_000) }] }] }, now);
+  assert.ok(withQuota.meters.some((m) => m.id === 'quota-agy-weekly'));
+  assert.ok(withQuota.attention.includes('Antigravity paused after a limit (back in 30 min)'));
+  assert.equal(withQuota.calm, false);
+  assert.deepEqual(describeLab(lab, null, now).meters.map((m) => m.id), ['engines']);
+
+  // Settings > Engines: what Auto routing thinks of each cloud engine, in words.
+  const cloud = { id: 'agy', tier: 'frontier' };
+  const win = (percent, extra = {}) => ({ known: true, spentPct: percent, exhausted: percent >= 99, hot: percent >= 90, worstWindow: { label: 'weekly', percent, resetsAt: at(31 * 3600_000) }, ...extra });
+  assert.equal(engineQuotaLine({ id: 'opencode', tier: 'local' }, { quota: win(100) }, now), null);
+  assert.deepEqual(engineQuotaLine(cloud, { cooldownRemainingMs: 20 * 60_000, quota: win(10) }, now), {
+    text: 'Paused after hitting a limit, back in 20 min. Auto routing skips it until then.', short: 'paused, back in 20 min', tone: 'need',
+  });
+  assert.match(engineQuotaLine(cloud, { cooldownRemainingMs: 0, quota: win(100) }, now).text, /weekly window 100% used, resets in 31 h\. Auto routing skips it until it resets/);
+  assert.equal(engineQuotaLine(cloud, { cooldownRemainingMs: 0, quota: win(100) }, now).short, 'weekly 100% used, Auto skips it');
+  assert.equal(engineQuotaLine(cloud, { quota: win(94) }, now).short, 'weekly 94% used, Auto avoids it');
+  assert.deepEqual(engineQuotaLine(cloud, { quota: win(40) }, now).tone, '');
+  assert.match(engineQuotaLine(cloud, { quota: { known: false } }, now).text, /assumes about half/);
+  assert.equal(engineQuotaLine(cloud, undefined, now).short, '');
+
+  // The line in the transcript: words only, never a reason code.
+  assert.equal(routeLineText({ routeNotice: 'Antigravity hit its usage limit, so Claude Code is taking over.', notice: 'x' }), 'Antigravity hit its usage limit, so Claude Code is taking over.');
+  assert.equal(routeLineText({ notice: 'claude (auto_quota_headroom)' }), '');
+  assert.equal(routeLineText({ notice: 'Frontier plans exhausted (Claude Code weekly 100%) — using OpenCode.' }), 'Frontier plans exhausted (Claude Code weekly 100%) — using OpenCode.');
+  assert.equal(routeLineText({}), '');
+  assert.equal(routeLineText(), '');
+});
+
 test('Ambient live-workbench helpers: settings parse, hosts, previews, GenOffice tabs, frame specs and clipping', () => {
   // /ui-config.js is a script, not JSON. Only the three fields the Workbench needs are kept, and the money URL must be http(s).
   const text = 'window.NEON_UI = {"writing":true,"office":false,"boardUrl":"","moneyMattersUrl":"https://money.example/app","rentalUrl":"","cad":false};\n';

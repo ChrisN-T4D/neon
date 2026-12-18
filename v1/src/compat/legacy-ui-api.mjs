@@ -41,6 +41,7 @@ function mapStoredEvent(ev, ownerUser = 'owner') {
         text: ev.text || '',
         ...(Array.isArray(ev.blocks) && ev.blocks.length ? { blocks: ev.blocks } : {}),
         ...(Array.isArray(ev.tools) && ev.tools.length ? { tools: ev.tools } : {}),
+        ...(ev.route && typeof ev.route === 'object' ? { route: ev.route } : {}),
       },
     };
   }
@@ -271,6 +272,9 @@ export function createLegacyUiAdapter({
             class: klass,
             klass,
             notice: ev.notice || (ev.reason ? `${ev.engineId} (${ev.reason})` : ''),
+            // The same facts, separate and in words, for UIs that show why an engine was chosen.
+            reason: ev.reason || '',
+            routeNotice: ev.notice || '',
           },
         });
       } else if (ev.type === 'text_delta') {

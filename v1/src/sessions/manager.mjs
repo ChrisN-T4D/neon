@@ -414,7 +414,9 @@ export class SessionManager extends EventEmitter {
       'auto_local_grunt',
       'auto_local_quick',
     ]);
-    if (requestedEngine === 'auto' && !effectiveLocalOnly && !localAutoReasons.has(pick.reason)) {
+    const manualCloud = requestedEngine !== 'auto' && !effectiveLocalOnly && pick.reason === 'manual'
+      && this.registry.getSpec(pick.engineId)?.tier !== 'local';
+    if ((requestedEngine === 'auto' && !effectiveLocalOnly && !localAutoReasons.has(pick.reason)) || manualCloud) {
       await this.router.refreshQuotas?.().catch(() => {});
       pick = this.router.pick({
         requested: requestedEngine,
@@ -424,6 +426,8 @@ export class SessionManager extends EventEmitter {
         lastEngine: this.#lastFrontierEngine(),
       });
     }
+    // How this turn got its engine, kept on the reply so the chat can always say why.
+    const route = { requested: requestedEngine, engineId: pick.engineId, reason: pick.reason, ...(pick.notice ? { notice: pick.notice } : {}) };
 
     const spec = this.registry.getSpec(pick.engineId);
     const rolloverReason = this.#shouldRollover(spec?.contextCap || 125000);
@@ -517,6 +521,9 @@ export class SessionManager extends EventEmitter {
       if (catchUpText) promptParts.push(`[Earlier messages from other engine in this segment]\n${catchUpText}`);
       const attCtx = atts.length ? await this.#buildAttachmentContext(atts, runner) : { promptBlock: '', deliver: [] };
       if (attCtx.promptBlock) promptParts.push(attCtx.promptBlock);
+      if (opts.failedFrom) {
+        promptParts.push(`[Handoff] ${opts.failedFrom} ran out of usage partway through this request, so you are taking over. It may already have changed files or run commands: check the working tree (for example git status and git diff) before redoing anything, then finish the request.`);
+      }
       promptParts.push(trimmed || 'Please examine the attached file(s).');
       const composedPrompt = promptParts.join('\n\n');
 
@@ -638,24 +645,32 @@ export class SessionManager extends EventEmitter {
       result = await runAttempt(pick.engineId, 'voice_handoff', null, { skipQuick: true });
     }
 
-    // Record cooldown whenever any engine hits a quota/rate limit, and auto-failover if auto-routed
+    // Record cooldown whenever any engine hits a quota/rate limit, and fail over to another cloud engine unless the turn is private
     if (result.rateLimited) {
       this.router.markRateLimited(result.engineId, result.errorMsg || undefined);
-      if (requestedEngine === 'auto' && !effectiveLocalOnly) {
+      // A private turn never leaves the local model, and a local engine has no plan to run out of; anything else may switch,
+      // including an engine picked by hand (the person is told, and the handoff note tells the next engine what happened).
+      const label = (id) => this.registry.getSpec(id)?.label || id;
+      if (!effectiveLocalOnly && this.registry.getSpec(result.engineId)?.tier !== 'local') {
         const nextPick = this.router.pick({
           requested: 'auto',
           page: activePage,
           localOnly: effectiveLocalOnly,
           prompt: trimmed,
+          escalate: true,
         });
         if (nextPick.engineId !== result.engineId) {
-          const failoverNotice = `${result.engineId} hit quota/rate-limit — automatically switching to ${nextPick.engineId}.`;
+          const failoverNotice = `${label(result.engineId)} hit its usage limit, so ${label(nextPick.engineId)} is taking over${nextPick.reason === 'fallback_local_quota_exhausted' ? ' (the other cloud plans are used up too)' : ''}.`;
           this.emit('stream', {
             type: 'notice',
             scopeId: this.scopeId,
             text: failoverNotice,
           });
-          result = await runAttempt(nextPick.engineId, 'auto_failover', failoverNotice);
+          route.failedOverFrom = result.engineId;
+          route.engineId = nextPick.engineId;
+          route.reason = 'auto_failover';
+          route.notice = failoverNotice;
+          result = await runAttempt(nextPick.engineId, 'auto_failover', failoverNotice, { failedFrom: label(result.engineId) });
         }
       }
     }
@@ -669,6 +684,7 @@ export class SessionManager extends EventEmitter {
       blocks: Array.isArray(result.blocks) && result.blocks.length ? result.blocks : null,
       tools: result.toolLog,
       error: result.errorMsg || null,
+      route,
       ...(result.quick ? { lane: 'quick' } : {}),
       ...privacy,
     });

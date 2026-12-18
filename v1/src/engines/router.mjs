@@ -109,6 +109,25 @@ export class EngineRouter {
     return this.registry.getSpec(engineId)?.label || engineId;
   }
 
+  /** Why an explicitly picked cloud engine may not get through the turn, or null when it looks fine. */
+  #manualWarning(engineId) {
+    const spec = this.registry.getSpec(engineId);
+    if (!spec || spec.tier === 'local') return null;
+    const now = this.nowFn();
+    const label = this.#label(engineId);
+    const until = this.cooldownUntil.get(engineId) || 0;
+    if (until > now) {
+      const min = Math.max(1, Math.ceil((until - now) / 60000));
+      return `${label} hit a usage limit and is paused for about ${min} min. You picked it, so Neon is trying anyway, and switches to another engine if the limit stops it.`;
+    }
+    const q = this.getEngineQuota(engineId, now);
+    if (!q.known) return null;
+    const stat = `${q.worstWindow.label} at ${Math.round(q.spentPct)}%`;
+    if (q.exhausted) return `${label} ${stat}: its plan looks used up. You picked it, so Neon is trying anyway, and switches to another engine if the limit stops it.`;
+    if (q.hot) return `${label} ${stat}: close to its limit. Neon switches to another engine if it runs out.`;
+    return null;
+  }
+
   #frontierOrder() {
     const seen = new Set();
     const out = [];
@@ -135,7 +154,7 @@ export class EngineRouter {
    *   and picks Frontier engines (Claude / Antigravity) by live subscription quota headroom,
    *   skipping exhausted (>= 99%) or cooled-down plans instead of defaulting blindly to Claude.
    */
-  pick({ requested = 'auto', page = 'chat', localOnly = false, prompt = '', lastEngine = null } = {}) {
+  pick({ requested = 'auto', page = 'chat', localOnly = false, prompt = '', lastEngine = null, escalate = false } = {}) {
     if (localOnly) {
       return { engineId: this.localEngine, reason: 'local_only' };
     }
@@ -145,7 +164,9 @@ export class EngineRouter {
         return { engineId: this.localEngine, reason: 'manual_local' };
       }
       if (this.registry.getSpec(requested)) {
-        return { engineId: requested, reason: 'manual' };
+        // A manual pick is always honored, but the owner is told when the engine is already near its limit.
+        const warning = this.#manualWarning(requested);
+        return { engineId: requested, reason: 'manual', ...(warning ? { notice: warning } : {}) };
       }
     }
 
@@ -157,15 +178,17 @@ export class EngineRouter {
     const wantsFrontier = FRONTIER_COMPLEX_RE.test(text);
     const isGrunt = LOCAL_GRUNT_RE.test(text);
 
+    // `escalate` is a retry after a cloud engine ran out: the work already needed a cloud engine, so only another cloud
+    // engine (or the local model once every plan is used up) is a fit, never the grunt and quick shortcuts below.
     // Voice always prefers local unless explicitly escalating
-    if (page === 'voice' && !wantsFrontier) {
+    if (page === 'voice' && !wantsFrontier && !escalate) {
       if (this.isAvailable(this.localEngine)) {
         return { engineId: this.localEngine, reason: 'voice_local_first' };
       }
     }
 
     // Grunt / mechanical / short quick tasks go straight to local model to preserve frontier quota
-    if (this.isAvailable(this.localEngine) && !wantsFrontier) {
+    if (this.isAvailable(this.localEngine) && !wantsFrontier && !escalate) {
       if (isGrunt) {
         return { engineId: this.localEngine, reason: 'auto_local_grunt' };
       }
@@ -244,6 +267,11 @@ export class EngineRouter {
       } else if (orderedFrontier[0] && orderedFrontier[0] !== chosen.id && (this.cooldownUntil.get(orderedFrontier[0]) || 0) > now) {
         reason = 'auto_quota_avoided';
         notice = `${this.#label(orderedFrontier[0])} is cooling down — using ${this.#label(chosen.id)}.`;
+      }
+
+      // Nothing better was available, but the choice is close to its limit: say so, since a long turn may not finish.
+      if (!notice && chosen.known && chosen.hot) {
+        notice = `${this.#label(chosen.id)} ${chosen.worstWindow.label} at ${Math.round(chosen.spentPct)}%: close to its limit. Neon switches to another engine if it runs out.`;
       }
 
       return {
