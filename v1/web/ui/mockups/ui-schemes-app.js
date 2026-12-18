@@ -67,6 +67,7 @@ const appState = {
   pendingConfirm: null, // { id, label, detail, onConfirm }
   voiceHint: '',
   dictating: false, // Dictate mic inside the composer field
+  phoneSheet: null, // phone preview only: 'plus' | 'record' | 'tray'
   dictationDraft: '', // partial transcript accumulated while dictating
   dictationCleaned: false,
   privateMode: false, // Private toggle in the composer (local GPU only)
@@ -2491,7 +2492,7 @@ function createDesktopAmbientWorldProvider(rootEl) {
 
 // The one Show Neon / Hide Neon control. It sits at the left end of whichever
 // message bar is on screen, and the label always matches what a click will do.
-function buildNeonToggle() {
+function buildNeonToggle(beforeToggle = null) {
   const hidden = getPresenceMode() === 'voice';
   const state = appState.neonState || 'idle';
   const label = hidden ? 'Show Neon' : 'Hide Neon';
@@ -2500,7 +2501,11 @@ function buildNeonToggle() {
     type: 'button',
     'data-neon-toggle': hidden ? 'show' : 'hide',
     title: hidden ? 'Bring Neon back into the room' : 'Hide Neon and use the full width',
-    onclick: () => (hidden ? triggerPortalEntrance() : triggerPortalExit()),
+    onclick: () => {
+      if (beforeToggle) beforeToggle();
+      if (hidden) triggerPortalEntrance();
+      else triggerPortalExit();
+    },
   },
     h('span', { class: `u-dot ${state === 'needs-you' ? 'need' : 'run'}`, 'aria-hidden': 'true' }),
     h('span', { class: 'neon-toggle-label', text: label }),
@@ -2899,6 +2904,7 @@ function paintDictation() {
   const text = appState.dictationDraft;
   dictationInputs().forEach((inp) => {
     inp.value = text;
+    Phone.syncPhoneField(inp);
     autoResizeTextarea(inp);
   });
 }
@@ -3428,7 +3434,7 @@ function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = fal
 // - Multi-line textarea (Shift+Enter newline, Enter sends, '/' opens slash menu)
 // - Dictate mic INSIDE the text field (never fires commands)
 // - Scope chip, Attachments, Queue/Steer while busy, Attach, Private, Voice route/Mute, and Send/Stop barge-in
-function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, showScope = true, onFocusInput = null, leadingAction = null } = {}) {
+function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, showScope = true, onFocusInput = null, leadingAction = null, phone = false } = {}) {
   const scope = getActiveScope();
   const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking';
   const isInterruptible = isBusy || appState.neonState === 'speaking' || appState.liveTalk;
@@ -3545,21 +3551,22 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       ),
     );
   }
-  if (appState.privateMode) {
+  // The phone box marks Private and dictation on the box itself, so it skips these pills.
+  if (appState.privateMode && !phone) {
     metaStripItems.push(
       h('span', { class: 'composer-meta-pill private', text: 'Local GPU only' }),
     );
   }
-  if (appState.dictating) {
+  if (appState.dictating && !phone) {
     metaStripItems.push(
       h('span', { class: 'composer-meta-pill dictating', text: 'Dictating into draft…' }),
     );
-  } else if (appState.dictationCleaned && appState.dictationDraft) {
+  } else if (appState.dictationCleaned && appState.dictationDraft && !phone) {
     metaStripItems.push(
       h('span', { class: 'composer-meta-pill cleaned', text: 'Cleaned draft · edit or Send' }),
     );
   }
-  if (isBusy) {
+  if (isBusy && !phone) {
     metaStripItems.push(
       h('div', { class: 'composer-delivery-toggle', 'data-delivery-toggle': 'true' },
         h('button', {
@@ -3682,6 +3689,24 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       handleFilesDropOrPaste(items);
     }
   });
+
+  if (phone) {
+    return Phone.buildPhoneComposer(getBetaCtx(), {
+      ta,
+      micBtn,
+      slashMenu,
+      chips: metaStripItems,
+      running: isInterruptible,
+      sendWord: isBusy ? (appState.deliveryMode === 'queue' ? 'Queue' : 'Steer') : null,
+      autoResize: autoResizeTextarea,
+      onStop: () => bargeInStop(),
+      onSend: () => {
+        const val = ta.value.trim() || 'What needs my attention next?';
+        ta.value = '';
+        submitComposerPrompt(val, { sourceEl: ta });
+      },
+    });
+  }
 
   return h('div', {
     class: `composer-shell ${compact ? 'compact' : ''} ${appState.chatDragOver ? 'drag-over' : ''}`.trim(),
@@ -4636,23 +4661,14 @@ function buildMobileChatBody({ onFocusInput = null } = {}) {
 
   const isOffscreen = isNeonOffscreen();
   const composer = h('div', {
-    class: `mob-composer unified ${isOffscreen ? 'is-offscreen' : ''}`.trim(),
+    class: `mob-composer unified pk ${isOffscreen ? 'is-offscreen' : ''}`.trim(),
     'data-world-surface': 'mob-input',
-    'data-world-radius': '14',
+    'data-world-radius': '26',
   },
-    buildComposerField({
-      placeholder: 'Message Neon…',
-      sendLabel: 'Send',
-      compact: true,
-      showScope: false,
-      onFocusInput,
-      leadingAction: buildNeonToggle(),
-    }),
+    buildComposerField({ placeholder: 'Message Neon…', compact: true, showScope: false, onFocusInput, phone: true }),
   );
 
   const wrap = h('div', { class: 'mob-chat-shell' },
-    Beta.buildMobileChatTopBar(getBetaCtx()),
-    Beta.buildChatControlsBar(getBetaCtx(), { mobile: true }),
     feed,
     quickStrip,
     composer,
@@ -4737,32 +4753,37 @@ function createMobileAmbientWorldProvider(rootEl) {
       };
     }
 
-    // Default Full-Height (and Half) mode: Neon stands full-figure cleanly on top of the bottom text input pill
-    let footY = H - 64;
-    if (inputEl) {
-      const ir = inputEl.getBoundingClientRect();
-      if (ir.width > 8 && ir.height > 8) {
-        footY = (ir.top - hostRect.top) - 5;
-      }
-    } else if (navEl) {
-      const nr = navEl.getBoundingClientRect();
-      if (nr.width > 8 && nr.height > 8) {
-        footY = (nr.top - hostRect.top) - 4;
-      }
+    // Default Full-Height (and Half) mode: Neon sits on the left end of the message box
+    const ir = inputEl?.getBoundingClientRect();
+    if (ir && ir.width > 8 && ir.height > 8) {
+      return {
+        surfaces,
+        anchor: {
+          key: 'mob:input-sit',
+          pose: 'sit',
+          kind: 'ledge',
+          xPx: (ir.left - hostRect.left) + 28,
+          yPx: Math.max(160, (ir.top - hostRect.top) + 3),
+          heightPx: 112,
+          z: 0.18,
+          yawOffset: 0.28,
+        },
+      };
     }
 
-    const heightPx = Math.max(96, Math.min(112, H * 0.14)); // fits the floor space in ui-schemes.css
-    const wantLeft = appState.ambientSide === 'left';
+    // No message box on screen: she stands on the dome's floor instead.
+    const nr = navEl?.getBoundingClientRect();
+    const footY = nr && nr.height > 8 ? (nr.top - hostRect.top) - 4 : H - 64;
     return {
       surfaces,
       anchor: {
-        key: wantLeft ? 'mob:input-stand-left' : 'mob:input-stand-right',
+        key: 'mob:floor-stand',
         pose: 'stand',
-        xPx: wantLeft ? 64 : Math.max(54, W - 64),
+        xPx: 64,
         yPx: Math.max(160, Math.min(H - 42, footY)),
-        heightPx,
+        heightPx: Math.max(96, Math.min(112, H * 0.14)),
         z: 0.18,
-        yawOffset: wantLeft ? 0.42 : -0.42,
+        yawOffset: 0.42,
       },
     };
   };
@@ -4775,27 +4796,20 @@ function renderAmbientMobile() {
 
   const worldLayer = h('div', { class: 'mob-ambient-canvas mob-world-layer', 'data-neon-habitat': 'true' }, portal.host);
 
-  const topBrief = h('div', { class: 'mob-ambient-top' },
-    h('div', { class: 'mob-ambient-top-row' },
-      h('div', { class: 'mob-ambient-top-left' },
-        h('h1', { text: appState.page === 'home' ? getGreeting() : PAGES.find((p) => p.id === appState.page)?.label || 'Neon' }),
-      ),
-      h('div', { class: 'mob-camera-slot', 'aria-hidden': 'true' }),
-      h('div', { class: 'mob-ambient-top-right' },
-        buildVoiceControlBtn({ mobile: true }),
-        h('button', {
-          class: 'mob-ambient-search-btn',
-          type: 'button',
-          title: `Quick command (${getShortcutLabel()})`,
-          'aria-label': 'Open Neon command search',
-          text: '⌕',
-          onclick: () => openCommandPalette(),
-        }),
-        Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: true }),
-      ),
-    ),
-    h('p', { text: appState.runStartedAt ? getRunProgressLabel() : (appState.page === 'home' ? `${pendingCount === 0 ? 'All clear' : `${pendingCount} items need you`} · 1 project building · Lab calm` : cue.text) }),
-  );
+  const openChats = () => {
+    appState.phoneSheet = null;
+    appState.radialOpen = false;
+    appState.mobileThreadSheetOpen = true;
+    renderApp();
+  };
+  const activeThread = appState.threads.find((t) => t.id === appState.activeThread);
+  const onChatPage = appState.page === 'chat';
+  const topBrief = Phone.buildPhoneTop(getBetaCtx(), {
+    title: onChatPage
+      ? (activeThread?.title || 'Chats')
+      : (appState.page === 'home' ? getGreeting() : PAGES.find((p) => p.id === appState.page)?.label || 'Neon'),
+    onTitle: onChatPage ? openChats : null,
+  });
 
   const setSnap = (next) => {
     if (appState.mobileDeckSnap === next) return;
@@ -4827,30 +4841,13 @@ function renderAmbientMobile() {
     onpointercancel: () => { handleDragStartY = null; },
   },
     h('span', { class: 'mob-deck-pill' }),
-    h('div', { class: 'mob-deck-meta' },
-      h('span', { style: { fontWeight: 600, color: 'var(--fg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, text: cue.text }),
-      appState.mobileDeckSnap === 'full'
-        ? h('button', {
-            class: 'mob-deck-snap-btn',
-            type: 'button',
-            title: 'Pull down for full-screen hangout with Neon',
-            text: 'Hang out ▾',
-            onclick: (e) => { e.stopPropagation(); setSnap('peek'); },
-          })
-        : h('button', {
-            class: 'mob-deck-snap-btn',
-            type: 'button',
-            title: 'Back to full-height cards',
-            text: 'Full cards ▴',
-            onclick: (e) => { e.stopPropagation(); setSnap('full'); },
-          }),
-    ),
   );
 
   const isOffscreen = isNeonOffscreen();
   let deckBody;
   if (appState.mobileDeckSnap === 'peek') {
     deckBody = h('div', { class: 'mob-deck-peek-ticker' },
+      h('div', { class: 'pk-peek-line', text: cue.text }),
       h('div', { class: 'mob-spot-actions', style: { marginTop: 0, alignItems: 'center' } },
         isOffscreen ? buildNeonToggle() : null,
         cue.actionLabel
@@ -4885,17 +4882,11 @@ function renderAmbientMobile() {
   let mobAskBar = null;
   if (appState.mobileDeckSnap !== 'peek' && appState.page !== 'chat') {
     mobAskBar = h('div', {
-      class: `mob-ambient-input-bar unified ${isOffscreen ? 'is-offscreen' : ''}`.trim(),
+      class: `mob-ambient-input-bar unified pk ${isOffscreen ? 'is-offscreen' : ''}`.trim(),
       'data-world-surface': 'mob-input',
-      'data-world-radius': '16',
+      'data-world-radius': '26',
     },
-      buildComposerField({
-        placeholder: 'Ask Neon…',
-        sendLabel: 'Ask',
-        compact: true,
-        showScope: false,
-        leadingAction: buildNeonToggle(),
-      }),
+      buildComposerField({ placeholder: 'Ask Neon…', compact: true, showScope: false, phone: true }),
     );
   }
 
@@ -4928,13 +4919,54 @@ function renderAmbientMobile() {
   );
 
   const edgeAura = buildPortalEdgeAura({ mobile: true, active: isOffscreen });
+  const corners = Phone.buildPhoneCorners(getBetaCtx(), {
+    unread: Beta.getUnreadThreadTotal(appState),
+    contextHigh: appState.contextPct >= 75,
+    onChats: openChats,
+  });
+  const plusSheet = Phone.buildPhonePlusSheet(getBetaCtx(), {
+    addFiles: (files) => Array.from(files || []).slice(0, 4).forEach((file) => {
+      const isImg = (file.type || '').startsWith('image/');
+      Beta.queueAttachmentWithProgress(getBetaCtx(), {
+        name: file.name || 'picture.jpg',
+        kind: isImg ? 'image' : 'doc',
+        size: `${Math.max(1, Math.round(file.size / 1024))} KB`,
+        previewUrl: isImg ? URL.createObjectURL(file) : null,
+        simulateError: file.size > 25 * 1024 * 1024,
+      });
+    }),
+    addClip: (secs) => Beta.queueAttachmentWithProgress(getBetaCtx(), {
+      name: `audio-clip-${secs}s.m4a`,
+      kind: 'doc',
+      size: `${secs * 16} KB`,
+    }),
+  });
+  const tray = Phone.buildPhoneTray(getBetaCtx(), {
+    buildAccount: () => Beta.buildAccountIdentityChip(getBetaCtx(), { mobile: false }),
+    buildControlsBar: () => Beta.buildChatControlsBar(getBetaCtx(), { mobile: false }),
+    buildNeonToggle,
+    openCommandPalette: () => openCommandPalette(),
+    togglePrivateMode: () => togglePrivateMode(),
+    toggleLiveTalk: () => toggleLiveTalk(),
+    polishDraft: () => polishDraft(document.querySelector('[data-world-surface="mob-input"]')),
+    setSnap,
+  });
+  // She speaks in a short bubble when there is something new; the header no longer carries it.
+  const showBubble = mobAskBar || (onChatPage && appState.mobileDeckSnap !== 'peek');
+  const bubble = showBubble && !isOffscreen && !appState.runStartedAt
+    ? Phone.buildPhoneBubble(getBetaCtx(), appState.page === 'home'
+      ? `${pendingCount === 0 ? 'All clear' : `${pendingCount} items need you`} · 1 project building · Lab calm`
+      : cue.text)
+    : null;
+
   const root = h('div', {
     class: `mob-ambient-root world-active ${isOffscreen ? 'is-offscreen' : ''} ${appState.mobileKeyboardOpen ? 'keyboard-open' : ''}`.trim(),
     'data-snap': appState.mobileDeckSnap,
     'data-portal-status': appState.portalStatus,
     'data-offscreen': isOffscreen ? 'true' : 'false',
     'data-keyboard-open': appState.mobileKeyboardOpen ? 'true' : 'false',
-  }, topBrief, deck, worldLayer, edgeAura, dome);
+  }, topBrief, deck, worldLayer, edgeAura, bubble, dome, corners, plusSheet, tray);
+  if (bubble) Phone.placePhoneBubble(root);
   return {
     root,
     mountInfo: {
@@ -5129,6 +5161,7 @@ function setPage(page) {
   }
 
   // Non-blocking bimodal switch: workspace updates immediately, portals run smoothly in parallel
+  appState.phoneSheet = null;
   appState.presenceOverride = null;
   const nextMode = defaultPresenceFor(page, null, appState.device);
   const stayInRoom = prevMode === 'avatar' && nextMode === 'avatar'
@@ -5235,7 +5268,9 @@ function init() {
       }
     }
     if (e.key === 'Escape') {
-      if (appState.lightboxAttachment) {
+      if (appState.phoneSheet) {
+        Phone.closePhoneSheet(getBetaCtx());
+      } else if (appState.lightboxAttachment) {
         appState.lightboxAttachment = null;
         renderApp();
       } else if (appState.replyDrawerOpen) {
@@ -5306,6 +5341,8 @@ function init() {
       el.dataset.keyboardOpen = next ? 'true' : 'false';
     });
     stage.setPaused?.(next);
+    // Her seat on the phone's message box comes and goes with the keyboard, which changes the text width.
+    requestAnimationFrame(() => document.querySelectorAll('.pk .composer-input').forEach(autoResizeTextarea));
   };
   if (window.visualViewport) {
     let baseH = window.visualViewport.height;

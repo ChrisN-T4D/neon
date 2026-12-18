@@ -393,3 +393,434 @@
     max-width: none;
   }
 }
+
+/* ---- Top: chat name and Plan / Build -------------------------------------- */
+.pk-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.98rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pk-title-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pk-title-caret { flex: none; color: var(--muted); }
+
+.pk-modes {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(2, 6, 23, 0.6);
+}
+
+.pk-mode {
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pk-mode.plan.on { background: color-mix(in srgb, var(--plan) 24%, transparent); color: #fff; }
+.pk-mode.build.on { background: color-mix(in srgb, var(--run) 28%, transparent); color: #fff; }
+
+.pk-peek-line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/* ---- Message box ---------------------------------------------------------- */
+.mob-composer.unified.pk,
+.mob-ambient-input-bar.unified.pk {
+  display: block;
+  padding: 4px;
+  border-radius: 28px;
+}
+
+.mob-ambient-input-bar.unified.pk { margin: 0 10px 6px; }
+
+.pk .composer-field.pk-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.pk .composer-field.pk-field .composer-input-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.pk .composer-field.pk-field .composer-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 4px;
+  font-size: 16px; /* 16px keeps iOS from zooming the page on focus */
+  line-height: 24px;
+}
+
+.pk .composer-field .pk-btn {
+  flex: none;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pk .composer-field .pk-plus {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg);
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.pk .composer-field .composer-mic-ico { transform: scale(1.5); }
+
+.pk .composer-field .pk-send {
+  margin-left: 0;
+  border: 0;
+  background: #2563eb;
+  color: #fff;
+  font-size: 1.1rem;
+}
+
+.pk .composer-field .pk-send.is-word {
+  width: auto;
+  min-width: 60px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.pk .composer-field .pk-stop {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pk-stop-ico { width: 16px; height: 16px; border-radius: 4px; background: #fff; }
+
+/* Stop exists only while something runs; while it does, send appears once there is something to say. */
+.pk .composer-field.pk-field:not(.running) .pk-stop { display: none; }
+.pk .composer-field.pk-field.running:not(.has-draft) .pk-send { display: none; }
+
+/* Longer text gets the whole width; the buttons drop to the row under it. */
+.pk .composer-field.pk-field.tall .composer-input-wrap { flex-basis: 100%; order: -1; padding: 0 8px; }
+.pk .composer-field.pk-field.tall .pk-plus { margin-right: auto; }
+.pk .composer-field.pk-field.tall .composer-input { min-height: 40px; padding-top: 10px; padding-bottom: 4px; }
+
+.pk .composer-meta-strip { padding: 2px 6px 4px; }
+
+/* Private is switched in the tray, so the box itself has to say so. */
+.pk-private-tag {
+  flex: 0 0 100%;
+  padding: 3px 12px 1px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #d3c4ff;
+}
+
+.mob-composer.unified.pk:has(.pk-field.private),
+.mob-ambient-input-bar.unified.pk:has(.pk-field.private) {
+  border: 2px solid #a78bfa;
+  background: rgba(46, 30, 84, 0.96);
+}
+
+.pk-new-chat { min-height: 48px; justify-content: center; }
+
+/* ---- Neon's place: she sits on the left end of the message box ------------ */
+.mob-ambient-root:not(.is-offscreen):not(.keyboard-open) .mob-chat-shell .mob-quick-strip {
+  margin-left: 80px;
+  min-height: 40px;
+  align-items: flex-end;
+}
+
+.mob-ambient-root:not(.is-offscreen):not(.keyboard-open) .mob-chat-shell .mob-chat-feed { padding-bottom: 44px; }
+
+/* While the keyboard is down, the left end of the box is her seat: legs hang there, clear of the buttons and text. */
+.mob-ambient-root:not(.is-offscreen):not(.keyboard-open):not([data-snap="peek"]) .pk .composer-field.pk-field { padding-left: 44px; }
+.mob-ambient-root:not(.is-offscreen):not(.keyboard-open) .mob-ambient-deck .mob-ambient-input-bar.pk:not(.is-offscreen) { margin-top: 76px; }
+
+.pk-bubble {
+  position: absolute;
+  left: 92px;
+  right: 14px;
+  width: fit-content;
+  max-width: 250px;
+  z-index: 28;
+  padding: 7px 11px;
+  border-radius: 14px 14px 14px 4px;
+  border: 1px solid var(--border-hi);
+  background: rgba(18, 25, 43, 0.97);
+  color: var(--fg);
+  font-size: 0.76rem;
+  line-height: 1.35;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.pk-bubble.placed {
+  visibility: visible;
+  animation: pk-bubble-life 5s linear forwards;
+}
+
+@keyframes pk-bubble-life {
+  0% { opacity: 0; }
+  5%, 88% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
+}
+
+/* ---- Corner buttons beside the dome --------------------------------------- */
+.pk-corner {
+  position: absolute;
+  bottom: calc(5px + env(safe-area-inset-bottom, 0px));
+  z-index: 29; /* under the dome (30), so its open menu covers them */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 88px;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(18, 26, 44, 0.96);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pk-chats { left: 10px; }
+.pk-controls { right: 10px; }
+.mob-ambient-root.keyboard-open .pk-corner { display: none; }
+
+.pk-corner-n {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  background: #3b82f6;
+  color: #fff;
+  font-size: 0.68rem;
+}
+
+.pk-corner-n.need { background: var(--need); color: #201400; }
+
+/* ---- Sheets: Controls tray and attachments -------------------------------- */
+.pk-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 31;
+  display: flex;
+  background: rgba(3, 6, 12, 0.66);
+}
+
+.pk-overlay-tray { justify-content: flex-end; }
+.pk-overlay-plus { flex-direction: column; justify-content: flex-end; }
+
+.pk-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  background: #111a2e;
+  border: 1px solid var(--border-hi);
+}
+
+.pk-overlay-tray .pk-sheet {
+  width: min(320px, 86%);
+  height: 100%;
+  box-sizing: border-box;
+  padding: max(12px, env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  border-radius: 22px 0 0 22px;
+  border-width: 0 0 0 1px;
+}
+
+.pk-overlay-plus .pk-sheet {
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-radius: 22px 22px 0 0;
+  border-width: 1px 0 0;
+}
+
+.pk-overlay-tray.enter .pk-sheet { animation: pk-from-right 0.22s ease-out; }
+.pk-overlay-plus.enter .pk-sheet { animation: pk-from-below 0.22s ease-out; }
+@keyframes pk-from-right { from { transform: translateX(100%); } }
+@keyframes pk-from-below { from { transform: translateY(100%); } }
+
+.pk-sheet-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pk-close {
+  min-width: 64px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+/* Contents hug the bottom of the tray, in thumb reach, and scroll when they do not fit. */
+.pk-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pk-scroll > :first-child { margin-top: auto; }
+.pk-scroll > * { flex: none; }
+
+.pk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.86rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pk-row.pri { background: #2563eb; border-color: #2563eb; justify-content: center; font-weight: 700; }
+.pk-row-note { font-size: 0.72rem; color: var(--muted); }
+
+.pk-group { display: flex; flex-direction: column; gap: 6px; }
+.pk-group-title { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.pk-group-sub { font-size: 0.72rem; color: var(--muted); }
+
+.pk-seg {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(2, 6, 23, 0.45);
+}
+
+.pk-seg-btn {
+  flex: 1;
+  min-height: 44px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pk-seg-btn.on { background: rgba(56, 189, 248, 0.22); color: #fff; }
+
+.pk-knob {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.pk-knob::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+}
+
+.pk-switch.on { border-color: #a78bfa; background: rgba(46, 30, 84, 0.8); }
+.pk-switch.on .pk-knob { background: #8b5cf6; }
+.pk-switch.on .pk-knob::after { transform: translateX(16px); }
+
+.pk-scroll .neon-toggle { min-height: 48px; justify-content: center; font-size: 0.86rem; }
+
+.pk-scroll .chat-controls-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pk-scroll .chat-mode-seg { display: flex; }
+.pk-scroll .chat-mode-btn { flex: 1; min-height: 44px; font-size: 0.8rem; }
+.pk-scroll .chat-engine-select { min-height: 48px; font-size: 16px; border-radius: 14px; }
+.pk-scroll .ctx-pressure-pill { margin-left: 0; min-height: 44px; justify-content: center; font-size: 0.76rem; }
+
+.pk-scroll .account-chip-wrap > button { min-height: 48px; }
+.pk-scroll .account-popover { position: static; width: 100%; box-sizing: border-box; margin-top: 6px; }
+
+.pk-rec {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 64px;
+  font-family: var(--font-mono);
+  font-size: 1.4rem;
+}
+
+.pk-rec-dot { width: 12px; height: 12px; border-radius: 50%; background: #ff5d73; animation: pk-blink 1s steps(2, end) infinite; }
+@keyframes pk-blink { to { opacity: 0.2; } }
+.pk-rec-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pk-rec-actions .pk-row { justify-content: center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pk-overlay.enter .pk-sheet, .pk-rec-dot { animation: none !important; }
+}

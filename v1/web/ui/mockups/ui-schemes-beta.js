@@ -3598,7 +3598,7 @@ export function buildMobileChatTopBar(ctx) {
 }
 
 export function buildMobileThreadSheet(ctx) {
-  const { h, appState, renderApp } = ctx;
+  const { h, appState, renderApp, startFreshThread } = ctx;
   if (!appState.mobileThreadSheetOpen) return null;
 
   return h('div', {
@@ -3611,6 +3611,13 @@ export function buildMobileThreadSheet(ctx) {
         h('strong', { text: 'Chat Threads' }),
         h('button', { class: 'u-btn sm', type: 'button', text: 'Done', onclick: () => { appState.mobileThreadSheetOpen = false; renderApp(); } }),
       ),
+      h('button', {
+        class: 'u-btn pri pk-new-chat',
+        type: 'button',
+        'data-mob-new-thread': 'true',
+        text: '+ New chat',
+        onclick: () => { appState.mobileThreadSheetOpen = false; startFreshThread(); },
+      }),
       buildThreadHygieneList(ctx, {
         compact: true,
         onSelect: () => { appState.mobileThreadSheetOpen = false; renderApp(); },

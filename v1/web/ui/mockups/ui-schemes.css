@@ -5072,12 +5072,6 @@ button, input, select {
   padding: 6px 8px;
 }
 
-/* Floor space for Neon: the cards stop above her head, so she never stands over text.
-   Hiding her, or opening the keyboard, gives the space back. */
-.mob-ambient-deck .mob-ambient-input-bar:not(.is-offscreen),
-.mob-ambient-deck .mob-composer:not(.is-offscreen) { margin-top: 116px; }
-.mob-ambient-root.keyboard-open .mob-ambient-input-bar:not(.is-offscreen),
-.mob-ambient-root.keyboard-open .mob-composer:not(.is-offscreen) { margin-top: 0; }
 
 /* Non-blocking Toast Queue with 5-second Undo countdown */
 .ambient-toast-stack {

@@ -1,5 +1,6 @@
-// Phone-only pieces of the Ambient UI mockup: the radial dome page switcher and the chat
-// scroll helpers (jump to latest, day dividers, jump-to-time picker, scrub rail).
+// Phone-only pieces of the Ambient UI mockup: the radial dome page switcher, the message box
+// with its attachment sheet, the Chats and Controls corner buttons, the Controls tray, and the
+// chat scroll helpers (jump to latest, day dividers, jump-to-time picker, scrub rail).
 // Desktop and tablet never import anything from here into their layouts.
 
 // ---------------------------------------------------------------------------
@@ -152,6 +153,377 @@ export function buildPhoneDome(ctx, { pages, badgeFor }) {
 // Holds the room at the bottom of the deck that the dome sits over.
 export function buildPhoneDomeFloor(ctx) {
   return ctx.h('div', { class: 'nd-floor', 'aria-hidden': 'true' });
+}
+
+// ---------------------------------------------------------------------------
+// Top: the chat or page name, the camera gap, and Plan / Build
+// ---------------------------------------------------------------------------
+
+export function buildPhoneTop(ctx, { title, onTitle }) {
+  const { h, appState, renderApp, pushToast } = ctx;
+  const mode = (id, label, toast, kind) => h('button', {
+    class: `pk-mode ${id} ${appState.chatMode === id ? 'on' : ''}`.trim(),
+    type: 'button',
+    'data-chat-mode': id,
+    'aria-pressed': appState.chatMode === id ? 'true' : 'false',
+    text: label,
+    onclick: () => {
+      if (appState.chatMode === id) return;
+      appState.chatMode = id;
+      pushToast({ text: toast, kind, durationMs: 2200 });
+      renderApp();
+    },
+  });
+
+  return h('div', { class: 'mob-ambient-top' },
+    h('div', { class: 'mob-ambient-top-row' },
+      h('div', { class: 'mob-ambient-top-left' },
+        onTitle
+          ? h('button', { class: 'pk-title', type: 'button', 'data-pk-title': 'true', 'aria-label': `${title}. Switch chat`, onclick: onTitle },
+              h('span', { class: 'pk-title-text', text: title }),
+              h('span', { class: 'pk-title-caret', 'aria-hidden': 'true', text: '▾' }),
+            )
+          : h('h1', { text: title }),
+      ),
+      h('div', { class: 'mob-camera-slot', 'aria-hidden': 'true' }),
+      h('div', { class: 'mob-ambient-top-right' },
+        h('div', { class: 'pk-modes', role: 'group', 'aria-label': 'Operating mode' },
+          mode('plan', 'Plan-First', 'Plan-First mode active.', 'info'),
+          mode('build', 'Build', 'Build mode active. Neon executes directly.', 'run'),
+        ),
+      ),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Message box: plus, text, mic, then Stop and send
+// ---------------------------------------------------------------------------
+
+// The app hands over the textarea, mic button and chips it already wired, so dictation,
+// slash commands, paste and attachments behave the same as on a wide screen.
+// Keep the box's layout in step with its text. A short line shares the row with the buttons;
+// a longer one, or a steer typed while Neon works, gets a full-width row above them.
+export function syncPhoneField(ta) {
+  const field = ta?.closest('.pk-field');
+  if (!field) return;
+  const text = ta.value;
+  const hasDraft = Boolean(text.trim());
+  field.classList.toggle('has-draft', hasDraft);
+  field.classList.toggle('tall', text.includes('\n') || text.length > 18 || (hasDraft && field.classList.contains('running')));
+}
+
+export function buildPhoneComposer(ctx, { ta, micBtn, slashMenu, chips, running, sendWord, onSend, onStop, autoResize }) {
+  const { h, appState } = ctx;
+  micBtn.classList.add('pk-btn');
+  const field = h('div', {
+    class: [
+      'composer-field pk-field',
+      running ? 'running' : '',
+      appState.dictating ? 'dictating' : '',
+      appState.privateMode ? 'private' : '',
+    ].filter(Boolean).join(' '),
+    'data-composer-field': 'true',
+  },
+    appState.privateMode
+      ? h('div', { class: 'pk-private-tag', 'data-pk-private': 'true', text: 'Private · stays on the lab GPU' })
+      : null,
+    h('button', {
+      class: 'pk-btn pk-plus',
+      type: 'button',
+      'data-pk-plus': 'true',
+      'aria-label': 'Add a file, screenshot, audio clip or picture',
+      'aria-haspopup': 'dialog',
+      text: '+',
+      onclick: () => openPhoneSheet(ctx, 'plus'),
+    }),
+    h('div', { class: 'composer-input-wrap' }, ta),
+    micBtn,
+    h('button', {
+      class: 'pk-btn pk-stop',
+      type: 'button',
+      'data-pk-stop': 'true',
+      'aria-label': 'Stop',
+      onclick: onStop,
+    }, h('span', { class: 'pk-stop-ico', 'aria-hidden': 'true' })),
+    h('button', {
+      class: `pk-btn pk-send composer-send ${sendWord ? 'is-word' : ''}`.trim(),
+      type: 'button',
+      'data-composer-send': 'true',
+      'aria-label': sendWord ? `${sendWord} with this message` : 'Send',
+      text: sendWord || '➤',
+      onclick: onSend,
+    }),
+  );
+  // A tap on a button must not blur the text first: that closes the keyboard and moves the button away.
+  field.querySelectorAll('.pk-btn').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+  // While Neon is working the send button only appears once there is something to say.
+  syncPhoneField(ta);
+  ta.addEventListener('input', () => { syncPhoneField(ta); autoResize(ta); });
+  requestAnimationFrame(() => { if (ta.isConnected && ta.value) autoResize(ta); });
+
+  return h('div', { class: 'composer-shell pk-composer', 'data-composer-shell': 'true' },
+    slashMenu,
+    chips.length ? h('div', { class: 'composer-meta-strip' }, chips) : null,
+    field,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sheets: attachments (from plus) and Controls (bottom right)
+// ---------------------------------------------------------------------------
+
+export function openPhoneSheet(ctx, name) {
+  const { appState, renderApp } = ctx;
+  appState.phoneSheet = name;
+  appState.phoneSheetFresh = true; // slide in once, not on every re-render
+  appState.phoneTrayScroll = null;
+  appState.radialOpen = false;
+  appState.slashMenuOpen = false;
+  renderApp();
+}
+
+export function closePhoneSheet(ctx) {
+  const { appState, renderApp } = ctx;
+  if (!appState.phoneSheet) return false;
+  appState.phoneSheet = null;
+  appState.accountMenuOpen = false;
+  stopRecordingClock(appState);
+  renderApp();
+  return true;
+}
+
+// Bottom-left and bottom-right of the dome.
+export function buildPhoneCorners(ctx, { unread, contextHigh, onChats }) {
+  const { h, appState } = ctx;
+  return [
+    h('button', {
+      class: 'pk-corner pk-chats',
+      type: 'button',
+      'data-pk-chats': 'true',
+      'aria-label': unread > 0 ? `Chats, ${unread} unread` : 'Chats',
+      onclick: onChats,
+    },
+      h('span', { text: 'Chats' }),
+      unread > 0 ? h('span', { class: 'pk-corner-n', text: String(unread) }) : null,
+    ),
+    h('button', {
+      class: 'pk-corner pk-controls',
+      type: 'button',
+      'data-pk-controls': 'true',
+      'aria-haspopup': 'dialog',
+      'aria-expanded': appState.phoneSheet === 'tray' ? 'true' : 'false',
+      'aria-label': contextHigh ? 'Controls, context nearly full' : 'Controls',
+      onclick: () => openPhoneSheet(ctx, 'tray'),
+    },
+      h('span', { text: 'Controls' }),
+      contextHigh ? h('span', { class: 'pk-corner-n need', text: '!' }) : null,
+    ),
+  ];
+}
+
+function sheetShell(ctx, { kind, label, title }, ...body) {
+  const { h, appState } = ctx;
+  const fresh = appState.phoneSheetFresh;
+  appState.phoneSheetFresh = false;
+  return h('div', {
+    class: `pk-overlay pk-overlay-${kind} ${fresh ? 'enter' : ''}`.trim(),
+    'data-pk-sheet': kind,
+    onclick: (e) => { if (e.target === e.currentTarget) closePhoneSheet(ctx); },
+  },
+    h('div', { class: 'pk-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
+      h('div', { class: 'pk-sheet-head' },
+        h('strong', { text: title }),
+        h('button', { class: 'pk-close', type: 'button', 'data-pk-close': 'true', text: 'Close', onclick: () => closePhoneSheet(ctx) }),
+      ),
+      body,
+    ),
+  );
+}
+
+// One hidden file input kept on <body>, so a re-render cannot detach it while the
+// system picker is open.
+let filePicker = null;
+let onPicked = null;
+function pickFiles({ accept = '', capture = '' }, handler) {
+  if (!filePicker) {
+    filePicker = document.createElement('input');
+    filePicker.type = 'file';
+    filePicker.hidden = true;
+    filePicker.setAttribute('data-pk-file', 'true');
+    filePicker.addEventListener('change', () => {
+      if (onPicked) onPicked(filePicker.files);
+      filePicker.value = '';
+    });
+    document.body.append(filePicker);
+  }
+  onPicked = handler;
+  if (accept) filePicker.accept = accept; else filePicker.removeAttribute('accept');
+  if (capture) filePicker.setAttribute('capture', capture); else filePicker.removeAttribute('capture');
+  filePicker.multiple = !capture;
+  filePicker.click();
+}
+
+// The mockup runs over plain http, where a browser will not open the microphone, so the
+// recording is pretend: a clock, then a sample clip attached.
+let recordingClock = null;
+const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+
+function stopRecordingClock(appState) {
+  if (recordingClock) clearInterval(recordingClock);
+  recordingClock = null;
+  appState.phoneRecordingSince = null;
+}
+
+export function buildPhonePlusSheet(ctx, { addFiles, addClip }) {
+  const { h, appState, renderApp } = ctx;
+  if (appState.phoneSheet !== 'plus') return null;
+
+  const pick = (opts) => () => {
+    appState.phoneSheet = null;
+    pickFiles(opts, addFiles); // must run inside the tap
+    renderApp();
+  };
+  const row = (id, label, note, onclick) => h('button', { class: 'pk-row', type: 'button', 'data-pk-add': id, onclick },
+    h('span', { class: 'pk-row-label', text: label }),
+    note ? h('span', { class: 'pk-row-note', text: note }) : null,
+  );
+
+  if (appState.phoneRecordingSince) {
+    const elapsed = () => Math.floor((Date.now() - appState.phoneRecordingSince) / 1000);
+    const time = h('span', { class: 'pk-rec-time', 'data-pk-rec-time': 'true', text: clockText(elapsed()) });
+    if (recordingClock) clearInterval(recordingClock);
+    recordingClock = setInterval(() => {
+      if (time.isConnected) time.textContent = clockText(elapsed());
+    }, 500);
+    return sheetShell(ctx, { kind: 'plus', label: 'Recording audio', title: 'Recording' },
+      h('div', { class: 'pk-rec' }, h('span', { class: 'pk-rec-dot', 'aria-hidden': 'true' }), time),
+      h('div', { class: 'pk-row-note', text: 'Practice recording: the preview does not open the microphone.' }),
+      h('div', { class: 'pk-rec-actions' },
+        h('button', { class: 'pk-row', type: 'button', text: 'Discard', onclick: () => closePhoneSheet(ctx) }),
+        h('button', {
+          class: 'pk-row pri',
+          type: 'button',
+          'data-pk-rec-attach': 'true',
+          text: 'Attach clip',
+          onclick: () => {
+            const secs = Math.max(1, elapsed());
+            closePhoneSheet(ctx);
+            addClip(secs);
+          },
+        }),
+      ),
+    );
+  }
+
+  return sheetShell(ctx, { kind: 'plus', label: 'Add to message', title: 'Add to message' },
+    row('file', 'File', '', pick({})),
+    row('screenshot', 'Screenshot', 'pick one you have taken', pick({ accept: 'image/*' })),
+    row('record', 'Record audio clip', '', () => { appState.phoneRecordingSince = Date.now(); renderApp(); }),
+    row('camera', 'Take picture', '', pick({ accept: 'image/*', capture: 'environment' })),
+  );
+}
+
+// Every toggle redraws the app, so the tray keeps its place. It opens at the bottom, by the thumb.
+function keepScroll(ctx, el) {
+  requestAnimationFrame(() => {
+    el.scrollTop = ctx.appState.phoneTrayScroll ?? el.scrollHeight;
+    // A tray that fits never fires a scroll event, so record the place here too.
+    ctx.appState.phoneTrayScroll = el.scrollTop;
+  });
+  return el;
+}
+
+export function buildPhoneTray(ctx, actions) {
+  const { h, appState, renderApp } = ctx;
+  if (appState.phoneSheet !== 'tray') return null;
+
+  const closeThen = (fn) => () => { appState.phoneSheet = null; appState.accountMenuOpen = false; fn(); };
+  const group = (title, ...kids) => h('div', { class: 'pk-group' }, h('div', { class: 'pk-group-title', text: title }), kids);
+  const seg = (name, options, current, onPick) => h('div', { class: 'pk-seg', role: 'group', 'aria-label': name },
+    options.map(([value, label]) => h('button', {
+      class: `pk-seg-btn ${current === value ? 'on' : ''}`.trim(),
+      type: 'button',
+      'data-pk-opt': `${name}:${value}`,
+      'aria-pressed': current === value ? 'true' : 'false',
+      text: label,
+      onclick: () => { if (current !== value) onPick(value); },
+    })),
+  );
+  const row = (id, label, onclick) => h('button', { class: 'pk-row', type: 'button', 'data-pk-row': id, onclick },
+    h('span', { class: 'pk-row-label', text: label }),
+  );
+
+  const voiceOn = appState.liveTalk ? 'voice' : 'text';
+  const hasDraft = Boolean((appState.dictationDraft || '').trim());
+  const peeking = appState.mobileDeckSnap === 'peek';
+
+  return sheetShell(ctx, { kind: 'tray', label: 'Controls', title: 'Controls' },
+    keepScroll(ctx, h('div', { class: 'pk-scroll', onscroll: (e) => { appState.phoneTrayScroll = e.target.scrollTop; } },
+      actions.buildAccount(),
+      row('search', 'Search and commands', closeThen(actions.openCommandPalette)),
+      row('hangout', peeking ? 'Back to cards' : 'Hang out with Neon', closeThen(() => actions.setSnap(peeking ? 'full' : 'peek'))),
+      hasDraft ? row('polish', 'Polish draft', closeThen(actions.polishDraft)) : null,
+      group('While Neon is working, a new message',
+        seg('delivery', [['steer', 'Steers it'], ['queue', 'Waits in line']], appState.deliveryMode,
+          (v) => { appState.deliveryMode = v; renderApp(); }),
+      ),
+      group('Mode, engine and context', actions.buildControlsBar()),
+      group('Privacy',
+        h('button', {
+          class: `pk-row pk-switch ${appState.privateMode ? 'on' : ''}`.trim(),
+          type: 'button',
+          role: 'switch',
+          'data-pk-row': 'private',
+          'aria-checked': appState.privateMode ? 'true' : 'false',
+          onclick: () => actions.togglePrivateMode(),
+        },
+          h('span', { class: 'pk-row-label', text: 'Private: keep it on the lab GPU' }),
+          h('span', { class: 'pk-knob', 'aria-hidden': 'true' }),
+        ),
+      ),
+      group('Voice',
+        seg('talk', [['text', 'Type'], ['voice', 'Talk live']], voiceOn, () => closeThen(actions.toggleLiveTalk)()),
+        h('div', { class: 'pk-group-sub', text: 'Spoken replies' }),
+        seg('route', [['Headphones', 'Headphones'], ['Speakers', 'Speakers'], ['Muted', 'Off']], appState.voiceMode,
+          (v) => { appState.voiceMode = v; renderApp(); }),
+      ),
+      group('Neon', actions.buildNeonToggle(() => { appState.phoneSheet = null; })),
+    )),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// What Neon is saying: a short bubble beside her, only when the line is new
+// ---------------------------------------------------------------------------
+
+const BUBBLE_MS = 5000;
+
+export function buildPhoneBubble(ctx, text) {
+  const { h, appState } = ctx;
+  if (!text) return null;
+  if (appState.phoneBubbleText !== text) {
+    appState.phoneBubbleText = text;
+    appState.phoneBubbleAt = Date.now();
+  }
+  const age = Date.now() - appState.phoneBubbleAt;
+  if (age >= BUBBLE_MS) return null;
+  // A negative delay keeps a rebuilt bubble at the same point in its fade.
+  return h('div', { class: 'pk-bubble', role: 'status', 'data-pk-bubble': 'true', style: { animationDelay: `-${age}ms` }, text });
+}
+
+// Puts the bubble just above the chips, or above the message box where there are none.
+export function placePhoneBubble(root) {
+  requestAnimationFrame(() => {
+    const bubble = root.querySelector('.pk-bubble');
+    const box = root.querySelector('[data-world-surface="mob-input"]');
+    if (!bubble || !box || !root.isConnected) return;
+    const chips = root.querySelector('.mob-quick-strip');
+    const rootRect = root.getBoundingClientRect();
+    const anchor = (chips || box).getBoundingClientRect();
+    bubble.style.bottom = `${Math.round(rootRect.bottom - anchor.top + 6)}px`;
+    bubble.classList.add('placed');
+  });
 }
 
 // ---------------------------------------------------------------------------
