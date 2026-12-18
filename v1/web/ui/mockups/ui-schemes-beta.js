@@ -1,6 +1,8 @@
 // Neon Ambient UI — Beta-Readiness & Parity Modules (Steps 2–8)
 // Modular builders and state helpers imported by ui-schemes-app.js.
 
+import { buildProjectSidebar, orderedProjects, recentProjects } from './project-sidebar.js';
+
 export const ENGINE_OPTIONS = [
   { id: 'auto',     label: 'Auto · Neon',         short: 'Auto',     sub: 'Frontier for plans, Quick Lane for checks', kind: 'run' },
   { id: 'frontier', label: 'Frontier · High',     short: 'Frontier', sub: 'Deep reasoning, architecture, and tricky fixes', kind: 'accent' },
@@ -2584,9 +2586,9 @@ export function buildFullProjectsPage(ctx) {
             class: 'card-action-btn',
             type: 'button',
             'data-projects-list-toggle': 'collapse',
-            title: 'Fold the project list into a thin rail',
+            title: 'Collapse the project list into a sidebar',
             'aria-label': 'Collapse the project list',
-            text: '«',
+            text: '‹ Hide',
             onclick: () => {
               if (appState.expandedCard === 'proj-list') appState.expandedCard = null;
               setProjectsListCollapsed(appState, true);
@@ -2610,34 +2612,7 @@ export function buildFullProjectsPage(ctx) {
         }),
       ),
     ),
-    h('div', { class: 'u-card-body' },
-      filtered.length === 0
-        ? h('div', { class: 'u-empty-state' },
-            h('p', { text: `No projects match "${appState.projectFilter}".` }),
-            h('button', { class: 'u-btn sm', type: 'button', text: 'Show all', onclick: () => { appState.projectFilter = 'all'; renderApp(); } }),
-          )
-        : h('div', { class: 'project-list' },
-            filtered.map((p) => {
-              const pillKind = p.status === 'needs' ? 'need' : (p.status === 'building' ? 'run' : p.status);
-              return h('button', {
-                class: `proj-item ${current.id === p.id ? 'on' : ''}`,
-                type: 'button',
-                onclick: (e) => {
-                  appState.activeProject = p.id;
-                  reactTo(e.currentTarget, p.status === 'needs' ? 'alert' : 'inspect', `Switched to ${p.name} (${p.statusLabel}).`);
-                  renderApp();
-                },
-              },
-                h('span', { class: `u-dot ${pillKind}` }),
-                h('div', { class: 'u-row-main' },
-                  h('div', { class: 'u-row-title', text: `${p.name}${p.localOnly ? ' 🔒' : ''}` }),
-                  h('div', { class: 'u-row-sub', text: p.branch }),
-                ),
-                h('span', { class: `u-pill ${pillKind}`, text: p.statusLabel }),
-              );
-            }),
-          ),
-    ),
+    h('div', { class: 'u-card-body' }, buildProjectSidebar(ctx, current)),
   );
 
   const detailCard = !current
@@ -2704,7 +2679,7 @@ export function buildFullProjectsPage(ctx) {
         'data-projects-list-toggle': 'expand',
         title: 'Show the project list',
         'aria-label': 'Expand the project list',
-        text: '»',
+        text: '☰',
         onclick: () => { setProjectsListCollapsed(appState, false); renderApp(); },
       }),
       h('button', {
@@ -2717,7 +2692,7 @@ export function buildFullProjectsPage(ctx) {
         onclick: () => { appState.newProjectOpen = true; renderApp(); },
       }),
       h('div', { class: 'proj-rail-dots' },
-        filtered.map((p) => {
+        (appState.projectOrganization?.view === 'recent' ? recentProjects(filtered, appState.projectOrganization) : orderedProjects(filtered, appState.projectOrganization)).map((p) => {
           const pillKind = p.status === 'needs' ? 'need' : (p.status === 'building' ? 'run' : p.status);
           return h('button', {
             class: `proj-rail-dot ${current.id === p.id ? 'on' : ''}`.trim(),

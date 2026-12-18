@@ -46,6 +46,9 @@ test('/ serves the live Ambient UI, /classic and /?bare=1 keep the classic shell
 
     const liveJs = await fetch(`${base}/ambient/live.js`);
     assert.equal(liveJs.status, 200);
+    const sidebarJs = await fetch(`${base}/mockups/project-sidebar.js`);
+    assert.equal(sidebarJs.status, 200);
+    assert.match(await sidebarJs.text(), /export function buildProjectSidebar/);
     const liveProjectsJs = await fetch(`${base}/ambient/live-projects.js`);
     assert.equal(liveProjectsJs.status, 200);
     const liveSettingsJs = await fetch(`${base}/ambient/live-settings.js`);

@@ -7595,3 +7595,55 @@ button, input, select {
 .mob-ambient-input-bar.unified .composer-send {
   margin-left: auto;
 }
+
+/* Project organization: recent work stays short; the full list retains a manual order. */
+.projects-sidebar-card > .u-card-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+}
+.projects-sidebar-card .proj-list-head-actions {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  margin-left: 0 !important;
+}
+.projects-sidebar-card .card-action-btn,
+.proj-rail-card > .card-action-btn {
+  min-height: 34px;
+  min-width: 34px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.projects-sidebar-card > .u-card-head > .card-action-btn { font-size: 18px; }
+.project-sidebar-content { display: flex; flex-direction: column; gap: 14px; min-width: 0; width: 100%; }
+.project-list-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-list-options .card-action-btn { flex: 1 0 auto; }
+.project-list-options [aria-pressed="true"] { color: var(--fg); border-color: var(--border-hi); background: color-mix(in srgb, var(--mood-1) 18%, var(--surface-2)); }
+.project-category { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 4px 0; border-radius: 10px; }
+.project-group-title { margin: 0; font-size: 12px; color: var(--muted); font-weight: 600; }
+.project-group-hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.project-organized-row { min-width: 0; border-radius: var(--radius-md); }
+.project-organized-row .proj-item { width: 100%; color: var(--fg); font: inherit; gap: 7px; padding: 9px 8px; }
+.project-organized-row .u-row-main { min-width: 0; }
+.project-drag-grip { font-size: 15px; color: var(--muted); cursor: grab; flex: none; }
+.project-organized-row[draggable="false"] .project-drag-grip { display: none; }
+.project-organized-row.project-dragging { opacity: .45; }
+.project-drop-target { outline: 2px solid var(--mood-1); outline-offset: 2px; }
+.project-organized-row.project-drop-target { box-shadow: 0 -3px var(--mood-1); }
+.project-other-list { display: flex; flex-direction: column; }
+.project-other-list > summary { min-height: 38px; padding: 8px 0; cursor: pointer; font-size: 13px; color: var(--fg); font-weight: 600; }
+.project-other-list .project-category { margin-top: 10px; }
+.project-organize-tools { display: flex; flex-direction: column; gap: 8px; }
+.project-category-editor { display: flex; gap: 6px; min-width: 0; }
+.project-category-editor input,
+.project-organized-row select { min-width: 0; min-height: 34px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); color: var(--fg); font: inherit; font-size: 12px; padding: 6px; }
+.project-category-editor input { flex: 1; width: 0; }
+.project-organized-row select { width: 100%; margin: 4px 0; }
+.projects-sidebar-card button:focus-visible,
+.projects-sidebar-card summary:focus-visible,
+.projects-sidebar-card input:focus-visible,
+.projects-sidebar-card select:focus-visible { outline: 2px solid var(--mood-1); outline-offset: 2px; }
+/* In the compact horizontal sidebar, groups still stack and can scroll inside the card. */
+.projects-layout > .projects-sidebar-card:not(.expanded) .project-sidebar-content .project-list { flex-direction: column; flex-wrap: nowrap; }
