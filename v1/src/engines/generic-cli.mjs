@@ -25,7 +25,7 @@ export function createGenericCliRunner(spec) {
       });
 
       let stderr = '';
-      child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+      child.stderr.on('data', (c) => { stderr = (stderr + c.toString('utf8')).slice(-4000); }); // only the tail is shown on exit
 
       const events = (async function* () {
         let text = '';

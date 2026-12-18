@@ -46,6 +46,7 @@ import { SYSTEM_TZ } from './schedules/cron.mjs';
 import { SoulHomeStore } from './soul/store.mjs';
 import { TerminalManager } from './terminal/manager.mjs';
 import { resolveOidc, isLoopbackAddress, isSameOrigin } from './auth/oidc.mjs';
+import { readBodyBuffer } from './http-body.mjs';
 
 const WEB_DIR = path.join(ROOT_DIR, 'web');
 const REAL_NEON_WEB = path.join(WEB_DIR, 'ui');
@@ -64,10 +65,9 @@ const MIME = {
 };
 
 async function readJsonBody(req) {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const buf = await readBodyBuffer(req); // capped; a body over the limit is a 413, not memory
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
 }
 
 function sendJson(res, status, data) {

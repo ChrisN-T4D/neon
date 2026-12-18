@@ -26,17 +26,26 @@
 
   // ----- speaking (read that again, read the rest, read-backs that wait for "confirm") -----
   let audio = null;
+  let audioUrl = null;
+  // Release the clip's blob URL whichever way it stops (finished, cut off by a new reply, or refused by the browser).
+  function releaseAudio() {
+    if (audioUrl) { try { root.URL.revokeObjectURL(audioUrl); } catch { /* already gone */ } audioUrl = null; }
+    audio = null;
+  }
   async function speak(text) {
     const t = String(text || '').trim();
     if (!t) return false;
-    try { if (audio) { audio.pause(); audio = null; } } catch { /* nothing to stop */ }
+    try { if (audio) audio.pause(); } catch { /* nothing to stop */ }
+    releaseAudio();
     try {
       const r = await root.fetch('/api/voice/speak', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: t.slice(0, 4000) }) });
       if (r.ok && /^audio\//.test(r.headers.get('content-type') || '')) {
         const url = root.URL.createObjectURL(await r.blob());
-        audio = new root.Audio(url);
-        audio.addEventListener('ended', () => root.URL.revokeObjectURL(url));
-        await audio.play();
+        const clip = new root.Audio(url);
+        audio = clip; audioUrl = url;
+        // Only release if this clip is still the current one; a newer reply may already own the slot.
+        clip.addEventListener('ended', () => { if (audio === clip) releaseAudio(); else { try { root.URL.revokeObjectURL(url); } catch { /* gone */ } } });
+        try { await clip.play(); } catch (e) { if (audio === clip) releaseAudio(); else { try { root.URL.revokeObjectURL(url); } catch { /* gone */ } } throw e; }
         return true;
       }
     } catch { /* fall through to the browser voice */ }

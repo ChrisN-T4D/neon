@@ -7,6 +7,7 @@
  *  - project_plan: read/propose/update the active project's first-class Plan card (on Projects scopes)
  */
 import { createLease, readBusy, busyMessage, ModelBusyError } from '../engines/strata-lease.mjs';
+import { readBodyBuffer } from '../http-body.mjs';
 
 // The local model does one thing at a time. A frontier model that asks for it while it is busy is told to carry on itself
 // rather than wait: its own tokens are cheaper than a stalled turn.
@@ -269,11 +270,17 @@ export function createCoreMcpHandler({ sessionHub, registry, localModel = {}, pl
     const scope = urlObj.searchParams.get('scope') || 'main';
     const tier = urlObj.searchParams.get('tier') || 'frontier';
 
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
+    let raw;
+    try {
+      raw = await readBodyBuffer(req);
+    } catch (err) {
+      res.writeHead(err.status || 400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: err.message } }));
+      return;
+    }
     let body;
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      body = JSON.parse(raw.toString('utf8'));
     } catch {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));

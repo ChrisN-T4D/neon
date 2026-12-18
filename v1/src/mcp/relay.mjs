@@ -2,6 +2,7 @@
 // First use: memory search with rerank off. The memory server ranks on the CPU, and reranking took 40-90 s per search.
 import { Readable } from 'node:stream';
 import { readTokenFile } from '../config.mjs';
+import { readBodyBuffer } from '../http-body.mjs';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const PASS_REQUEST = /^(content-type|accept|last-event-id|mcp-.+)$/;
@@ -33,10 +34,14 @@ export function createRelayMcpHandler({ mcpResolver, tokenStore = null }) {
 
     let body;
     if (req.method === 'POST') {
-      const chunks = [];
-      for await (const c of req) chunks.push(c);
+      let raw;
       try {
-        body = JSON.stringify(forceToolArgs(JSON.parse(Buffer.concat(chunks).toString('utf8')), spec.forceArgs));
+        raw = await readBodyBuffer(req);
+      } catch (err) {
+        return fail(err.status || 400, err.message);
+      }
+      try {
+        body = JSON.stringify(forceToolArgs(JSON.parse(raw.toString('utf8')), spec.forceArgs));
       } catch {
         return fail(400, 'invalid JSON');
       }
