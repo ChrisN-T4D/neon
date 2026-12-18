@@ -1056,9 +1056,25 @@
         if (t === 'workspace.open' && !v.project && !isProjectNav) { document.dispatchEvent(new CustomEvent('neon:open', { detail: ev })); return; }
         if (isProjectNav && v === cur) document.dispatchEvent(new CustomEvent('neon:open', { detail: ev }));
         renderTo(v, ev);
+        if (v !== cur) trimOffscreen(v);
         if (v !== cur || panel.hidden) { if (isMain(v)) refreshBadge(); } else markRead();
       });
     }
+  }
+  // A chat that is not on screen keeps its stream open, so replies, unread markers and toasts still arrive, but not an unbounded log:
+  // past OFFSCREEN_NODES the oldest nodes are dropped (the full history is on the server and comes back on a reload), and the dedupe set is capped.
+  const OFFSCREEN_NODES = 400, SEEN_KEEP = 4000;
+  function trimOffscreen(v) {
+    const log = v.log;
+    if (log.childElementCount - (v.trimNote ? 1 : 0) > OFFSCREEN_NODES) {
+      if (!v.trimNote) {
+        v.trimNote = el('div', { style: 'text-align:center;color:var(--muted);font-size:.8rem;margin:4px 0', text: 'Older messages were dropped from this tab while the chat was in the background. Reload the page to see them.' });
+        log.prepend(v.trimNote);
+      }
+      while (log.childElementCount - 1 > OFFSCREEN_NODES) log.children[1].remove();
+    }
+    const seen = v.s.seen;
+    if (seen.size > SEEN_KEEP) { let drop = seen.size - SEEN_KEEP; for (const q of seen) { if (drop-- <= 0) break; seen.delete(q); } }
   }
   // Puts another conversation on screen: its own log, running state, header chip, engine pick, suggestion card, draft and files.
   function switchTo(v) {
