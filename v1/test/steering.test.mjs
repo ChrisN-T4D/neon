@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createNeonApp } from '../src/server.mjs';
+import { SessionManager } from '../src/sessions/manager.mjs';
 import { createOpenCodeRunner } from '../src/engines/opencode.mjs';
 
 const FAKE_OPENCODE = fileURLToPath(new URL('./fixtures/fake-opencode.mjs', import.meta.url));
@@ -18,7 +19,7 @@ async function until(check, what) {
 }
 
 /** A Neon on a temporary folder: the local engine is the real runner on a stand-in server, the cloud engine a stub. */
-async function withNeon(run) {
+async function withNeon(run, { mode } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-steer-test-'));
   const configDir = path.join(tmp, 'config');
   fs.mkdirSync(configDir, { recursive: true });
@@ -45,7 +46,14 @@ async function withNeon(run) {
   const cloud = { steered: [], prompts: [], end: null };
   const realRunner = app.registry.createRunner.bind(app.registry);
   app.registry.createRunner = (id) => {
-    if (id !== 'claude') return realRunner(id);
+    if (id !== 'claude') {
+      const runner = realRunner(id);
+      if (mode) {
+        const start = runner.start.bind(runner);
+        runner.start = (args) => start({ ...args, env: { ...args.env, FAKE_OC_MODE: mode } });
+      }
+      return runner;
+    }
     return {
       id,
       label: 'Claude Code',
@@ -255,4 +263,81 @@ test('the first message waits until the local engine has its tools, not just unt
   let reply = '';
   for await (const ev of handle.events) if (ev.type === 'text_delta') reply += ev.text;
   assert.equal(reply, 'tools-ready');
+});
+
+for (const kind of ['question', 'approval']) test(`interactive ${kind} survives history and answers only its own scope`, async () => {
+  await withNeon(async ({ base, cloud, of, stored, session, send }) => {
+    cloud.events = [{ type: 'user_input', id: 'native1', kind, question: 'Choose', fields: [{ key: 'q', type: 'string', options: [{ value: 'a', label: 'A' }] }], details: [] }];
+    const answers = [];
+    const create = session.registry.createRunner.bind(session.registry);
+    session.registry.createRunner = (id) => {
+      const runner = create(id);
+      const start = runner.start.bind(runner);
+      runner.start = (args) => ({ ...start(args), answer: async (id, body) => { answers.push({ id, body }); return true; } });
+      return runner;
+    };
+    await send({ text: 'ask', runner: 'claude' });
+    await until(() => of('ask.question').length > 0, 'question card');
+    const card = of('ask.question')[0].data;
+    assert.equal(session.getState().busy, true);
+    const history = await (await fetch(`${base}/sessions/main/tail?n=100`)).json();
+    assert.equal(history.events.find((e) => e.type === 'ask.question').data.askId, card.askId);
+    const answer = async (askId, extra = {}) => {
+      const r = await fetch(`${base}/chat/answer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ askId, answer: { q: 'a' }, choice: 'Approve', ...extra }) });
+      return r.status;
+    };
+    assert.equal(await answer('wrong'), 409);
+    assert.equal(await answer(card.askId, { conversation: 'voice' }), 409);
+    assert.equal(answers.length, 0);
+    assert.equal(await answer(card.askId), 200);
+    assert.equal(await answer(card.askId), 409);
+    assert.equal(answers.length, 1);
+    assert.equal(answers[0].id, 'native1');
+    assert.equal(stored('ask.answer')[0].data.outcome, kind === 'approval' ? 'approved' : 'answered');
+    cloud.end();
+    await until(() => !session.getState().busy, 'completion');
+  });
+});
+
+test('stopping a run expires unanswered cards and refuses late answers', async () => {
+  await withNeon(async ({ session, cloud, send, of, stored }) => {
+    cloud.events = [{ type: 'user_input', id: 'pending', kind: 'question', question: 'Waiting?', fields: [] }];
+    await send({ text: 'ask', runner: 'claude' });
+    await until(() => of('ask.question').length, 'question');
+    const id = stored('ask.question')[0].data.askId;
+    session.cancelActive();
+    await until(() => !session.getState().busy, 'stopped');
+    assert.equal(stored('ask.answer')[0].data.outcome, 'expired');
+    await assert.rejects(session.answerAsk(id, { answer: {} }), { status: 409 });
+  });
+});
+
+test('OpenCode native question reaches Neon history and /chat/answer resumes the same local turn', async () => {
+  await withNeon(async ({ base, send, session, of, stored }) => {
+    await send({ text: 'Ask for a destination', runner: 'local' });
+    await until(() => of('ask.question').length, 'native question');
+    const card = of('ask.question')[0].data;
+    assert.equal(card.fields[0].key, 'destination');
+    assert.equal(session.getState().busy, true);
+    const r = await fetch(`${base}/chat/answer`, { method: 'POST', headers: { 'content-type':'application/json' }, body: JSON.stringify({ askId: card.askId, answer: { destination:'there' } }) });
+    assert.equal(r.status, 200);
+    await until(() => !session.getState().busy, 'local completion');
+    assert.equal(stored('ask.answer').length, 1);
+    assert.equal(stored('assistant').at(-1).text, 'destination: there');
+  }, { mode:'form' });
+});
+
+test('restart expires orphaned cards and keeps private decisions private', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon-ask-restart-'));
+  try {
+    const first = new SessionManager({ scopeId:'main', dir });
+    first.store.append({ type:'ask.question', engine:'opencode', private:true, data:{askId:'old',question:'Waiting?',fields:[]} });
+    const reopened = new SessionManager({ scopeId:'main', dir });
+    const result = reopened.recentEvents(10).at(-1);
+    assert.equal(result.type, 'ask.answer');
+    assert.equal(result.private, true);
+    assert.deepEqual(result.data, {askId:'old',outcome:'expired'});
+    const again = new SessionManager({ scopeId:'main', dir });
+    assert.equal(again.recentEvents(10).filter((e) => e.type === 'ask.answer').length, 1);
+  } finally { fs.rmSync(dir, {recursive:true,force:true}); }
 });

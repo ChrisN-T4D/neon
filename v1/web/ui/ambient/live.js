@@ -1,3 +1,4 @@
+import { buildAskCard } from './ask-card.js';
 // Live adapter for the Ambient page (/ambient/index.html).
 //
 // The Ambient UI is built from sample data. This file is the one place that swaps that sample data for the real
@@ -235,6 +236,7 @@ export function attach(ctx) {
   // The same parser the classic chat uses: "<<<DETAIL>>>" splits a short spoken head from the detail below it,
   // and the detail turns into plan / draft / checked cards. They are built once per reply and reused on every redraw.
   function parts(m) {
+    if (m.ask) return m.ask.el;
     const info = m.live;
     if (!info || !info.detail) return null;
     if (info.node && info.nodeFor === info.detail) return info.node;
@@ -485,9 +487,15 @@ export function attach(ctx) {
       }
       case 'ask.question': {
         sealLive(c);
-        const q = d.question || d.text || d.prompt || 'Neon has a question.';
-        push(c, { id: nextMsgId(), role: 'neon', text: q, at, engine: labelOf(ev.actor?.id), meta: '', asked: d.askId });
+        const ask = buildAskCard(d, (body) => api('/chat/answer', { method: 'POST', body: {
+          askId: d.askId, ...body, ...(c.projectId ? { project: c.projectId } : { conversation: c.id }),
+        } }));
+        push(c, { id: nextMsgId(), role: 'neon', text: '', at, engine: labelOf(ev.actor?.id), meta: '', asked: d.askId, ask, live: {} });
         if (face) { appState.neonState = 'needs-you'; ctx.stage.setState('needs-you'); }
+        break;
+      }
+      case 'ask.answer': {
+        c.thread.messages.find((m) => m.asked === d.askId)?.ask?.settle(d);
         break;
       }
       case 'run.started': {
@@ -544,7 +552,7 @@ export function attach(ctx) {
         if (face && d.text) speaker?.speakAside(d.text);
         break;
       }
-      case 'thought.summary': case 'ask.answer': case 'workspace.open': case 'diagram.set': case 'read.cursor':
+      case 'thought.summary': case 'workspace.open': case 'diagram.set': case 'read.cursor':
       default:
         break;
     }

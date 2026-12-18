@@ -75,9 +75,13 @@ function prompt({ text, delivery }) {
         emit('session.execution.failed');
         return;
       }
+      if (mode === 'permission') {
+        emit('permission.asked', { id: 'perm1', permission: 'shell', patterns: ['echo hello'] });
+        return;
+      }
       if (mode === 'form') {
         emit('form.created', { form: { id: 'form1', sessionID: sid, fields: [
-          { title: 'Choose a destination', options: [{ label: 'Here' }, { label: 'There' }] },
+          { key: 'destination', type: 'string', title: 'Choose a destination', required: true, custom: true, options: [{ value: 'here', label: 'Here' }, { value: 'there', label: 'There' }] },
           { title: 'HIDDEN', hidden: true }, { title: 'EXTERNAL', type: 'external' },
         ] } });
         return;
@@ -150,8 +154,21 @@ const server = http.createServer(async (req, res) => {
     waits.add(() => reply(200, null));
     return;
   }
+  if (pathname === `/api/session/${sid}/form/form1/reply`) {
+    if (!body.answer?.destination) return reply(400, null);
+    emit('form.replied', { id: 'form1', answer: body.answer });
+    reply(204, null);
+    say(`destination: ${body.answer.destination}`); finish(); return;
+  }
+  if (pathname === `/api/session/${sid}/permission/perm1/reply`) {
+    if (!['once', 'reject'].includes(body.decision)) return reply(400, null);
+    emit('permission.replied', { requestID: 'perm1', reply: body.decision });
+    reply(204, null);
+    say(`permission: ${body.decision}`); finish(); return;
+  }
   if (pathname === `/api/session/${sid}/form/form1`) {
     running = false;
+    emit('form.cancelled', { id: 'form1' });
     emit('session.execution.interrupted', { reason: 'form_cancelled' });
     return reply(200, null);
   }

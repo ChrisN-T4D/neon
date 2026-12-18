@@ -61,6 +61,15 @@ export class SessionManager extends EventEmitter {
     this.statePath = path.join(this.dir, 'state.json');
     this.state = this.#loadState();
     this.activeRun = null;
+    this.pendingAsks = new Map();
+    // A private per-turn OpenCode server cannot survive a Neon restart.
+    const orphaned = new Map();
+    for (const ev of this.store.readSince(0)) {
+      if (ev.type === 'ask.question') orphaned.set(ev.data.askId, ev);
+      if (ev.type === 'ask.answer') orphaned.delete(ev.data.askId);
+    }
+    for (const [askId, ev] of orphaned) this.store.append({ type: 'ask.answer', engine: ev.engine,
+      ...(ev.private ? { private: true } : {}), data: { askId, outcome: 'expired' } });
     this.turnOpen = false; // true from the moment a message is taken until its reply is stored
   }
 
@@ -183,6 +192,30 @@ export class SessionManager extends EventEmitter {
 
   recentEvents(limit = 80) {
     return this.store.readRecent(limit);
+  }
+
+  async answerAsk(askId, body) {
+    const ask = this.pendingAsks.get(askId);
+    const run = this.activeRun;
+    if (!ask || !run?.answer) throw Object.assign(new Error('This request is no longer waiting for an answer'), { status: 409 });
+    if (ask.sending) throw Object.assign(new Error('An answer is already being sent'), { status: 409 });
+    ask.sending = true;
+    try {
+      const delivered = await run.answer(ask.id, body);
+      if (!delivered) throw Object.assign(new Error('This request is no longer waiting for an answer'), { status: 409 });
+      this.settleAsk(askId, { outcome: ask.kind === 'approval' ? (body.choice === 'Approve' ? 'approved' : 'denied')
+        : body.cancel ? 'cancelled' : 'answered', answer: body.answer });
+      return { ok: true, delivered: true };
+    } finally { ask.sending = false; }
+  }
+
+  settleAsk(askId, result) {
+    const ask = this.pendingAsks.get(askId);
+    if (!ask) return;
+    this.pendingAsks.delete(askId);
+    const ev = this.store.append({ type: 'ask.answer', engine: ask.engineId, ...ask.privacy,
+      data: { askId, ...result } });
+    this.emit('event', ev);
   }
 
   cancelActive() {
@@ -541,6 +574,7 @@ export class SessionManager extends EventEmitter {
       const handle = quick
         ? { events: quick.events, cancel: quick.cancel, steer: async () => false }
         : runner.start({
+          interactive: true,
           prompt: composedPrompt,
           cwd: this.project?.path || os.homedir(),
           systemPrompt,
@@ -553,7 +587,7 @@ export class SessionManager extends EventEmitter {
         });
 
       const runId = randomUUID();
-      this.activeRun = { engineId, tier: runner.tier, cancel: handle.cancel, steer: handle.steer, privacy };
+      this.activeRun = { engineId, tier: runner.tier, cancel: handle.cancel, steer: handle.steer, answer: handle.answer, privacy };
       this.state.active = { engineId, startedAt: Date.now(), userSeq: userEv.seq };
       this.#saveState();
       this.emit('stream', {
@@ -616,6 +650,16 @@ export class SessionManager extends EventEmitter {
             const tb = toolBlockById.get(ev.id);
             if (tb) { tb.ok = ev.status === 'incomplete' ? null : !ev.isError; tb.status = ev.status || (ev.isError ? 'failed' : 'completed'); }
             this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, runId, id: ev.id, name: ev.name, status: ev.status, isError: ev.isError, output: ev.output });
+          } else if (ev.type === 'user_input') {
+            const askId = `${runId}:${ev.id}`;
+            if (!this.pendingAsks.has(askId)) {
+              this.pendingAsks.set(askId, { id: ev.id, engineId, kind: ev.kind, privacy });
+              const stored = this.store.append({ type: 'ask.question', engine: engineId, ...privacy,
+                data: { askId, kind: ev.kind, automatic: Boolean(ev.automatic), question: ev.question, fields: ev.fields || [], details: ev.details || [] } });
+              this.emit('event', stored);
+            }
+          } else if (ev.type === 'user_input_resolved') {
+            this.settleAsk(`${runId}:${ev.id}`, { outcome: ev.outcome, answer: ev.answer });
           } else if (ev.type === 'handoff') {
             handoff = ev.reason || 'needs the agent';
           } else if (ev.type === 'error') {
@@ -631,6 +675,7 @@ export class SessionManager extends EventEmitter {
           }
         }
       } finally {
+        for (const askId of this.pendingAsks.keys()) this.settleAsk(askId, { outcome: 'expired' });
         this.activeRun = null;
         this.state.active = null;
       }

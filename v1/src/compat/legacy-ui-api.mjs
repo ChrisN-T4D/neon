@@ -20,6 +20,7 @@ function mapStoredEvent(ev, ownerUser = 'owner') {
     at: ev.ts || new Date().toISOString(),
     actor: { id: ev.engine || (ev.type === 'user' ? ownerUser : 'neon') },
   };
+  if (ev.type === 'ask.question' || ev.type === 'ask.answer') return { ...base, type: ev.type, data: ev.data };
   if (ev.type === 'user') {
     return {
       ...base,
@@ -868,6 +869,15 @@ export function createLegacyUiAdapter({
         sendJson(res, err.status || 500, { error: err.message });
         return true;
       }
+    }
+
+    if (pathname === '/chat/answer' && method === 'POST') {
+      const body = await readJsonBody(req);
+      try {
+        const mgr = ensureHooked(scopeFromQuery(urlObj, body, currentUser));
+        sendJson(res, 200, await mgr.answerAsk(body.askId, body));
+      } catch (err) { sendJson(res, err.status || 400, { error: err.message }); }
+      return true;
     }
 
     if (pathname === '/chat/send' && method === 'POST') {

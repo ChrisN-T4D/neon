@@ -1,0 +1,11 @@
+/* Engine questions remain interactive while the running reply redraws. */
+.neon-input-card { border:1px solid var(--accent, #8070df); padding:16px; border-radius:12px; max-width:100%; }
+.neon-input-card fieldset { border:0; padding:8px 0; margin:0; min-width:0; }
+.neon-input-card fieldset[hidden] { display:none; }
+.neon-input-card legend { font-weight:600; }
+.neon-input-card label { display:block; margin:6px 0; }
+.neon-input-card input:not([type=checkbox]), .neon-input-card select { max-width:100%; width:100%; min-height:36px; padding:6px; color:inherit; background:var(--surface, #171b29); border:1px solid #60677d; border-radius:6px; }
+.neon-input-card button { min-height:36px; margin:8px 8px 8px 0; padding:6px 12px; }
+.neon-input-card pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.neon-input-card [role=status] { margin-top:8px; }
+.neon-input-card.done { opacity:.8; }

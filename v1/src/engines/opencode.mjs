@@ -107,22 +107,7 @@ function serverClient(base, password) {
   return { call, subscribe, close() { for (const req of requests) req.destroy(); } };
 }
 
-function formText(form) {
-  const lines = [];
-  for (const field of Array.isArray(form?.fields) ? form.fields : []) {
-    if (!field || field.hidden || field.type === 'external') continue;
-    const question = String(field.description || field.title || field.key || '').trim();
-    if (question) lines.push(question);
-    for (const option of Array.isArray(field.options) ? field.options : []) {
-      const label = String(option?.label ?? option?.value ?? '').trim();
-      if (label) lines.push(`- ${label}${option.description ? ` (${option.description})` : ''}`);
-    }
-  }
-  return `${lines.join('\n') || form?.title || 'OpenCode asked a question'}\n\nReply here with your answer.`.slice(0, 4000);
-}
-
-// MCP servers connect after the server starts. A prompt sent before then goes to the model without their tools. "Connected" is not enough:
-// OpenCode lists a server's tools a moment later, and again when another server finishes connecting, so also wait until its MCP events go quiet.
+// MCPs connect after startup; a prompt sent too soon lacks tools. OpenCode lists a server's tools a moment later, and again when another server finishes connecting, so also wait until its MCP events go quiet.
 async function waitForMcp(client, directory, names, stopped, quietFor) {
   if (!names.length) return;
   const route = `/api/mcp?location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
@@ -135,8 +120,9 @@ async function waitForMcp(client, directory, names, stopped, quietFor) {
   }
 }
 
-function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files, modelId, mcpNames, autoApprove, cleanup, lease }) {
+function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files, modelId, mcpNames, autoApprove, interactive, cleanup, lease }) {
   const out = eventQueue();
+  const asks = new Map();
   const model = { providerID: 'local', id: modelId };
 
   let client = null;
@@ -308,6 +294,40 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     if (!closed && !stopping) finish('Could not reconnect to OpenCode after five attempts. The turn could not be monitored.');
   };
 
+  const answerRequest = (id, body) => {
+    const task = (async () => {
+      const ask = asks.get(id);
+      if (!ask || closed || stopping || ask.sending) return false;
+      ask.sending = true;
+      try {
+        const base = `/api/session/${encodeURIComponent(ask.owner)}`;
+        let route, payload, method = 'POST';
+        if (ask.kind === 'approval') {
+          if (!['Approve', 'Deny'].includes(body.choice)) throw new Error('Choose Approve or Deny');
+          route = `${base}/permission/${encodeURIComponent(ask.nativeId)}/reply`;
+          payload = { decision: body.choice === 'Approve' ? 'once' : 'reject' };
+        } else if (body.cancel === true) {
+          route = `${base}/form/${encodeURIComponent(ask.nativeId)}`;
+          method = 'DELETE';
+        } else {
+          if (!body.answer || typeof body.answer !== 'object' || Array.isArray(body.answer)) throw new Error('A form answer is required');
+          route = `${base}/form/${encodeURIComponent(ask.nativeId)}/reply`;
+          payload = { answer: body.answer };
+        }
+        const res = await client.call(method, route, payload);
+        if (res.status < 200 || res.status >= 300) throw new Error(`OpenCode refused the answer (HTTP ${res.status})`);
+        if (asks.delete(id)) out.push({ type: 'user_input_resolved', id,
+          outcome: ask.kind === 'approval' ? (body.choice === 'Approve' ? 'approved' : 'denied') : body.cancel ? 'cancelled' : 'answered',
+          answer: body.answer,
+        });
+        return true;
+      } finally { ask.sending = false; }
+    })();
+    inflight.add(task);
+    task.finally(() => inflight.delete(task)).catch(() => {});
+    return task;
+  };
+
   const onEvent = (ev) => {
     if (String(ev.type).startsWith('mcp.')) { lastMcpEvent = Date.now(); return; }
     const d = ev.data || {};
@@ -318,17 +338,32 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     const owner = d.sessionID || d.form?.sessionID;
     if (closed || !family.has(owner)) return;
 
-    if (ev.type === 'permission.asked') {
-      client.call('POST', `/api/session/${owner}/permission/${d.id}/reply`, { decision: autoApprove ? 'once' : 'reject' }).catch(() => {});
+    if (ev.type === 'permission.asked' && !interactive) {
+      client.call('POST', `/api/session/${owner}/permission/${d.id}/reply`, { decision: autoApprove ? 'once' : 'reject' }).catch((err) => finish(err.message));
       return;
     }
-    // Show the question before dismissing the unsupported dialog.
-    if (ev.type === 'form.created') {
+    if (ev.type === 'permission.asked' || ev.type === 'form.created') {
+      const form = d.form;
+      const id = `${owner}:${form?.id || d.id}`;
+      if (asks.has(id)) return;
+      asks.set(id, { owner, nativeId: form?.id || d.id, kind: form ? 'question' : 'approval' });
       asked = true;
-      appendText(`form:${d.form.id}`, formText(d.form));
-      client.call('DELETE', `/api/session/${owner}/form/${d.form.id}`).then((res) => {
-        if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
-      }).catch((err) => finish(`Could not dismiss OpenCode's question: ${err.message}`));
+      out.push({ type: 'user_input', id, kind: form ? 'question' : 'approval',
+        automatic: !form && autoApprove,
+        question: form?.title || `Allow OpenCode to ${d.permission || d.action || 'perform this action'}?`,
+        fields: (form?.fields || []).filter((f) => !f.hidden), details: form ? [] : (d.patterns || d.resources || []).map(String),
+      });
+      // Respect the engine's existing 'Approve for me' setting, while recording the request and decision.
+      if (!form && autoApprove) void answerRequest(id, { choice: 'Approve' }).catch((err) => finish(err.message));
+      return;
+    }
+    if (['form.replied', 'form.cancelled', 'permission.replied'].includes(ev.type)) {
+      const id = `${owner}:${d.requestID || d.id}`;
+      if (asks.delete(id)) out.push({ type: 'user_input_resolved', id,
+        outcome: ev.type === 'form.cancelled' ? 'cancelled' : ev.type === 'permission.replied'
+          ? ((d.reply?.reply || d.reply?.decision || d.reply) === 'reject' ? 'denied' : 'approved') : 'answered',
+        answer: d.answer,
+      });
       return;
     }
     if (owner !== sessionId) return;
@@ -499,6 +534,8 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
   return {
     events,
 
+    answer: answerRequest,
+
     // 'steer' is read after the step in progress; 'queue' after the whole turn. True only once OpenCode has it.
     steer(text, delivery) {
       if (closed || stopping) return Promise.resolve(false);
@@ -542,10 +579,8 @@ export function createOpenCodeRunner(spec) {
     contextCap: spec.contextCap || 48000,
     supportsSteer: true,
 
-    // webSearch: true only when the caller says the turn is not private. Without a provider pinned in the config,
-    // OpenCode's first search opens a provider-choice dialog that Neon cannot answer, and it expires as "Web search
-    // cancelled". Pinning the provider makes the dialog never appear; every built-in provider works without a key.
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true, webSearch = false, lease: leaseOption }) {
+    // Search is opt-in for non-private turns. Pin the provider to avoid a provider-choice dialog.
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true, webSearch = false, interactive = false, lease: leaseOption }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-opencode-'));
       const configDir = path.join(tmpDir, 'opencode');
       fs.mkdirSync(configDir, { recursive: true });
@@ -617,11 +652,11 @@ export function createOpenCodeRunner(spec) {
             },
           } : {}),
         },
-        // There is no way to answer a question dialog from Neon: the model asks in its reply instead.
         // Outside project scopes (nativeTools === false), deny host shell/file tools while keeping MCPs available.
         // Use current tool policies: legacy `permission.bash` misses the CLI's `shell` tool.
         policies: [
-          'question',
+          // Background jobs have no person-facing answer channel.
+          ...(interactive ? [] : ['question']),
           ...(nativeTools === false ? ['shell', 'bash', 'read', 'edit', 'write', 'glob', 'grep', 'webfetch', 'subagent'] : []),
           ...(webSearch ? [] : ['websearch']),
         ].map((resource) => ({ action: 'tool.use', resource, effect: 'deny' })),
@@ -660,8 +695,9 @@ export function createOpenCodeRunner(spec) {
           .filter((a) => a.kind === 'image' && a.path)
           .map((a) => ({ uri: pathToFileURL(a.path).href, name: a.name || path.basename(a.path) })),
         modelId,
-        mcpNames: Object.keys(mcp),
+        interactive,
         autoApprove: spec.autoApprove !== false,
+        mcpNames: Object.keys(mcp),
         lease,
         cleanup: () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} },
       });

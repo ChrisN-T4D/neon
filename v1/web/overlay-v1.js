@@ -1019,6 +1019,19 @@
   // A question (buttons, or your own words) or a proposal waiting for your Approve. State comes from the shared stream, so every screen agrees.
   const collapsedAsks = new Map();
   function askCard(ev) {
+    if (Array.isArray(ev.data.fields)) {
+      const view = V, root = document.createElement('div');
+      let card, result;
+      import('/ambient/ask-card.js').then(({ buildAskCard }) => {
+        card = buildAskCard(ev.data, async (body) => {
+          const r = await api(`/chat/answer${query(view)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ askId: ev.data.askId, ...body }) });
+          const j = await r.json(); if (!r.ok) throw new Error(j.error || `Failed (${r.status})`);
+        });
+        root.replaceChildren(card.el);
+        if (result) card.settle(result);
+      }).catch(() => { root.textContent = 'Could not load the question. Reload to try again.'; });
+      return { el: root, settle: (answer) => { result = answer; card?.settle(answer); } };
+    }
     const d = ev.data, approval = d.kind === 'approval';
     const msg = el('div', { class: 'neon-ask-msg', role: 'status' }), controls = el('div', { class: 'neon-ask-a' }), root = el('div', { class: `neon-ask${approval ? ' approval' : ''}`, role: 'group', 'aria-label': approval ? 'Needs your approval' : 'Question for you' },
       el('button', { class: 'neon-ask-k', type: 'button', 'aria-expanded': 'true', title: 'Collapse or expand', onclick: () => toggle() }, [el('span', { text: approval ? 'Needs your approval' : `Question from ${ev.actor?.id ?? 'Neon'}` }), el('span', { class: 'neon-ask-chev', 'aria-hidden': 'true', text: '▾' })]), el('div', { class: 'neon-ask-q', text: d.question }),

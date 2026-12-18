@@ -9,7 +9,7 @@ import { createOpenCodeRunner } from '../src/engines/opencode.mjs';
 const bin = fileURLToPath(new URL('./fixtures/fake-opencode.mjs', import.meta.url));
 async function run(mode, options = {}) {
   const handle = createOpenCodeRunner({ id: 'opencode', bin }).start({
-    prompt: 'Answer this diagnostic.', cwd: '/tmp', env: { FAKE_OC_MODE: mode }, ...options,
+    prompt: 'Answer this diagnostic.', cwd: '/tmp', interactive: true, env: { FAKE_OC_MODE: mode }, ...options,
   });
   const events = [];
   const timeout = setTimeout(() => handle.cancel(), 8000);
@@ -50,12 +50,44 @@ test('terminal failures retain the preceding upstream error', async () => {
   assert.deepEqual(result.errors, ['upstream disconnected']);
 });
 
-test('question forms are visible before dismissal, without hidden fields', async () => {
-  const result = await run('form');
-  assert.deepEqual(result.errors, []);
-  assert.match(result.text, /Choose a destination\n- Here\n- There/);
-  assert.match(result.text, /Reply here with your answer/);
-  assert.doesNotMatch(result.text, /HIDDEN|EXTERNAL/);
+test('question forms wait for a structured answer and resume the same turn', async () => {
+  const handle = createOpenCodeRunner({ id: 'opencode', bin }).start({ prompt: 'question', cwd: '/tmp', interactive: true, env: { FAKE_OC_MODE: 'form' } });
+  const events = [];
+  const timeout = setTimeout(() => handle.cancel(), 8000);
+  try {
+    for await (const event of handle.events) {
+      events.push(event);
+      if (event.type === 'user_input') {
+        assert.equal(event.kind, 'question');
+        assert.equal(event.fields.length, 2); // hidden defaults never leave the engine
+        assert.equal(event.fields[0].options[0].value, 'here');
+        await assert.rejects(handle.answer(event.id, { answer: {} }), /HTTP 400/);
+        assert.equal(await handle.answer(event.id, { answer: { destination: 'there' } }), true);
+        assert.equal(await handle.answer(event.id, { answer: { destination: 'here' } }), false);
+      }
+    }
+    assert.equal(events.filter((e) => e.type === 'text_delta').map((e) => e.text).join(''), 'destination: there');
+    assert.equal(events.filter((e) => e.type === 'user_input_resolved').length, 1);
+    assert.equal(events.some((e) => e.type === 'error'), false);
+  } finally { clearTimeout(timeout); handle.cancel(); }
+});
+
+for (const choice of ['Approve', 'Deny']) test(`permission requests wait for ${choice}`, async () => {
+  const handle = createOpenCodeRunner({ id: 'opencode', bin, autoApprove: false }).start({ prompt: 'permission', cwd: '/tmp', interactive: true, env: { FAKE_OC_MODE: 'permission' } });
+  const events = [];
+  const timeout = setTimeout(() => handle.cancel(), 8000);
+  try {
+    for await (const event of handle.events) {
+      events.push(event);
+      if (event.type === 'user_input') {
+        assert.equal(event.kind, 'approval');
+        assert.deepEqual(event.details, ['echo hello']);
+        assert.equal(await handle.answer(event.id, { choice }), true);
+      }
+    }
+    assert.equal(events.find((e) => e.type === 'user_input_resolved').outcome, choice === 'Approve' ? 'approved' : 'denied');
+    assert.equal(events.some((e) => e.type === 'error'), false);
+  } finally { clearTimeout(timeout); handle.cancel(); }
 });
 
 test('explicit cancellation stays stopped instead of recovering an old answer', async () => {
@@ -74,7 +106,7 @@ async function configFor(options = {}, spec = {}) {
   const dump = path.join(dir, 'config.json');
   try {
     const handle = createOpenCodeRunner({ id: 'opencode', bin, lease: false, ...spec }).start({
-      prompt: 'Answer this diagnostic.', cwd: '/tmp', env: { FAKE_OC_DUMP_CONFIG: dump }, ...options,
+      prompt: 'Answer this diagnostic.', cwd: '/tmp', interactive: true, env: { FAKE_OC_DUMP_CONFIG: dump }, ...options,
     });
     for await (const event of handle.events) void event;
     return JSON.parse(fs.readFileSync(dump, 'utf8'));
@@ -85,6 +117,7 @@ const denied = (config) => config.policies.filter((p) => p.effect === 'deny').ma
 test('an ordinary turn pins a web search provider so OpenCode never asks which one to use', async () => {
   const config = await configFor({ webSearch: true });
   assert.deepEqual(config.websearch, { provider: 'exa' });
+  assert.ok(!denied(config).includes('question'));
   assert.ok(!denied(config).includes('websearch'));
 });
 
@@ -99,4 +132,26 @@ test('a private turn has web search switched off and denied, and so does a calle
     assert.equal(config.websearch, false);
     assert.ok(denied(config).includes('websearch'));
   }
+});
+
+test('automatic approval still records the permission request and its outcome', async () => {
+  const result = await run('permission');
+  assert.equal(result.events.filter((e) => e.type === 'user_input').length, 1);
+  assert.equal(result.events.filter((e) => e.type === 'user_input_resolved').length, 1);
+  assert.equal(result.text, 'permission: once');
+  assert.deepEqual(result.errors, []);
+});
+
+test('cancelling a native form answers that form without fabricating a text reply', async () => {
+  const handle = createOpenCodeRunner({ id:'opencode', bin }).start({ prompt:'ask', cwd:'/tmp', interactive:true, env:{ FAKE_OC_MODE:'form' } });
+  const timeout = setTimeout(() => handle.cancel(), 8000);
+  const events = [];
+  try {
+    for await (const ev of handle.events) {
+      events.push(ev);
+      if (ev.type === 'user_input') assert.equal(await handle.answer(ev.id, { cancel:true }), true);
+    }
+    assert.equal(events.find((e) => e.type === 'user_input_resolved').outcome, 'cancelled');
+    assert.equal(events.some((e) => e.type === 'error'), false);
+  } finally { clearTimeout(timeout); handle.cancel(); }
 });
