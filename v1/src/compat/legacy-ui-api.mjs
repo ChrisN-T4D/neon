@@ -39,6 +39,8 @@ function mapStoredEvent(ev, ownerUser = 'owner') {
       data: {
         role: 'assistant',
         text: ev.text || '',
+        runId: ev.runId,
+        error: ev.error || null,
         ...(Array.isArray(ev.blocks) && ev.blocks.length ? { blocks: ev.blocks } : {}),
         ...(Array.isArray(ev.tools) && ev.tools.length ? { tools: ev.tools } : {}),
         ...(ev.route && typeof ev.route === 'object' ? { route: ev.route } : {}),
@@ -266,6 +268,8 @@ export function createLegacyUiAdapter({
           type: 'run.started',
           data: {
             runner: ev.engineId,
+            runId: ev.runId,
+            capabilities: ev.capabilities,
             role: ev.mode || 'plan_first',
             engine: spec?.label || ev.engineId,
             model: spec?.model || ev.engineId,
@@ -282,12 +286,12 @@ export function createLegacyUiAdapter({
           clearPause();
           narrator.noteText(ev.text);
         }
-        emitSse(scopeId, 'message.delta', { seq, at: now, actor, type: 'message.delta', data: { text: ev.text } });
+        emitSse(scopeId, 'message.delta', { seq, at: now, actor, type: 'message.delta', data: { text: ev.text, runId: ev.runId, blockId: ev.blockId, start: ev.start } });
       } else if (ev.type === 'thinking_delta') {
-        emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text } });
+        emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text, runId: ev.runId, blockId: ev.blockId, start: ev.start } });
       } else if (ev.type === 'tool_use') {
         if (ev.id && ev.name) toolMap.set(ev.id, ev.name);
-        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool' } });
+        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool', id: ev.id, runId: ev.runId, parentId: ev.parentId } });
         const aside = narrator.onTool(ev.name || 'tool');
         if (aside) {
           clearPause();
@@ -301,14 +305,15 @@ export function createLegacyUiAdapter({
         }
       } else if (ev.type === 'tool_result') {
         const toolName = (ev.id && toolMap.get(ev.id)) || ev.name || 'tool';
-        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, ok: !ev.isError } });
+        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, id: ev.id, runId: ev.runId, ok: ev.status === 'incomplete' ? null : !ev.isError, status: ev.status } });
       } else if (ev.type === 'run_end') {
         clearPause();
         toolMap.clear(); // the run is over; its tool-use names are not needed until the next run
-        if (ev.error) {
+        const cancelled = ev.error === 'Stopped.';
+        if (ev.error && !cancelled) {
           emitSse(scopeId, 'run.error', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.error', data: { message: ev.error } });
         }
-        emitSse(scopeId, 'run.finished', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.finished', data: {} });
+        emitSse(scopeId, 'run.finished', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.finished', data: { runId: ev.runId, reason: cancelled ? 'cancelled' : ev.error ? 'error' : 'completed' } });
       }
     });
 
@@ -717,6 +722,7 @@ export function createLegacyUiAdapter({
             ok: Boolean(s.ready),
             reason,
             note: s.version || '',
+            capabilities: e.capabilities,
           };
         });
       const autoId = router.pick({ requested: 'auto', page: mgr.page, localOnly: st.localOnly, prompt: '' }).engineId;
@@ -734,12 +740,14 @@ export function createLegacyUiAdapter({
           engine: curSpec?.label || curId,
           model: curSpec?.model || curId,
           class: curSpec?.tier === 'local' ? 'local' : 'cloud',
+          capabilities: runners.find((r) => r.id === curId)?.capabilities,
         },
         lastRun: {
           runner: curId,
           role: st.mode,
           model: curSpec?.model || curId,
           class: curSpec?.tier === 'local' ? 'local' : 'cloud',
+          capabilities: runners.find((r) => r.id === curId)?.capabilities,
         },
         runners,
         pick: pickForScope(scopeId),

@@ -55,6 +55,7 @@ async function withNeon(run) {
         cloud.prompts.push(args?.prompt || '');
         const ended = new Promise((resolve) => { cloud.end = resolve; });
         async function* events() {
+          for (const event of cloud.events || []) yield event;
           await ended;
           yield { type: 'done', text: 'cloud answer' };
         }
@@ -132,6 +133,39 @@ test('a running local turn shows its thinking and takes steered and queued messa
       ['HOLD on', false], ['look here', true], ['afterwards', true], ['now END', true],
     ]);
     assert.equal(session.getState().busy, false);
+  });
+});
+
+test('stored and streamed activity preserve block order, native IDs and incomplete calls', async () => {
+  await withNeon(async ({ base, session, cloud, of, stored }) => {
+    cloud.events = [
+      { type: 'thinking_delta', blockId: 'thought', text: 'Consider the options.' },
+      { type: 'text_delta', blockId: 'first', text: '  Before.\n' },
+      { type: 'tool_use', id: 'read-a', name: 'read' },
+      { type: 'tool_use', id: 'read-b', name: 'read', parentId: 'read-a' },
+      { type: 'tool_use', id: 'read-a', name: 'read' }, // replay
+      { type: 'text_delta', blockId: 'second', text: '\nAfter.  ' },
+      { type: 'tool_result', id: 'read-a', isError: true },
+    ];
+    const sending = session.send('Synthetic adapter check', { engine: 'claude' });
+    await until(() => of('tool.call').length === 2, 'two distinct calls');
+    cloud.end();
+    await sending;
+    const saved = stored('assistant')[0];
+    assert.deepEqual(saved.blocks.map((b) => b.type), ['thinking', 'text', 'tool', 'tool', 'text']);
+    assert.equal(saved.blocks[1].text, '  Before.\n');
+    assert.equal(saved.blocks[4].text, '\nAfter.  ');
+    assert.equal(saved.blocks[2].id, 'read-a');
+    assert.equal(saved.blocks[2].ok, false);
+    assert.equal(saved.blocks[3].parentId, 'read-a');
+    assert.equal(saved.blocks[3].ok, null);
+    assert.equal(saved.blocks[3].status, 'incomplete');
+    assert.ok(saved.runId);
+    const tail = await (await fetch(`${base}/sessions/main/tail?n=20`)).json();
+    const restored = tail.events.find((e) => e.data?.role === 'assistant');
+    assert.deepEqual(restored.data.blocks, saved.blocks);
+    await until(() => of('message').some((e) => e.data?.role === 'assistant'), 'final message');
+    assert.deepEqual(of('message').find((e) => e.data?.role === 'assistant').data.blocks, saved.blocks);
   });
 });
 

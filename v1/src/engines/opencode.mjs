@@ -1,3 +1,4 @@
+import { createOpenCodeTools } from './opencode-tools.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -169,8 +170,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
   const inflight = new Set(); // added messages still being posted
   const pending = new Set(); // added messages the server accepted but has not given to the model yet
   const delivered = new Set();
-  const toolNames = new Map();
-  const calledTools = new Set();
+  const toolEvent = createOpenCodeTools((event) => out.push(event));
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
 
@@ -253,7 +253,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     const chunk = !textStreamed && reply && !text.startsWith('\n') ? `\n\n${text}` : text;
     textStreamed = true;
     reply += chunk;
-    out.push({ type: 'text_delta', text: chunk });
+    out.push({ type: 'text_delta', blockId: textKey, text: chunk });
   };
 
   const appendText = (key, text) => {
@@ -306,17 +306,6 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     }
     reconnecting = false;
     if (!closed && !stopping) finish('Could not reconnect to OpenCode after five attempts. The turn could not be monitored.');
-  };
-
-  const toolUse = (id, input) => {
-    if (calledTools.has(id)) return;
-    calledTools.add(id);
-    out.push({ type: 'tool_use', id, name: toolNames.get(id) || 'tool', input });
-  };
-
-  const toolResult = (id, isError, output) => {
-    toolUse(id);
-    out.push({ type: 'tool_result', id, isError, output: String(output || '').slice(0, 1200) });
   };
 
   const onEvent = (ev) => {
@@ -404,17 +393,11 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
         think(`OpenCode is retrying${lastError ? `: ${lastError}` : '.'}`);
         break;
       case 'session.tool.input.started':
-        toolNames.set(d.id, d.name);
-        calledTools.delete(d.id);
-        break;
       case 'session.tool.called':
-        toolUse(d.id, d.input);
-        break;
+      case 'session.tool.progress':
       case 'session.tool.success':
-        toolResult(d.id, false, (d.content || []).map((c) => c.text || '').join('\n'));
-        break;
       case 'session.tool.failed':
-        toolResult(d.id, true, d.error?.message);
+        toolEvent(ev.type, d);
         break;
       case 'session.step.ended':
         if (d.tokens) contextTokens = (d.tokens.input || 0) + (d.tokens.cache?.read || 0);

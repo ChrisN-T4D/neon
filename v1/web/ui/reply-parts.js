@@ -7,8 +7,8 @@
 //    questions or details are plucked out of it.
 //  - drafts and code: a quoted block (`> ...`) or a fenced block, with the line above it as its title, becomes a card with its own Copy.
 //    [Bracketed blanks] in a draft are highlighted, so it is clear what is left to fill in.
-//  - questions: what the assistant needs from you (a "What I still need" section, list items that end in "?", a closing "Tell me ..."
-//    paragraph) is moved into its own bubble after the text. No need, no bubble: courtesy closers ("any questions?") and "nothing needed"
+//  - questions: what the assistant needs from you (a "What I still need" section or a closing "Tell me ..."
+//    paragraph) receives its own bubble where it occurred. No need, no bubble: courtesy closers ("any questions?") and "nothing needed"
 //    are not questions.
 //  - details: links, e-mail addresses, phone and fax numbers, amounts and ID-like codes are highlighted wherever they appear (tap to
 //    copy), and gathered into one card when there are several; a section that is only such values ("Claim IDs, ready to paste") becomes
@@ -83,8 +83,7 @@
 
   // ---------- blocks ----------
   const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/;
-  const FENCE_OPEN = /^\s*```(\S*)\s*$/;
-  const FENCE_CLOSE = /^\s*```\s*$/;
+  const FENCE_OPEN = /^\s*(`{3,}|~{3,})([^\s`]*)\s*$/;
 
   function headingOf(line) {
     const t = line.trim();
@@ -107,9 +106,10 @@
       let b;
       let fenceEnd = -1;
       const fo = FENCE_OPEN.exec(line);
-      if (fo) for (let j = i + 1; j < lines.length; j++) if (FENCE_CLOSE.test(lines[j])) { fenceEnd = j; break; }
-      if (fo && fenceEnd > 0) {
-        b = { t: 'fence', lang: fo[1], lines: lines.slice(i + 1, fenceEnd), raw: lines.slice(i, fenceEnd + 1) };
+      if (fo) for (let j = i + 1; j < lines.length; j++) if (new RegExp(`^\\s*${fo[1][0]}{${fo[1].length},}\\s*$`).test(lines[j])) { fenceEnd = j; break; }
+      if (fo) {
+        if (fenceEnd < 0) fenceEnd = lines.length;
+        b = { t: 'fence', lang: fo[2], lines: lines.slice(i + 1, fenceEnd), raw: lines.slice(i, fenceEnd + 1) };
         i = fenceEnd + 1;
       } else if (/^\s*>/.test(line)) {
         const q = [];
@@ -179,7 +179,7 @@
   // Courtesy closers and "nothing needed": not things you are being asked for.
   const COURTESY = /^(?:(?:just )?(?:let me know|tell me)(?: if|,? should| whether)? (?:you (?:have (?:any )?(?:more |other |further )?questions|(?:'d like|would like|want) (?:more|any|anything|further)|need anything)|anything (?:looks|seems|is)|there(?:'s| is) anything)|any (?:other )?questions\b|anything else\b|(?:does (?:that|this) )?(?:help|make sense)\?)/i;
   const NOTHING = /^(?:nothing|none|n\/a|no (?:questions?|action|input|decision)s?)\b[^?]*$/i;
-  const isAsk = (s) => !COURTESY.test(s) && (REQUEST_START.test(s) || endsAsk(s));
+  const isAsk = (s) => !COURTESY.test(s) && !/^[\"'`“]/.test(s) && (/^(?:tell me|send me|let me know|please (?:tell|send|confirm|let|share)|can you|could you|would you|do you|shall i|should i)\b/i.test(s) || (REQUEST_START.test(s) && /\byou(?:r)?\b/i.test(s) && endsAsk(s)));
 
   /**
    * Takes a finished reply's detail apart. Returns
@@ -213,11 +213,13 @@
       }
       return out;
     };
-    const segments = (list) => {
+    const segments = (list, requests = false) => {
       const out = [];
       let run = [];
       const flush = () => { if (run.length) out.push({ kind: 'text', text: rebuild(run) }); run = []; };
       for (const b of list) {
+        const qs = requests ? found.filter((f) => f.at === blocks.indexOf(b)).map((f) => f.q) : [];
+        if (qs.length) { flush(); out.push({ kind: 'request', questions: qs }); }
         if (b.as === 'text') run.push(b);
         else if (b.seg && (b.as === 'card' || b.as === 'plan' || b.as === 'facts')) { flush(); out.push(b.seg); }
       }
@@ -262,7 +264,7 @@
 
     // 2a. A section that asks for something: the list (or the one paragraph) right under its heading holds the questions. A closing sentence after the list is not one.
     for (const h of blocks) {
-      if (h.t !== 'heading' || h.as !== 'text' || !ASK_HEAD.test(h.text)) continue;
+      if (h.t !== 'heading' || h.as !== 'text' || !ASK_HEAD.test(h.text) || /\b(?:example|faq|rhetorical|interview)\b/i.test(h.text)) continue;
       const at = blocks.indexOf(h);
       const first = after(h).find((x) => x.as === 'text');
       if (!first || (first.t !== 'list' && first.t !== 'para')) continue;
@@ -280,29 +282,11 @@
       h.as = 'ask';
     }
 
-    // 2b. A list item that is a question, in the background too: a question is never left collapsed.
-    for (const b of blocks) {
-      if (b.t !== 'list' || (b.as !== 'text' && b.as !== 'back')) continue;
-      const keep = [];
-      for (const it of b.items) { if (endsAsk(it.text) && !COURTESY.test(it.text)) { ask(blocks.indexOf(b), it.text); plucked = true; } else keep.push(it); }
-      if (keep.length !== b.items.length) { b.items = keep; if (!keep.length) b.as = 'ask'; }
-    }
-
-    // 2c. A closing paragraph that asks: "Tell me ...", "Send me ...", or sentences ending in "?".
+    // Unlabelled lists stay intact: their questions may describe options or examples.
+    // Only a standalone, directly addressed closing request gets its own treatment.
     const tail = blocks.filter((b) => b.as === 'text').at(-1);
-    if (tail && tail.t === 'para') {
-      const text = tail.lines.join(' ').trim();
-      if (REQUEST_START.test(text) && !COURTESY.test(text)) { ask(blocks.indexOf(tail), text); tail.as = 'ask'; }
-      else {
-        const parts = text.split(/(?<=[.!?])\s+/);
-        const asking = (s) => endsAsk(s) && !COURTESY.test(s);
-        const asks = parts.filter(asking);
-        if (asks.length) {
-          asks.forEach((a) => ask(blocks.indexOf(tail), a));
-          const left = parts.filter((p) => !asking(p)).join(' ');
-          if (left) { tail.lines = [left]; tail.raw = [left]; plucked = true; } else tail.as = 'ask';
-        }
-      }
+    if (tail && tail.t === 'para' && isAsk(tail.lines.join(' ').trim())) {
+      ask(blocks.indexOf(tail), tail.lines.join(' ')); tail.as = 'ask';
     }
 
     // A heading whose content all went into the bubble goes too.
@@ -351,7 +335,9 @@
     const untouched = !plucked && blocks.every((b) => b.as === 'text');
     const body = untouched ? (original ? [{ kind: 'text', text: original }] : []) : segments(blocks);
     if (facts && !body.some((x) => x.kind === 'facts')) body.push({ kind: 'facts' });
-    return { body, plans, drafts, questions, facts, rest: rebuild(blocks.filter((b) => b.as === 'back')) };
+    const layout = segments(blocks, true);
+    if (facts && !layout.some((x) => x.kind === 'facts')) layout.push({ kind: 'facts' });
+    return { body, layout, plans, drafts, questions, facts, rest: rebuild(blocks.filter((b) => b.as === 'back')) };
   }
 
   // ---------- the page ----------
@@ -481,7 +467,11 @@
     const factsCard = () => h('div', 'neon-card neon-card-facts', h('div', 'neon-card-h', h('span', 'neon-card-kind', 'Details'), h('span', 'neon-card-title', p.facts.title)),
       p.facts.rows.map((r) => h('div', 'neon-fact', h('span', 'neon-fact-label', r.label || KIND_LABEL[r.kind]), h('span', `neon-fact-value k-${r.kind}`, r.value), copyBtn(r.value))));
 
-    const cards = p.body.map((s) => {
+    const requestCard = (questions) => h('div', 'neon-m neon-ask', h('div', 'neon-ask-h', 'I need from you'),
+      questions.length === 1 ? h('div', 'neon-ask-one', nodes(inline(questions[0], { chips: true })))
+        : h('ol', 'neon-ask-list', questions.map((q) => h('li', '', nodes(inline(q, { chips: true }))))));
+    const cards = p.layout.map((s) => {
+      if (s.kind === 'request') return requestCard(s.questions);
       if (s.kind === 'text') return h('div', 'neon-text', md(s.text, chips));
       if (s.kind === 'plan') return planCard(s);
       return s.kind === 'facts' ? factsCard() : draftCard(s);
@@ -494,13 +484,7 @@
 
     const rest = p.rest ? h('div', 'neon-rest', md(p.rest, chips)) : null;
 
-    let ask = null;
-    if (p.questions.length) {
-      const items = p.questions.length === 1
-        ? h('div', 'neon-ask-one', nodes(inline(p.questions[0], { chips: true })))
-        : h('ol', 'neon-ask-list', p.questions.map((q) => h('li', '', nodes(inline(q, { chips: true })))));
-      ask = h('div', 'neon-m neon-ask', h('div', 'neon-ask-h', 'I need from you'), items);
-    }
+    const ask = null; // requests are already in cards, in source order
 
     // Read aloud: the words without the markup; drafts and code are for copying, not for listening.
     const words = (t) => t.split('\n').filter((l) => !/^[\s|:-]*$/.test(l))

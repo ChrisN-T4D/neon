@@ -3,34 +3,14 @@
 // sentence is whole. Long silent stretches (tools, a slow local model) are filled too: the app gives up on a turn after
 // 120 s with nothing to show, and the gateway after 200 s with no line at all.
 
+// pacer.js is a universal browser/Node script: use exactly the browser's pure
+// boundary rules, without a second heuristic or a model formatting request.
+import '../../web/ui/pacer.js';
 export const VOICE_TIMING = { tickMs: 1000, pingMs: 20_000, firstNoticeMs: 15_000, noticeMs: 90_000 };
 export const DETAIL_MARKER = '<<<DETAIL>>>';
-
 const MIN_PIECE = 20;
-const DETAIL_LINE_RE = /(?:^|\r?\n)[ \t]*<<<DETAIL>>>[ \t]*(?:\r?\n|$)/;
-
-/** Returns only the spoken head before a `<<<DETAIL>>>` line. */
-export function stripDetailForSpeech(text) {
-  const raw = String(text ?? '');
-  const m = DETAIL_LINE_RE.exec(raw);
-  return (m ? raw.slice(0, m.index) : raw).trim();
-}
-
-// Length of any trailing substring that could be the start of a `<<<DETAIL>>>` line.
-function pendingMarkerTail(buf) {
-  const maxCheck = Math.min(buf.length, DETAIL_MARKER.length + 4);
-  for (let len = maxCheck; len >= 1; len--) {
-    const tail = buf.slice(-len);
-    const trimmed = tail.replace(/^\r?\n?[ \t]*/, '');
-    if (!trimmed) {
-      if (tail.startsWith('\n') || tail.startsWith('\r')) return len;
-      continue;
-    }
-    if (DETAIL_MARKER.startsWith(trimmed)) return len;
-    if (trimmed.startsWith(DETAIL_MARKER) && /^[ \t]*\r?$/.test(trimmed.slice(DETAIL_MARKER.length))) return len;
-  }
-  return 0;
-}
+const { speechHead, createDetailSplitter } = globalThis.NeonPacer;
+export const stripDetailForSpeech = speechHead;
 
 // Where the first sentence or line of at least MIN_PIECE characters ends, or -1 while there is none.
 function cutPoint(text) {
@@ -72,18 +52,29 @@ export function createSpokenStream(emit, timing = {}) {
     lastSaid = Date.now();
     line('aside', { text: clean });
   };
-  const flush = () => {
-    if (inDetail) {
-      buffer = '';
-      return;
-    }
-    const m = DETAIL_LINE_RE.exec(buffer);
-    const raw = m ? buffer.slice(0, m.index) : buffer;
-    if (m) inDetail = true;
-    const piece = toPiece(raw);
+  let spokenChars = 0;
+  const flushBuffer = () => {
+    const piece = toPiece(buffer);
     buffer = '';
-    if (piece) say(piece);
+    if (piece) { spokenChars += piece.length; say(piece); }
   };
+  const splitter = createDetailSplitter({
+    onHead(text) {
+      buffer += text;
+      let consumed = 0;
+      for (let end = cutPoint(buffer.slice(consumed)); end !== -1; end = cutPoint(buffer.slice(consumed))) {
+        const piece = toPiece(buffer.slice(consumed, consumed + end));
+        consumed += end;
+        if (piece) { spokenChars += piece.length; say(piece); }
+      }
+      if (consumed) buffer = buffer.slice(consumed);
+    },
+    onSplit() {
+      flushBuffer(); inDetail = true;
+      if (!spokenChars) say('The reply is available in chat.');
+    },
+  });
+  const flush = () => { splitter.flush(); flushBuffer(); };
 
   const timer = setInterval(() => {
     const now = Date.now();
@@ -93,12 +84,9 @@ export function createSpokenStream(emit, timing = {}) {
         return;
       }
       // Stalled mid-sentence: send the whole words so far, never half of one.
-      const safeLen = buffer.length - pendingMarkerTail(buffer);
-      const safe = safeLen > 0 ? buffer.slice(0, safeLen) : '';
-      const space = safe.search(/\s\S*$/);
-      const head = space > 0 ? toPiece(safe.slice(0, space)) : '';
+      const head = toPiece(buffer); // the shared splitter already holds the unfinished word
       if (head) {
-        buffer = buffer.slice(space);
+        buffer = '';
         say(head);
       } else {
         say(said ? 'Still working on it.' : 'Working on it.');
@@ -123,31 +111,7 @@ export function createSpokenStream(emit, timing = {}) {
     add(chunk) {
       if (!chunk || inDetail) return;
       if (chunk.trim()) answered = true;
-      buffer += chunk;
-      const splitMatch = DETAIL_LINE_RE.exec(buffer);
-      if (splitMatch) {
-        const head = buffer.slice(0, splitMatch.index);
-        buffer = '';
-        inDetail = true;
-        let rem = head;
-        for (let end = cutPoint(rem); end !== -1; end = cutPoint(rem)) {
-          const piece = toPiece(rem.slice(0, end));
-          rem = rem.slice(end);
-          if (piece) say(piece);
-        }
-        const tailPiece = toPiece(rem);
-        if (tailPiece) say(tailPiece);
-        return;
-      }
-      const hold = pendingMarkerTail(buffer);
-      const safe = hold > 0 ? buffer.slice(0, buffer.length - hold) : buffer;
-      let consumed = 0;
-      for (let end = cutPoint(safe.slice(consumed)); end !== -1; end = cutPoint(safe.slice(consumed))) {
-        const piece = toPiece(safe.slice(consumed, consumed + end));
-        consumed += end;
-        if (piece) say(piece);
-      }
-      if (consumed > 0) buffer = buffer.slice(consumed);
+      splitter.push(chunk);
     },
     // What was written before a tool call goes out now, and what follows it starts a new paragraph.
     toolBreak() {

@@ -24,7 +24,11 @@ export function createGenericCliRunner(spec) {
         env: { ...process.env, ...env },
       });
 
-      let stderr = '';
+      let stderr = '', spawnError = null, stopped = false;
+      const exited = new Promise((resolve) => {
+        child.on('error', (err) => { spawnError = err; });
+        child.on('close', resolve);
+      });
       child.stderr.on('data', (c) => { stderr = (stderr + c.toString('utf8')).slice(-4000); }); // only the tail is shown on exit
 
       const events = (async function* () {
@@ -34,21 +38,19 @@ export function createGenericCliRunner(spec) {
           text += s;
           yield { type: 'text_delta', text: s };
         }
-        const code = await new Promise((resolve) => {
-          if (child.exitCode !== null) return resolve(child.exitCode);
-          child.once('close', resolve);
-        });
-        if (code !== 0) {
-          const msg = stderr.trim() || `${spec.id} exited with code ${code}`;
+        const code = await exited;
+        if (stopped || spawnError || code !== 0) {
+          const msg = stopped ? 'Stopped.' : spawnError?.message || stderr.trim() || `${spec.id} exited with code ${code}`;
           yield { type: 'error', message: msg, rateLimited: isQuotaError(msg) };
         }
-        yield { type: 'done', threadId: null, text, contextTokens: 0 };
+        yield { type: 'done', threadId: null, text, contextTokens: 0, status: stopped ? 'cancelled' : undefined };
       })();
 
       return {
         events,
         steer: () => false,
         cancel: () => {
+          stopped = true;
           try { child.kill('SIGTERM'); } catch {}
         },
       };

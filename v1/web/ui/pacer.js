@@ -17,14 +17,36 @@
   const DETAIL_MARKER = '<<<DETAIL>>>';
   const DETAIL_LINE = /(?:^|\r?\n)[ \t]*<<<DETAIL>>>[ \t]*(?:\r?\n|$)/;
 
-  // Splits a finished reply into its spoken head and optional detail block, stripping the delimiter line.
+  // Presentation is derived from the reply, never from instructions sent to an engine.
+  // This small pure boundary selector is also used by the phone speech gateway.
+  const HEAD_LIMIT = 600;
+  const STRUCTURE = /^[ \t]*(?:#{1,6}(?:\s|$)|```|~~~|>|[-*+]\s+|\d+[.)]\s+|\||(?:\*\*[^\n]+\*\*|__[^\n]+__)[ \t]*:?\r?$)/m;
+  function replyBoundary(raw) {
+    const candidates = [];
+    const marker = DETAIL_LINE.exec(raw);
+    if (marker) candidates.push({ start: marker.index, end: marker.index + marker[0].length });
+    const structure = STRUCTURE.exec(raw);
+    if (structure) candidates.push({ start: structure.index, end: structure.index });
+    const paragraph = /\r?\n[ \t]*\r?\n/.exec(raw);
+    if (paragraph) candidates.push({ start: paragraph.index, end: paragraph.index + paragraph[0].length });
+    if (raw.length > HEAD_LIMIT) {
+      const prefix = raw.slice(0, HEAD_LIMIT);
+      const word = prefix.search(/\s+\S*$/);
+      const at = word > 0 ? word : 0;
+      candidates.push({ start: at, end: at });
+    }
+    return candidates.sort((a, b) => a.start - b.start)[0] ?? null;
+  }
   function splitReply(text) {
     const raw = String(text ?? '');
-    const m = DETAIL_LINE.exec(raw);
-    if (!m) return { head: raw, detail: '', hasDetail: false };
-    const head = raw.slice(0, m.index).replace(/[ \t\r\n]+$/, '');
-    const detail = raw.slice(m.index + m[0].length).replace(/^(?:[ \t]*\r?\n)+/, '');
+    const b = replyBoundary(raw);
+    if (!b) return { head: raw, detail: '', hasDetail: false };
+    const head = raw.slice(0, b.start).trimEnd();
+    const detail = raw.slice(b.end).trimStart().replace(/^<<<DETAIL>>>[ \t]*(?:\r?\n|$)/, '').trimStart();
     return { head, detail, hasDetail: detail.length > 0 };
+  }
+  function speechHead(text) {
+    return splitReply(text).head.trim();
   }
 
   // Trailing prefix length that might become a `<<<DETAIL>>>` line as more chunks arrive.
@@ -43,67 +65,46 @@
     return 0;
   }
 
-  // Streaming splitter for `<<<DETAIL>>>`. Text before the delimiter goes to onHead; the delimiter is stripped,
-  // onSplit fires once, and everything after goes to onDetail.
+  // Keep raw offsets so chunking cannot change the finished split. Hold only an
+  // ambiguous line prefix/marker, rather than delaying ordinary prose.
   function createDetailSplitter({ onHead, onDetail = () => {}, onSplit = () => {} }) {
-    let pending = '';
-    let inDetail = false;
-    let detailStarted = false;
-
-    const emitDetail = (chunk) => {
-      if (!chunk) return;
+    let raw = '', sent = 0, inDetail = false, detailStarted = false, pendingDetail = '';
+    const detail = (text, final) => {
       if (!detailStarted) {
-        chunk = chunk.replace(/^(?:[ \t]*\r?\n)+/, '');
-        if (!chunk) return;
-        detailStarted = true;
+        pendingDetail += text;
+        text = pendingDetail.trimStart();
+        if (!final && (DETAIL_MARKER.startsWith(text) || /^<<<DETAIL>>>[ \t]*\r?$/.test(text))) return;
+        text = text.replace(/^<<<DETAIL>>>[ \t]*(?:\r?\n|$)/, '').trimStart();
+        pendingDetail = '';
       }
-      onDetail(chunk);
+      if (text) { detailStarted = true; onDetail(text); }
     };
-
-    const api = {
-      push(chunk) {
-        const text = String(chunk ?? '');
-        if (!text) return;
-        if (inDetail) { emitDetail(text); return; }
-        pending += text;
-        const m = DETAIL_LINE.exec(pending);
-        if (m) {
-          const head = pending.slice(0, m.index);
-          const rest = pending.slice(m.index + m[0].length);
-          pending = '';
-          inDetail = true;
-          if (head) onHead(head);
-          onSplit();
-          emitDetail(rest);
-          return;
-        }
-        const hold = markerTailLen(pending);
-        const safe = pending.length - hold;
-        if (safe > 0) {
-          onHead(pending.slice(0, safe));
-          pending = pending.slice(safe);
-        }
-      },
-      flush() {
-        if (!pending) return;
-        const rest = pending;
-        pending = '';
-        if (inDetail) { emitDetail(rest); return; }
-        const m = DETAIL_LINE.exec(rest);
-        if (m) {
-          const head = rest.slice(0, m.index);
-          const after = rest.slice(m.index + m[0].length);
-          inDetail = true;
-          if (head) onHead(head);
-          onSplit();
-          emitDetail(after);
-          return;
-        }
-        onHead(rest);
-      },
+    const drain = (final = false) => {
+      if (inDetail) { detail(raw.slice(sent), final); sent = raw.length; return; }
+      const b = replyBoundary(raw);
+      if (b) {
+        if (b.start > sent) onHead(raw.slice(sent, b.start));
+        sent = b.end; inDetail = true; onSplit();
+        detail(raw.slice(sent), final); sent = raw.length; return;
+      }
+      let safe = raw.length;
+      if (!final) {
+        safe -= markerTailLen(raw);
+        const lastLine = raw.lastIndexOf('\n') + 1;
+        const tail = raw.slice(lastLine);
+        // A partial heading, fence, list marker, or bold title may still become structural.
+        if (/^[ \t]*(?:[#*+_~>|]|\d+[.)]?$)/.test(tail)) safe = Math.min(safe, lastLine);
+        const wordTail = raw.slice(0, safe).search(/\s*\S*$/);
+        safe = Math.min(safe, wordTail);
+        while (safe > sent && /[\r\n]/.test(raw[safe - 1])) safe--;
+      }
+      if (safe > sent) { onHead(raw.slice(sent, safe)); sent = safe; }
+    };
+    return {
+      push(chunk) { raw += String(chunk ?? ''); drain(); },
+      flush() { drain(true); },
       inDetail: () => inDetail,
     };
-    return api;
   }
 
   function createPacer({
@@ -162,5 +163,5 @@
     return api;
   }
 
-  root.NeonPacer = { createPacer, DETAIL_MARKER, splitReply, createDetailSplitter };
+  root.NeonPacer = { createPacer, DETAIL_MARKER, HEAD_LIMIT, splitReply, speechHead, createDetailSplitter };
 })(typeof window !== 'undefined' ? window : globalThis);

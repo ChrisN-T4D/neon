@@ -1,3 +1,4 @@
+import '../../web/ui/pacer.js';
 // Does what a spoken command asks (commands.mjs says what it is). Three kinds of effect:
 //   server   approve/deny a card, start a job, stop a run, switch the engine, read a reply: done here, against the real stores.
 //   page     open a tab or project, send, scroll, polish, clear: returned as `ui` for a page to carry out (the phone broadcasts it).
@@ -44,8 +45,8 @@ export function createVoiceControl({ projects, runners, approvals, jobs, getSess
     }
     return '';
   }
-  const headOf = (text) => { const i = text.indexOf(DETAIL_MARKER); return (i < 0 ? text : text.slice(0, i)).trim(); };
-  const restOf = (text) => { const i = text.indexOf(DETAIL_MARKER); return i < 0 ? '' : text.slice(i + DETAIL_MARKER.length).trim(); };
+  const headOf = (text) => globalThis.NeonPacer.splitReply(text).head.trim() || 'The reply is available in chat.';
+  const restOf = (text) => globalThis.NeonPacer.splitReply(text).detail.trim();
 
   function resolveEngine(want) {
     const list = runners?.() ?? [];

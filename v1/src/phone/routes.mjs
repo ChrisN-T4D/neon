@@ -489,7 +489,7 @@ export function createPhoneHandler({
     if (spoken.answered) return;
     // Some engines hand over their whole reply at the end, and slash commands answer with a notice.
     const whole = stripDetailForSpeech(reply?.text || sent?.event?.text || '');
-    spoken.say(whole && whole !== '(no output)' ? whole : 'I finished, but I have nothing to report.');
+    spoken.say(whole && whole !== '(no output)' ? whole : (reply?.text && reply.text !== '(no output)' ? 'The reply is available in chat.' : 'I finished, but I have nothing to report.'));
   }
 
   async function handlePair(req, res, body) {

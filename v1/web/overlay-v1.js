@@ -478,6 +478,12 @@
   const scrollEnd = (v = cur) => { v.log.scrollTop = v.log.scrollHeight; };
   const nearEnd = (v = V) => v.log.scrollHeight - v.log.scrollTop - v.log.clientHeight < 80;
   const add = (node) => { const stick = nearEnd(); V.hello.remove(); V.log.append(node); if (stick) scrollEnd(V); return node; };
+  // Retain native block anchors so the stored final answer can repair dropped
+  // streaming chunks without removing intervening user/approval cards.
+  const activity = (node, ids = []) => {
+    if (V.s.running) (V.s.turnNodes ??= new Map()).set(node, ids.filter(Boolean));
+    return add(node);
+  };
   // One assistant reply = a round face of the current pose + its bubble. Only the newest reply's face follows Neon's state (data-follow); older ones rest on idle.
   // Copy button under each message (the live text is rewritten while it streams, so selecting by hand is unreliable). Falls back to execCommand off https.
   const copyText = async (text) => {
@@ -514,6 +520,7 @@
       el('summary', {}, el('span', { class: 'nag-chev', 'aria-hidden': 'true', text: '▸' }), titleEl, countEl),
       listEl);
     const items = [];
+    let ended = false;
     const shortName = (name) => {
       const clean = toolLabel(name);
       return clean.length > 34 ? `${clean.slice(0, 33)}…` : clean;
@@ -525,45 +532,42 @@
       const anyFail = items.some((x) => x.ok === false);
       const uniq = [...new Set(items.map((x) => shortName(x.name)))];
       const preview = uniq.slice(0, 3).join(', ') + (uniq.length > 3 ? ` +${uniq.length - 3}` : '');
-      if (pendingItem) {
+      if (pendingItem && !ended) {
         titleEl.textContent = `Running · ${shortName(pendingItem.name)}`;
         root.classList.add('live');
       } else {
-        titleEl.textContent = `${total} action${total === 1 ? '' : 's'} · ${preview} ${anyFail ? '✗' : '✓'}`;
+        titleEl.textContent = `${total} action${total === 1 ? '' : 's'} · ${preview} ${anyFail ? '✗' : pendingItem ? '· incomplete' : '✓'}`;
         root.classList.remove('live');
         root.classList.toggle('bad', anyFail);
-        root.classList.toggle('ok', !anyFail && total > 0);
+        root.classList.toggle('ok', !anyFail && !pendingItem && total > 0);
       }
     };
     return {
       el: root,
       items,
-      addTool(name, ok = null) {
+      addTool(name, ok = null, id = null, parentId = null) {
+        if (id && items.some((x) => x.id === id)) return items.find((x) => x.id === id);
         const row = el('div', { class: `neon-act${ok === true ? ' ok' : ok === false ? ' bad' : ''}`, text: `${toolLabel(name)}${ok === true ? ' ✓' : ok === false ? ' ✗' : ''}` });
         listEl.append(row);
-        const item = { name, ok, row };
+        if (parentId) { row.classList.add('nested'); row.style.marginLeft = '1rem'; }
+        if (id) row.dataset.callId = id;
+        const item = { name, ok, row, id, parentId };
         items.push(item);
         refresh();
         return item;
       },
-      settleTool(name, ok) {
-        const item = items.find((x) => x.name === name && x.ok === null)
-          || items.find((x) => x.ok === null);
+      settleTool(name, ok, id = null) {
+        const item = id ? items.find((x) => x.id === id) : items.find((x) => x.name === name && x.ok === null);
         if (!item) return false;
-        item.ok = Boolean(ok);
-        item.row.classList.add(item.ok ? 'ok' : 'bad');
-        item.row.textContent = `${toolLabel(item.name)} ${item.ok ? '✓' : '✗'}`;
+        item.ok = typeof ok === 'boolean' ? ok : null;
+        item.row.classList.toggle('ok', item.ok === true); item.row.classList.toggle('bad', item.ok === false);
+        item.row.textContent = `${toolLabel(item.name)} ${item.ok === true ? '✓' : item.ok === false ? '✗' : '· incomplete'}`;
         refresh();
         return true;
       },
       done() {
-        for (const item of items) {
-          if (item.ok === null) {
-            item.ok = true;
-            item.row.classList.add('ok');
-            item.row.textContent = `${toolLabel(item.name)} ✓`;
-          }
-        }
+        ended = true;
+        for (const item of items) if (item.ok === null) item.row.textContent = `${toolLabel(item.name)} · incomplete`;
         refresh();
       },
     };
@@ -574,20 +578,29 @@
       if (b.type === 'tool') {
         if (!curGroup) {
           curGroup = actionGroup(false);
-          add(curGroup.el);
+          activity(curGroup.el, [b.id]);
         }
-        curGroup.addTool(b.name || 'tool', b.ok !== false);
+        const ids = V.s.turnNodes?.get(curGroup.el); if (ids && b.id && !ids.includes(b.id)) ids.push(b.id);
+        curGroup.addTool(b.name || 'tool', typeof b.ok === 'boolean' ? b.ok : null, b.id, b.parentId);
+      } else if (b.type === 'thinking') {
+        if (curGroup) curGroup.done();
+        curGroup = null; activity(thinkCard(b.text || '', false).el, [b.id]);
       } else if (b.type === 'text' && b.text && String(b.text).trim()) {
         if (curGroup) { curGroup.done(); curGroup = null; }
-        addReply('neon-m', who, String(b.text).trim());
+        addReply('neon-m', who, String(b.text), b.id);
       }
     }
     if (curGroup) curGroup.done();
   };
-  const addReply = (cls, who, text = '') => {
+  const layoutSplit = (text) => {
+    const split = window.NeonPacer?.splitReply(text) ?? { head: text, detail: '', hasDetail: false };
+    if (window.NeonReplyParts?.parse(split.head).questions.length) return { head: '', detail: [split.head, split.detail].filter(Boolean).join('\n\n'), hasDetail: true };
+    return split;
+  };
+  const addReply = (cls, who, text = '', blockId = V.s.textId) => {
     V.s.lastFace?.removeAttribute('data-follow'); V.s.lastFace?.setAttribute('data-state', 'idle');
     const face = neonSprite(neonNow); face.classList.add('face'); V.s.lastFace = face;
-    const split = text && window.NeonPacer?.splitReply ? window.NeonPacer.splitReply(text) : { head: text, detail: '', hasDetail: false };
+    const split = layoutSplit(text);
     const bubble = el('div', { class: cls, title: `Answered by ${who}`, text: split.head });
     const detailBody = el('div', { class: 'neon-detail-body', text: split.detail });
     const summary = el('summary', { class: 'neon-detail-btn', text: 'Read the rest' });
@@ -596,31 +609,37 @@
     // details as cards, then what the assistant needs from you in its own bubble. Only checks and background stay collapsed. While it streams it is plain text.
     const cards = el('div', { class: 'neon-cards', hidden: '' }), askSlot = el('div', { class: 'neon-ask-slot' });
     let rawDetail = split.detail;
+    let rawReply = text;
     const paintParts = () => {
       let parts = null;
       try { parts = window.NeonReplyParts?.mount(rawDetail, bubble.textContent, { copy: copyText, word: saveWord }); } catch (e) { console.warn('reply parts', e); }
-      if (!parts) return; // no module (or it failed): the plain text stays exactly as it was
+      if (!parts) { detailBody.textContent = rawDetail; detailEl.hidden = !rawDetail; return; }
       cards.replaceChildren(...parts.cards); cards.hidden = !parts.cards.length; cards.dataset.say = parts.say;
       detailBody.replaceChildren(...(parts.rest ? [parts.rest] : [])); detailEl.hidden = !parts.rest;
-      summary.textContent = 'Checks and background';
+      summary.textContent = 'Checks and background'; detailEl.open = false;
       askSlot.replaceChildren(...(parts.ask ? [parts.ask] : []));
     };
     bubble._detail = {
+      record(chunk) { rawReply += chunk; },
       append(chunk) {
         if (!chunk) return;
         rawDetail += chunk;
-        detailEl.hidden = false;
+        detailEl.hidden = false; detailEl.open = true; summary.textContent = 'Reply';
         detailBody.textContent += chunk;
       },
       text: () => rawDetail,
-      finish() { if (rawDetail.trim()) paintParts(); }, // the reply is sealed: no more text is coming
+      finish() {
+        const complete = layoutSplit(rawReply);
+        bubble.textContent = complete.head;
+        bubble.hidden = !complete.head.trim();
+        rawDetail = complete.detail;
+        if (rawDetail.trim()) paintParts();
+      }, // the reply is sealed: no more text is coming
     };
+    bubble.hidden = Boolean(text) && !split.head.trim();
     if (split.hasDetail) paintParts(); // a reply that arrives whole (history, a finished message) is split at once
-    const fullCopy = () => {
-      const d = rawDetail.trim();
-      return d ? `${bubble.textContent.trimEnd()}\n\n${d}` : bubble.textContent;
-    };
-    add(el('div', { class: 'neon-r' }, face, el('div', { class: 'neon-mw' }, bubble, cards, askSlot, detailEl, copyBtn(fullCopy))));
+    const fullCopy = () => rawReply;
+    activity(el('div', { class: 'neon-r' }, face, el('div', { class: 'neon-mw' }, bubble, cards, askSlot, detailEl, copyBtn(fullCopy))), [blockId]);
     return bubble;
   };
   const human = (s) => (s == null ? '' : s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`);
@@ -637,7 +656,7 @@
   const idlePlaceholder = () => (cur.path ? 'Ask about this document, or say what to change…' : cur.project ? `Message ${cur.projectName} (stays in this project)…` : cur.conversation === 'voice' ? 'Continue your Voice conversation…' : cur.conversation === 'money' ? 'Ask about Money Matters…' : 'Ask, or tell it what to do…');
   const paintDelivery = () => {
     const queued = st.delivery === 'queue';
-    deliveryBtn.hidden = !(cur.s.running && cur.engine?.d?.class === 'local');
+    deliveryBtn.hidden = !(cur.s.running && cur.engine?.d?.class === 'local' && cur.engine?.d?.capabilities?.steering !== false);
     deliveryBtn.textContent = queued ? 'Queue' : 'Steer';
     ta.placeholder = deliveryBtn.hidden ? idlePlaceholder() : queued ? 'Next up…' : 'Add to it…'; // the button narrows the box on a phone: keep this short
     deliveryBtn.title = queued ? 'Queue: read after this whole turn ends. Press to steer instead.' : 'Steer: read after the current step. Press to queue instead.';
@@ -670,7 +689,7 @@
     const opt = (r, text, title, value = r.id) => { const o = el('option', { value, text, title: r.ok === false ? `Not available: ${r.reason}` : title }); if (r.ok === false) o.disabled = true; return o; };
     const alias = (r) => (r === priv ? ' Same engine as "Neon · Private".' : '');
     pick.replaceChildren(...[el('option', { value: 'auto', text: 'Neon', title: 'Chooses an engine using the task, plan usage and local queue.' }), priv && opt(priv, 'Neon · Private', 'Runs on your own GPU, slower to start. Use it for student data or anything else cloud engines should not see.'),
-      adv.length ? el('optgroup', { label: 'Engine' }, ...adv.map((r) => opt(r, labelOf(r.id), `${r.note ?? ''}${alias(r)}`.trim(), `engine:${r.id}`))) : null].filter(Boolean));
+      adv.length ? el('optgroup', { label: 'Engine' }, ...adv.map((r) => opt(r, labelOf(r.id), `${r.note ?? ''}${r.capabilities?.structuredTools === false ? ' Text-only activity; no native tool cards.' : ''}${r.capabilities?.steering === false ? ' Mid-turn steering unavailable.' : ''}${alias(r)}`.trim(), `engine:${r.id}`))) : null].filter(Boolean));
     pick.value = st.explicit ? `engine:${st.runner}` : st.runner;
     if (pick.selectedIndex < 0 || pick.value === '') { st.explicit = false; pick.value = st.runner; }
     window.dispatchEvent(new CustomEvent('neon:pick-updated'));
@@ -840,42 +859,64 @@
     if (st.think && ENDS_THINKING.has(ev.type)) { st.think.done(); st.think = null; } // the assistant moved on (or the run ended): the live card stops pulsing
     if (st.pace && PACE_FLUSH.has(ev.type)) st.pace.flush(); // before anything below seals the live bubble: the final message does not rewrite its text
     const sealLive = () => { if (st.live) { st.live._detail?.finish(); st.live.classList.remove('live'); st.live = null; } };
-    const sealActGroup = () => { if (st.actGroup) { st.actGroup.done(); st.actGroup = null; } };
+    const sealActGroup = () => { st.actGroup = null; };
+    const finishActions = () => { for (const group of new Set(st.tools.values())) group.done(); sealActGroup(); };
     switch (ev.type) {
       case 'message':
         if (d.role === 'user') { st.userAt = Date.parse(ev.at) || 0; st.speaker?.stop({ flush: true }); st.speakTarget = null; sealLive(); sealActGroup(); if (!(d.steered && st.running)) { st.streamedTurn = false; st.streamedAnyText = false; } // a message added mid-run does not start a new reply
           const res = window.parseApprovalResult?.(d.text); // the assistant got the full text; the user sees one line, the output a click away
           if (res) add(resultView(res)); else if (!/^\[Answer to your question "/.test(d.text)) add(el('div', { class: 'neon-uw' }, el('div', { class: 'neon-m me', text: d.text }, d.attachments?.length ? attachmentsView(d.attachments) : null), copyBtn(() => d.text))); } // an answer is already shown on its card
         else if (st.streamedTurn) {
-          sealActGroup();
-          if (st.live) { st.live.title = `Answered by ${labelOf(ev.actor?.id)}`; st.live._detail?.finish(); st.live.classList.remove('live'); st.live = null; }
+          finishActions();
+          sealLive();
+          if (Array.isArray(d.blocks) && d.blocks.length) {
+            const old = st.turnNodes ?? new Map(), anchors = new Map();
+            for (const [node, ids] of old) for (const id of ids) anchors.set(id, node);
+            const end = document.createComment('reply-end'); V.log.append(end);
+            st.turnNodes = new Map();
+            renderAssistantBlocks(labelOf(ev.actor?.id), d.blocks);
+            const fresh = [...st.turnNodes];
+            for (let i = 0; i < fresh.length; i++) {
+              const [node] = fresh[i];
+              const anchor = fresh.slice(i).flatMap(([, ids]) => ids).map((id) => anchors.get(id)).find((n) => n?.isConnected);
+              V.log.insertBefore(node, anchor || end);
+            }
+            for (const node of old.keys()) node.remove(); end.remove();
+            st.turnNodes.clear();
+          }
           else if (!st.streamedAnyText && d.text) addReply('neon-m', labelOf(ev.actor?.id), d.text);
           st.streamedTurn = false; st.streamedAnyText = false;
         }
         else if (Array.isArray(d.blocks) && d.blocks.length) { renderAssistantBlocks(labelOf(ev.actor?.id), d.blocks); }
         else addReply('neon-m', labelOf(ev.actor?.id), d.text);
+        if (d.error && !st.running) add(el('div', { class: 'neon-err', role: 'alert', text: d.error }));
         break;
-      case 'message.delta': if (face && st.running && fresh(ev)) setNeonState('speaking');
+      case 'message.delta': if (d.blockId && st.textId && st.textId !== d.blockId) { st.pace?.flush(); sealLive(); } st.textId = d.blockId; if (face && st.running && fresh(ev)) setNeonState('speaking');
         if (st.running) setStage('Writing the reply…');
         sealActGroup();
         st.streamedTurn = true;
         if (!st.live) st.live = addReply('neon-m live', labelOf(ev.actor?.id));
-        { const pace = paceFor(view), first = !st.live.textContent && !pace.pending(); // nothing shown or waiting yet: drop leading blank lines
-          const chunk = first ? String(d.text || '').replace(/^\n+/, '') : String(d.text || '');
-          if (chunk) { st.streamedAnyText = true; if (face && fresh(ev)) pace.push(chunk); else pace.pushNow(chunk); } }
+        { const pace = paceFor(view);
+          const chunk = String(d.text || '');
+          if (chunk) { st.live._detail?.record(chunk); st.streamedAnyText = true; if (face && fresh(ev)) pace.push(chunk); else pace.pushNow(chunk); } }
         break;
       case 'tool.call': {
         if (face && st.running && fresh(ev)) setNeonState('working');
         sealLive();
         st.streamedTurn = true;
-        if (!st.actGroup) { st.actGroup = actionGroup(true); add(st.actGroup.el); }
-        st.actGroup.addTool(d.tool, null);
+        if (!st.actGroup) { st.actGroup = actionGroup(true); activity(st.actGroup.el, [d.id]); }
+        { const ids = st.turnNodes?.get(st.actGroup.el); if (ids && d.id && !ids.includes(d.id)) ids.push(d.id); }
+        if (!d.id || !st.tools.has(d.id)) {
+          st.actGroup.addTool(d.tool, null, d.id, d.parentId);
+          st.tools.set(d.id || `legacy:${ev.seq}`, st.actGroup);
+        }
         if (st.running) { st.waiting.push(d.tool); setStage(toolPhrase(d.tool)); }
         if (nearEnd()) scrollEnd(view);
         break;
       }
       case 'tool.result': {
-        if (st.actGroup) st.actGroup.settleTool(d.tool, d.ok);
+        const group = d.id ? st.tools.get(d.id) : st.actGroup;
+        group?.settleTool(d.tool, d.ok, d.id);
         if (st.running) { const i = st.waiting.indexOf(d.tool); if (i >= 0) st.waiting.splice(i, 1); setStage(st.waiting.length ? toolPhrase(st.waiting.at(-1)) : 'Thinking…'); }
         break;
       }
@@ -885,15 +926,15 @@
       }
       // Thinking is one quiet, collapsed line ("▸ Thinking  …latest words"). It fills in live from thought.delta; the finished thought.summary has the final text
       // and settles the same card (or makes the card, for engines that only send the finished text). Anything else the assistant does ends the live one.
-      case 'thought.delta': { if (face && st.running && fresh(ev)) setNeonState('thinking'); if (st.running) setStage('Thinking…'); sealLive(); const t = st.think ?? (st.think = thinkCard('', true)); if (!t.el.isConnected) add(t.el); t.set(t.text + d.text); if (nearEnd()) scrollEnd(view); break; }
-      case 'thought.summary': { const t = st.think ?? thinkCard(d.summary); st.think = null; t.set(d.summary); t.done(); if (!t.el.isConnected) add(t.el); break; }
+      case 'thought.delta': { st.streamedTurn = true; if (d.blockId && st.thinkId !== d.blockId) { st.think?.done(); st.think = null; st.thinkId = d.blockId; } if (face && st.running && fresh(ev)) setNeonState('thinking'); if (st.running) setStage('Thinking…'); sealLive(); const t = st.think ?? (st.think = thinkCard('', true)); if (!t.el.isConnected) activity(t.el, [d.blockId]); t.set(t.text + d.text); if (nearEnd()) scrollEnd(view); break; }
+      case 'thought.summary': { st.streamedTurn = true; const t = st.think ?? thinkCard(d.summary); st.think = null; t.set(d.summary); t.done(); if (!t.el.isConnected) activity(t.el, [d.blockId]); break; }
       case 'plan.set': add(el('div', { class: 'neon-plan' }, d.steps.map((s) => el('span', { class: `step ${s.status ?? ''}`, text: s.text ?? s })))); break;
       case 'ask.question': { const c = askCard(ev); st.asks.set(d.askId, c); add(c.el); break; }
       case 'ask.answer': st.asks.get(d.askId)?.settle(d); break;
-      case 'run.started': st.sending = false; setRunning(true); st.waiting = []; setStage(`Starting ${labelOf(d.runner)}…`); st.speakTarget = null; sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; showEngine(d.runner, d); if (d.notice) add(el('div', { class: 'neon-act', text: d.notice })); break; // notice: quota moved this turn to another engine
-      case 'run.finished': st.sending = false; setRunning(false); sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; if (face && d.reason !== 'cancelled' && fresh(ev)) { setNeonState('done'); setTimeout(() => neonNow === 'done' && setNeonState('idle'), 3500); } if (d.reason === 'cancelled') add(el('div', { class: 'neon-act', text: 'stopped' })); break;
+      case 'run.started': st.sending = false; setRunning(true); st.waiting = []; setStage(`Starting ${labelOf(d.runner)}…`); st.speakTarget = null; sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false; finishActions(); st.tools.clear(); st.turnNodes = new Map(); st.thinkId = null; st.textId = null; showEngine(d.runner, d); if (d.notice) add(el('div', { class: 'neon-act', text: d.notice })); break; // notice: quota moved this turn to another engine
+      case 'run.finished': st.sending = false; setRunning(false); sealLive(); finishActions(); st.streamedTurn = false; st.streamedAnyText = false; if (face && d.reason !== 'cancelled' && d.reason !== 'error' && fresh(ev)) { setNeonState('done'); setTimeout(() => neonNow === 'done' && setNeonState('idle'), 3500); } if (d.reason === 'cancelled') add(el('div', { class: 'neon-act', text: 'stopped' })); break;
       case 'run.error': {
-        st.sending = false; setRunning(false); st.speaker?.stop({ flush: true }); sealLive(); sealActGroup(); st.streamedTurn = false; st.streamedAnyText = false;
+        st.sending = false; setRunning(false); st.speaker?.stop({ flush: true }); sealLive(); finishActions(); st.streamedTurn = false; st.streamedAnyText = false;
         if (face && fresh(ev)) setNeonState('error');
         setTimeout(() => neonNow === 'error' && setNeonState('idle'), 6000);
         const card = el('div', { class: 'neon-err', role: 'alert' }, el('div', { text: d.message }));

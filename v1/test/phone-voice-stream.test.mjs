@@ -23,6 +23,15 @@ async function ask(run, voiceTiming, logged = []) {
 const reply = (text, error = null) => ({ assistantEvent: { text, error } });
 const deltas = (onEvent, parts) => { for (const text of parts) onEvent({ type: 'text', text }); };
 
+test('markerless details stay in chat, including a code-first answer', async () => {
+  const text = 'Ready.\n\n## Options\n- First\n- Second';
+  const { said } = await ask(async (onEvent) => { deltas(onEvent, [...text]); return reply(text); });
+  assert.deepEqual(said, ['Ready.']);
+  const code = '```js\nconst x = 1;\n```';
+  assert.deepEqual((await ask(async () => reply(code))).said, ['The reply is available in chat.']);
+  assert.deepEqual((await ask(async (onEvent) => { deltas(onEvent, [...code]); return reply(code); })).said, ['The reply is available in chat.']);
+});
+
 test('word fragments reach the phone as whole sentences', async () => {
   const parts = ['The', ' front', ' door', ' is', ' lock', 'ed', '.', ' The', ' temper', 'ature', ' is', ' 70', '.5', ' degrees', ' in', 'side', '.'];
   const { lines, said } = await ask(async (onEvent) => {

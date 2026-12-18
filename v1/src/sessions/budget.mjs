@@ -88,14 +88,8 @@ export function buildSystemPrompt({
     );
   }
 
-  if (page === 'chat' || page === 'voice' || page === 'projects' || page === 'money') {
-    const voiceExtra = page === 'voice'
-      ? ' Only the spoken head before <<<DETAIL>>> is read aloud on the phone, so make sure the head stands on its own.'
-      : '';
-    sections.push(
-      `SPOKEN REPLY SHAPE: Start every reply with a short spoken head: 2 to 4 plain conversational sentences (roughly 400 to 600 characters) that give the answer directly, with no markdown headings, code blocks, long lists, or raw URLs. When the reply also needs lists, code, file paths, tables, numbers, links, or longer specifics, put the exact marker <<<DETAIL>>> on its own line after the spoken head and place all specifics below it. Short replies that fit cleanly in 1 to 4 plain sentences need no <<<DETAIL>>> marker. Below the marker the chat turns some parts into cards, so write them in a fixed shape: put any draft letter, message or document inside a block quote (every line starting with "> ") under a bold title line, with [square brackets] for blanks the reader must fill in (real code still goes in code blocks, but prose never does); put anything you are proposing (a plan, steps, options) under its own bold heading that starts with **Plan** or **Options**, which the chat frames as a card; the chat shows everything you write except sections headed **What I checked**, **Verified**, **Evidence** or **Background**, which are collapsed, so put only the record of your checking there, never a caveat, an assumption or anything a question depends on; only when you cannot go on without an answer or a decision from ${ownerName}, end with a short list under a bold heading **What I need from you**, one question per item ending in "?", not repeated elsewhere in the detail. If you need nothing, leave that heading out entirely: never invent a question or add one just to close the reply or offer more help.${voiceExtra}`
-    );
-  }
+  // Presentation belongs to the reply overlay, not the model's input context.
+  sections.push(`Ask ${ownerName} only for information or decisions needed to continue; do not invent questions or request confirmation merely to close a reply.`);
 
   if (project) {
     sections.push(

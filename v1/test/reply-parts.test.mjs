@@ -56,10 +56,9 @@ test('a quoted block becomes a draft card titled by the bold line above it, wher
   assert.equal(p.rest, '', 'nothing is collapsed');
 });
 
-test('what the assistant still needs becomes questions, and so do list items ending in ? and the closing paragraph', () => {
+test('explicit requests become questions while contextual list questions stay in place', () => {
   const p = parse(LETTER);
   assert.deepEqual(p.questions, [
-    'Is the second visit a repeat of the first?',
     'Which claim ID goes with which date.',
     'Whether anything told you to choose a dentist.',
   ]);
@@ -113,10 +112,10 @@ test('a short quoted phrase stays inline; a fenced block of code becomes a code 
   assert.ok(shown(p).includes('> "I was not told."'));
 });
 
-test('an unclosed fence is left alone rather than swallowing the rest', () => {
+test('an unclosed fence protects code through the end of the reply', () => {
   const p = parse('Before.\n\n```js\nconst a = 1;\nconst b = 2;');
-  assert.deepEqual(p.drafts, []);
-  assert.ok(shown(p).includes('const b = 2;'));
+  assert.equal(p.drafts[0].kind, 'code');
+  assert.equal(p.drafts[0].text, 'const a = 1;\nconst b = 2;');
 });
 
 test('an ordinary "I need" heading with no list under it is left alone', () => {
@@ -205,12 +204,10 @@ test('a single draft gets a Word button but no "all drafts" one', () => {
 });
 
 // The prompt asks the model for exactly this shape, so the parser must turn it into a draft card and one question bubble.
-test('the reply shape the system prompt asks for comes out as draft cards and one ask bubble', async () => {
+test('ordinary Markdown becomes cards without model formatting instructions', async () => {
   const { buildSystemPrompt } = await import('../src/sessions/budget.mjs');
   const prompt = buildSystemPrompt({ page: 'chat' });
-  assert.match(prompt, /<<<DETAIL>>>/);
-  assert.match(prompt, /block quote/);
-  assert.match(prompt, /\*\*What I need from you\*\*/);
+  assert.doesNotMatch(prompt, /<<<DETAIL>>>|SPOKEN REPLY SHAPE|block quote|\*\*What I need from you\*\*/);
 
   const reply = `${TWO_LETTERS}
 
@@ -316,7 +313,7 @@ test('everything needed to answer is on screen, in order; only labelled checks a
   for (const part of ['could not check', 'Open the page', 'A stale lock']) assert.ok(shown(checked).includes(part), part);
   assert.deepEqual(checked.drafts, [], 'output under a check stays collapsed with it');
 
-  assert.deepEqual(parse('**What I checked**\n- Is it still needed?\n- Yes.').questions, ['Is it still needed?'], 'a question is never left collapsed');
+  assert.deepEqual(parse('**What I checked**\n- Is it still needed?\n- Yes.').questions, [], 'a reported question stays with its answer');
 });
 
 test('the page draws tables, lists and headings, and says the words without the markup', () => {
@@ -327,7 +324,7 @@ test('the page draws tables, lists and headings, and says the words without the 
   assert.deepEqual(plain(all.filter((n) => n.tag === 'th').map(textOf)), ['Wing', 'Notes']);
   assert.equal(all.filter((n) => n.tag === 'td').length, 4);
   assert.ok(all.some((n) => n.tag === 'td' && textOf(n) === 'acme-host and pipes | kept'), 'an escaped pipe stays in its cell');
-  assert.equal(all.filter((n) => n.tag === 'li').length, 2);
+  assert.equal(all.filter((n) => n.tag === 'li').length, 4);
   assert.ok(!textOf(out.cards[0]).includes('|---'), 'no raw table rows');
   assert.equal(out.rest, null, 'no background, so nothing to collapse');
   assert.match(out.say, /Lab, acme-host/);
@@ -349,7 +346,7 @@ test('nothing needed means no ask bubble: courtesy closers and "Nothing right no
   assert.deepEqual(parse('Built.\n\nLet me know if you want me to restart it.').questions, ['Let me know if you want me to restart it.'], 'a real decision is still asked');
 });
 
-test('the plan card stands first after the collapsed checks, and the prompt says what gets collapsed', async () => {
+test('the plan card stands first while presentation instructions stay out of the prompt', async () => {
   const out = box.NeonReplyParts.mount(PLAN_REPLY, 'A plan is ready.', { doc: fakeDoc(), copy: async () => true });
   assert.equal(out.cards[0].className, 'neon-card neon-card-plan');
   assert.match(textOf(out.cards[0]), /Label each room/);
@@ -358,7 +355,6 @@ test('the plan card stands first after the collapsed checks, and the prompt says
   assert.match(chat, /cards, askSlot, detailEl/, 'what you act on comes before the background');
   const { buildSystemPrompt } = await import('../src/sessions/budget.mjs');
   const prompt = buildSystemPrompt({ page: 'chat' });
-  assert.match(prompt, /\*\*Plan\*\*/);
-  assert.match(prompt, /If you need nothing, leave that heading out/);
-  assert.match(prompt, /except sections headed \*\*What I checked\*\*, \*\*Verified\*\*, \*\*Evidence\*\* or \*\*Background\*\*/);
+  assert.doesNotMatch(prompt, /If you need nothing, leave that heading out|except sections headed|<<<DETAIL>>>/);
+  assert.match(prompt, /OPERATING MODE/);
 });
