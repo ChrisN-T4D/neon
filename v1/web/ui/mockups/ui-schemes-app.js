@@ -4753,7 +4753,8 @@ function createMobileAmbientWorldProvider(rootEl) {
       };
     }
 
-    // Default Full-Height (and Half) mode: Neon sits on the left end of the message box
+    // Default Full-Height (and Half) mode: Neon sits on the top edge of the message box, left corner,
+    // with her feet just over the edge. The box itself stays full width.
     const ir = inputEl?.getBoundingClientRect();
     if (ir && ir.width > 8 && ir.height > 8) {
       return {
@@ -4762,8 +4763,8 @@ function createMobileAmbientWorldProvider(rootEl) {
           key: 'mob:input-sit',
           pose: 'sit',
           kind: 'ledge',
-          xPx: (ir.left - hostRect.left) + 28,
-          yPx: Math.max(160, (ir.top - hostRect.top) + 3),
+          xPx: (ir.left - hostRect.left) + 30,
+          yPx: Math.max(160, (ir.top - hostRect.top) - 22),
           heightPx: 112,
           z: 0.18,
           yawOffset: 0.28,

@@ -475,8 +475,8 @@
 .pk .composer-field.pk-field .composer-input {
   box-sizing: border-box;
   width: 100%;
-  min-height: 48px;
-  padding: 12px 4px;
+  min-height: 40px;
+  padding: 8px 4px;
   font-size: 16px; /* 16px keeps iOS from zooming the page on focus */
   line-height: 24px;
 }
@@ -484,8 +484,9 @@
 .pk .composer-field .pk-btn {
   flex: none;
   box-sizing: border-box;
-  width: 48px;
-  height: 48px;
+  position: relative;
+  width: 40px;
+  height: 40px;
   margin: 0;
   padding: 0;
   display: inline-flex;
@@ -496,15 +497,18 @@
   cursor: pointer;
 }
 
+/* 40px to look at, 44px to hit: the touch area reaches 2px past the circle. */
+.pk .composer-field .pk-btn::after { content: ''; position: absolute; inset: -2px; border-radius: 999px; }
+
 .pk .composer-field .pk-plus {
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
   color: var(--fg);
-  font-size: 1.5rem;
+  font-size: 1.4rem;
   line-height: 1;
 }
 
-.pk .composer-field .composer-mic-ico { transform: scale(1.5); }
+.pk .composer-field .composer-mic-ico { transform: scale(1.3); }
 
 .pk .composer-field .pk-send {
   margin-left: 0;
@@ -516,7 +520,7 @@
 
 .pk .composer-field .pk-send.is-word {
   width: auto;
-  min-width: 60px;
+  min-width: 52px;
   padding: 0 10px;
   font-size: 0.8rem;
   font-weight: 700;
@@ -527,7 +531,7 @@
   background: rgba(255, 255, 255, 0.12);
 }
 
-.pk-stop-ico { width: 16px; height: 16px; border-radius: 4px; background: #fff; }
+.pk-stop-ico { width: 14px; height: 14px; border-radius: 4px; background: #fff; }
 
 /* Stop exists only while something runs; while it does, send appears once there is something to say. */
 .pk .composer-field.pk-field:not(.running) .pk-stop { display: none; }
@@ -557,7 +561,7 @@
 
 .pk-new-chat { min-height: 48px; justify-content: center; }
 
-/* ---- Neon's place: she sits on the left end of the message box ------------ */
+/* ---- Neon's place: she sits on the top edge of the message box, left corner; the box runs full width ---- */
 .mob-ambient-root:not(.is-offscreen):not(.keyboard-open) .mob-chat-shell .mob-quick-strip {
   margin-left: 80px;
   min-height: 40px;
@@ -566,8 +570,6 @@
 
 .mob-ambient-root:not(.is-offscreen):not(.keyboard-open) .mob-chat-shell .mob-chat-feed { padding-bottom: 44px; }
 
-/* While the keyboard is down, the left end of the box is her seat: legs hang there, clear of the buttons and text. */
-.mob-ambient-root:not(.is-offscreen):not(.keyboard-open):not([data-snap="peek"]) .pk .composer-field.pk-field { padding-left: 44px; }
 .mob-ambient-root:not(.is-offscreen):not(.keyboard-open) .mob-ambient-deck .mob-ambient-input-bar.pk:not(.is-offscreen) { margin-top: 76px; }
 
 .pk-bubble {
