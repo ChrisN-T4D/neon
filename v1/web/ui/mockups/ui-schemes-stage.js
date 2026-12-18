@@ -179,6 +179,9 @@ export class NeonSpatialStage {
     this.hardLightProps = new Map();
     this.hardLightActiveKey = null;
     this.hardLightLight = null;
+    // Phone only: the small hard-light bench she sits on. Built the first time an anchor asks for one.
+    this.phoneBench = null;
+    this.worldBenchWanted = false;
     this.sanctuaryEqBars = [];
     this.sanctuaryEqRings = [];
     this.sanctuaryDrumPads = [];
@@ -1386,6 +1389,119 @@ export class NeonSpatialStage {
     return { group, mats, edgeMats };
   }
 
+  // A small hard-light bench for the phone's message box. Local units are Neon's own (1.72 tall), origin on the
+  // floor under the middle of the seat, front toward +Z, so it scales and turns with her.
+  _initPhoneBench() {
+    const SEAT = 0.50;
+    const root = new THREE.Group();
+    root.visible = false;
+    const body = new THREE.Group();
+    root.add(body);
+    const fillMats = [];
+    const edgeMats = [];
+    // Edges a touch more saturated than the shared prop default, so they stay cyan and not white on a dark deck.
+    const add = (geo, opts, pos, rot = [0, 0, 0]) => {
+      const part = this._makeHardLightPart(geo, { color: 0x1ad0ff, edgeColor: 0x4fe3ff, ...opts });
+      part.group.position.set(pos[0], pos[1], pos[2]);
+      part.group.rotation.set(rot[0], rot[1], rot[2]);
+      body.add(part.group);
+      fillMats.push(...part.mats);
+      edgeMats.push(...part.edgeMats);
+    };
+
+    // Floating seat slab, and a dimmer plate hovering under it so the seat reads as held up by light.
+    add(new THREE.BoxGeometry(0.84, 0.05, 0.36), { opacity: 0.16, edgeOpacity: 0.85 }, [0, SEAT - 0.025, 0]);
+    add(new THREE.BoxGeometry(0.60, 0.008, 0.25), { opacity: 0.12, edgeOpacity: 0.55 }, [0, SEAT - 0.10, 0]);
+
+    // Two tapered blade legs, a trapezoid in side view pushed out to a thin slab.
+    const leg = new THREE.Shape();
+    leg.moveTo(-0.17, 0);
+    leg.lineTo(0.17, 0);
+    leg.lineTo(0.09, SEAT - 0.05);
+    leg.lineTo(-0.09, SEAT - 0.05);
+    leg.closePath();
+    const legGeo = new THREE.ExtrudeGeometry(leg, { depth: 0.04, bevelEnabled: false });
+    legGeo.translate(0, 0, -0.02);
+    for (const x of [-0.34, 0.34]) add(legGeo, { opacity: 0.14, edgeOpacity: 0.80 }, [x, 0, 0], [0, -Math.PI / 2, 0]);
+
+    // A slim reclined back panel on two thin posts.
+    const lean = -0.14;
+    add(new THREE.BoxGeometry(0.78, 0.17, 0.025), { opacity: 0.14, edgeOpacity: 0.80 }, [0, SEAT + 0.24, -0.19], [lean, 0, 0]);
+    for (const x of [-0.37, 0.37]) {
+      add(new THREE.BoxGeometry(0.022, 0.34, 0.022), { opacity: 0.30, edgeOpacity: 0.80 }, [x, SEAT + 0.15, -0.175], [lean, 0, 0]);
+    }
+
+    // Emitter line on the floor in front, so the whole thing looks projected.
+    add(new THREE.BoxGeometry(0.98, 0.008, 0.014), { edgesOnly: true, edgeOpacity: 0.80 }, [0, 0.006, 0.24]);
+
+    const scanMat = new THREE.MeshBasicMaterial({
+      color: 0xa5f3fc,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const scanRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.50, 48), scanMat);
+    scanRing.rotation.x = -Math.PI / 2;
+    scanRing.scale.set(1.0, 0.55, 1.0);
+    root.add(scanRing);
+
+    this.scene.add(root);
+    this.phoneBench = { root, body, fillMats, edgeMats, scanRing, scanMat, progress: 0, seat: SEAT };
+  }
+
+  _updatePhoneBench(dt, t) {
+    if (!this.phoneBench && !this.worldBenchWanted) return;
+    // Only while she is settled on the phone's box: not mid-entrance, mid-hop, walking, or hidden.
+    const want = Boolean(
+      this.worldBenchWanted
+      && this.worldMode
+      && !this.sanctuaryMode
+      && this.worldPose === 'sit'
+      && this.locoMode === 'idle'
+      && this.worldHopTimer <= 0
+      && this.portalPhase === 'present',
+    );
+    if (!this.phoneBench) {
+      if (!want) return;
+      this._initPhoneBench();
+    }
+    const b = this.phoneBench;
+    const target = want ? 1 : 0;
+    if (this.reducedMotion) {
+      b.progress = target;
+    } else {
+      const rate = target > b.progress ? 1.65 : 2.25;
+      if (b.progress < target) b.progress = Math.min(target, b.progress + dt * rate);
+      else if (b.progress > target) b.progress = Math.max(target, b.progress - dt * rate);
+    }
+    const p = b.progress;
+    b.root.visible = p > 0.004;
+    if (!b.root.visible) return;
+
+    const s = p * p * (3 - 2 * p);
+    const shimmer = (p > 0.02 && p < 0.98 && !this.reducedMotion) ? (0.90 + 0.10 * Math.sin(t * 34 + p * 12)) : 1.0;
+    b.root.position.copy(this.worldPos);
+    b.root.scale.setScalar(Math.max(0.01, this.worldScale));
+    b.root.rotation.y = this.dragYaw + this.worldYawOffset;
+
+    // Materialize upward from the floor, as her other props do.
+    const sy = Math.max(0.02, s);
+    const sxz = 0.72 + 0.28 * s;
+    b.body.scale.set(sxz, sy, sxz);
+    for (const m of b.fillMats) m.opacity = (m.userData.baseOpacity ?? 0.24) * s * shimmer;
+    for (const m of b.edgeMats) m.opacity = (m.userData.baseOpacity ?? 0.9) * Math.min(1, s * 1.15) * shimmer;
+
+    const sweep = Math.sin(p * Math.PI);
+    b.scanRing.visible = sweep > 0.02;
+    if (b.scanRing.visible) {
+      b.scanRing.position.y = THREE.MathUtils.lerp(0.02, b.seat, s);
+      b.scanRing.scale.set(0.85 + 0.22 * sweep, 0.55 * (0.85 + 0.22 * sweep), 1.0);
+      b.scanMat.opacity = 0.88 * sweep;
+    }
+  }
+
   _initHardLightProps() {
     this.hardLightProps.clear();
     this.sanctuaryEqBars = [];
@@ -2108,6 +2224,8 @@ export class NeonSpatialStage {
       }
       this.rigAnchor.position.set(0, 0, 0);
       this.rigAnchor.scale.setScalar(1);
+      this.worldBenchWanted = false;
+      if (this.phoneBench) { this.phoneBench.root.visible = false; this.phoneBench.progress = 0; }
       this.worldPose = 'stand';
       this.worldYawOffset = 0;
       this.worldGoalYawOffset = 0;
@@ -2286,6 +2404,8 @@ export class NeonSpatialStage {
     }
 
     const a = layout.anchor;
+    // Only an anchor that asks for it (the phone's seat on the message box) gets the bench.
+    this.worldBenchWanted = Boolean(a && a.bench);
     if (!a) return;
 
     const nextPose = a.pose || 'stand';
@@ -3613,6 +3733,7 @@ export class NeonSpatialStage {
         if (this.portalGroup) this.portalGroup.visible = false;
         if (this.activeRig) this.activeRig.wrapper.visible = false;
         if (this.groundShadowGroup) this.groundShadowGroup.visible = false;
+        if (this.phoneBench) { this.phoneBench.root.visible = false; this.phoneBench.progress = 0; }
         if (this.sanctuaryGroup) this.sanctuaryGroup.visible = false;
         this.sanctuaryMode = false;
         this.sanctuaryRect = null;
@@ -3728,6 +3849,7 @@ export class NeonSpatialStage {
 
     // Update grounded standing shadows (contact + real-time cast shadow) in worldMode
     this._updateGroundShadows(dt);
+    this._updatePhoneBench(dt, t);
 
     // Update animation mixer
     if (this.activeRig) {
