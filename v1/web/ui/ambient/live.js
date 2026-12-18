@@ -4,11 +4,11 @@
 // backend, so the same screens run on either: ui-schemes-app.js loads this only when the page sets
 // window.NEON_AMBIENT_LIVE, and calls attach() once with the handles it needs.
 //
-// Phase 1 wires Chat: conversations (GET /chat/topics), history (GET /sessions/:id/tail), the live stream
-// (GET /sessions/:id/stream), send / steer / stop (POST /chat/send, /chat/cancel), engine and mode
-// (PUT /chat/pick, POST /api/sessions/:id/prefs), fresh chats (POST /chat/conversations),
-// attachments (POST /chat/upload), and voice (speaker.js, voice-stt.js, /api/voice/command, /api/voice/clean, /api/voice/speak).
-// Everything else on the page keeps its sample data and says so (see markSample).
+// Phase 1 wires Chat: conversations, history, SSE stream, send/steer/stop, engine/mode/private, uploads, and voice.
+// Phase 2 wires Projects (live-projects.js): /api/projects, plans, checklists, branch jobs, ops approvals, and per-project chats.
+// Remaining pages keep their sample data and say so (see markSample).
+
+import { createProjectsAdapter } from './live-projects.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -150,20 +150,21 @@ export function attach(ctx) {
   }
 
   // ---------------------------------------------------------------- sample data
-  // Only Chat is live so far. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
+  // Chat and Projects are live. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
   function markSample() {
-    const livePages = new Set(['chat']);
+    const livePages = new Set(['chat', 'projects']);
     document.body.dataset.liveSample = livePages.has(appState.page) ? 'no' : 'yes';
   }
 
   // ---------------------------------------------------------------- threads
   function newConv(id, title, extra = {}) {
+    const { projectId = null, ...threadExtra } = extra;
     const thread = {
-      id, title: title || 'Chat', scopeLabel: 'Main chat', preview: '', time: '', badge: '', kind: 'run', unread: 0, messages: [],
-      ...extra,
+      id, title: title || 'Chat', scopeLabel: projectId ? `Project · ${title || projectId}` : 'Main chat', preview: '', time: '', badge: '', kind: 'run', unread: 0, messages: [],
+      ...threadExtra,
     };
     const c = {
-      id, thread, es: null, booted: false, opening: false, lastSeq: 0, seen: new Set(), running: false,
+      id, projectId, thread, es: null, booted: false, opening: false, lastSeq: 0, seen: new Set(), running: false,
       liveMsg: null, actMsg: null, tools: new Map(), streamedTurn: false, streamedAnyText: false,
       spokenHeadLen: 0, spokenHeadClosed: false,
       runnerId: '', retryAt: 0,
@@ -173,7 +174,20 @@ export function attach(ctx) {
   }
 
   function threadList() {
-    return [...convs.values()].map((c) => c.thread);
+    return [...convs.values()].filter((c) => !c.projectId).map((c) => c.thread);
+  }
+
+  function ensureProjectConv(pid, name) {
+    const id = `proj-${pid}`;
+    const existing = convs.get(id);
+    if (existing) {
+      if (name) {
+        existing.thread.title = name;
+        existing.thread.scopeLabel = `Project · ${name}`;
+      }
+      return existing;
+    }
+    return newConv(id, name || pid, { projectId: pid });
   }
 
   function labelOf(runnerId) {
@@ -330,7 +344,11 @@ export function attach(ctx) {
     }
   }
 
-  const isActive = (c) => c.id === S.active;
+  const isActive = (c) => {
+    if (!c) return false;
+    if (c.projectId) return appState.page === 'projects' && appState.activeProject === c.projectId;
+    return c.id === S.active && appState.page !== 'projects';
+  };
 
   function setBusy(c, busy) {
     c.running = busy;
@@ -524,7 +542,7 @@ export function attach(ctx) {
   }
 
   function finishRun(wasStopped) {
-    const last = convs.get(S.active)?.thread.messages.filter((m) => m.role === 'neon').at(-1);
+    const last = activeConv()?.thread.messages.filter((m) => m.role === 'neon').at(-1);
     const speakingAloud = !wasStopped && Boolean(speaker?.isSpeaking?.() || speaker?.pending?.());
     appState.neonState = wasStopped ? 'idle' : ((speakingAloud || last?.text) ? 'speaking' : 'idle');
     ctx.stage.setState(appState.neonState);
@@ -549,9 +567,11 @@ export function attach(ctx) {
     if (c.retryAt && Date.now() < c.retryAt) return;
     c.opening = true;
     try {
-      const q = `conversation=${encodeURIComponent(c.id)}`;
+      const q = c.projectId
+        ? `project=${encodeURIComponent(c.projectId)}`
+        : `conversation=${encodeURIComponent(c.id)}`;
       const state = await api(`/chat/state?${q}`);
-      if (isActive(c) || !S.runners.length) applyServerState(state, c);
+      if ((!c.projectId && isActive(c)) || !S.runners.length) applyServerState(state, c);
       const { events } = await api(`/sessions/${encodeURIComponent(c.id)}/tail?n=500`);
       c.thread.messages.length = 0;
       c.seen = new Set(); c.lastSeq = 0;
@@ -894,6 +914,7 @@ export function attach(ctx) {
         if (!cmd.id) return false;
         appState.activeProject = cmd.id;
         setPage('projects');
+        projects.loadProject(cmd.id);
         return true;
       }
       case 'pick': {
@@ -1163,14 +1184,26 @@ export function attach(ctx) {
     pushToast({ text: "No speech recognition in this browser and Neon's speech service is unavailable.", kind: 'need', durationMs: 4500 });
   }
 
-  function listenPhoneCommands() {
+  function listenServerEvents() {
     if (S.eventsEs || typeof EventSource !== 'function') return;
-    let everywhere = false;
-    try { everywhere = localStorage.getItem('neon.voice.listen') === 'all'; } catch { /* default */ }
-    if (!window.NeonApp && !everywhere) return;
+    let listenVoiceEverywhere = false;
+    try { listenVoiceEverywhere = localStorage.getItem('neon.voice.listen') === 'all'; } catch { /* default */ }
     const es = new EventSource('/api/events');
     S.eventsEs = es;
+    es.addEventListener('plan', (ev) => {
+      try { projects.onPlanEvent(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+    });
+    es.addEventListener('job', (ev) => {
+      try { projects.onJobEvent(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+    });
+    es.addEventListener('job_delta', (ev) => {
+      try { projects.onJobDelta(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+    });
+    es.addEventListener('ops_approval', (ev) => {
+      try { projects.onOpsApprovalEvent(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+    });
     es.addEventListener('ui.command', (ev) => {
+      if (!window.NeonApp && !listenVoiceEverywhere) return;
       let cmd = null;
       try { cmd = JSON.parse(ev.data); } catch { return; }
       runVoiceUiCommand(cmd).catch(() => {});
@@ -1178,36 +1211,31 @@ export function attach(ctx) {
   }
 
   // ---------------------------------------------------------------- what the UI asks for
-  function activeConv() { return convs.get(S.active); }
-
-  async function send(text, { fromVoiceControl = false } = {}) {
-    const c = activeConv();
-    if (!c) return;
-    const pendingAtts = appState.attachments || [];
-    if (pendingAtts.some((a) => a.status === 'uploading')) {
-      pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
-      return;
+  function activeConv() {
+    if (appState.page === 'projects' && appState.scopeOverride !== 'main' && appState.activeProject) {
+      const pc = convs.get(`proj-${appState.activeProject}`);
+      if (pc) return pc;
     }
-    const ready = pendingAtts.filter((a) => a.status !== 'error' && a.serverId);
-    const attachments = ready.map((a) => a.serverId);
-    const names = ready.map((a) => a.name);
+    return convs.get(S.active);
+  }
+
+  async function sendToConv(c, text, { attachments = [], names = [], localOnly = false } = {}) {
+    if (!c) return;
     const cleanText = String(text || '').trim();
     if (!cleanText && !attachments.length) return;
-    for (const a of pendingAtts) revokePreview(a);
-    appState.attachments = [];
     const busy = c.running;
     const pending = {
       id: nextMsgId(), role: 'me', text: cleanText, at: Date.now(), pending: true, attachments: names,
-      privateOnly: appState.privateMode,
+      privateOnly: Boolean(localOnly || appState.privateMode),
     };
     push(c, pending);
     setPreview(c, cleanText || names.join(', '));
-    const runner = S.uiToRunner.get(appState.selectedEngine) || 'auto';
+    const runner = localOnly ? (S.uiToRunner.get('local') || 'auto') : (S.uiToRunner.get(appState.selectedEngine) || 'auto');
     const body = {
       text: cleanText,
       runner,
       mode: appState.chatMode === 'build' ? 'direct_action' : 'plan_first',
-      conversation: c.id,
+      ...(c.projectId ? { project: c.projectId } : { conversation: c.id }),
       ...(attachments.length ? { attachments } : {}),
       ...(busy ? { delivery: appState.deliveryMode === 'queue' ? 'queue' : 'steer' } : {}),
     };
@@ -1232,12 +1260,69 @@ export function attach(ctx) {
     }
   }
 
-  async function cancel() {
-    const c = activeConv();
+  async function send(text, { fromVoiceControl = false } = {}) {
+    if (appState.page === 'projects' && appState.scopeOverride !== 'main' && appState.activeProject) {
+      const pid = appState.activeProject;
+      if (appState.projectTab !== 'chat') appState.projectTab = 'chat';
+      await projects.sendChat(pid, text);
+      return;
+    }
+    const c = convs.get(S.active);
+    if (!c) return;
+    const pendingAtts = appState.attachments || [];
+    if (pendingAtts.some((a) => a.status === 'uploading')) {
+      pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
+      return;
+    }
+    const ready = pendingAtts.filter((a) => a.status !== 'error' && a.serverId);
+    const attachments = ready.map((a) => a.serverId);
+    const names = ready.map((a) => a.name);
+    const cleanText = String(text || '').trim();
+    if (!cleanText && !attachments.length) return;
+    for (const a of pendingAtts) revokePreview(a);
+    appState.attachments = [];
+    await sendToConv(c, cleanText, { attachments, names });
+  }
+
+  async function cancelConv(c) {
     if (!c) return;
     c.stopping = true;
-    try { await api(`/chat/cancel?conversation=${encodeURIComponent(c.id)}`, { method: 'POST' }); } catch (err) { handleError(err, 'Could not stop'); }
+    const q = c.projectId
+      ? `project=${encodeURIComponent(c.projectId)}`
+      : `conversation=${encodeURIComponent(c.id)}`;
+    try { await api(`/chat/cancel?${q}`, { method: 'POST' }); } catch (err) { handleError(err, 'Could not stop'); }
   }
+
+  async function cancel() {
+    await cancelConv(activeConv());
+  }
+
+  const projects = createProjectsAdapter({
+    appState,
+    api,
+    handleError,
+    pushToast,
+    renderApp,
+    scheduleRender,
+    setPersonaLine,
+    ensureProjectConv,
+    openProjectConv: async (pid) => {
+      const proj = (appState.projects || []).find((p) => p.id === pid);
+      const c = ensureProjectConv(pid, proj?.name || pid);
+      await openConv(c);
+      return c;
+    },
+    sendProjectConv: async (pid, text) => {
+      const proj = (appState.projects || []).find((p) => p.id === pid);
+      const c = ensureProjectConv(pid, proj?.name || pid);
+      await sendToConv(c, text, { localOnly: Boolean(proj?.localOnly) });
+    },
+    cancelProjectConv: async (pid) => {
+      const c = convs.get(`proj-${pid}`);
+      await cancelConv(c);
+    },
+    isProjectConvRunning: (pid) => Boolean(convs.get(`proj-${pid}`)?.running),
+  });
 
   async function newChat() {
     try {
@@ -1273,11 +1358,12 @@ export function attach(ctx) {
     if (c.lastSeq) api(`/sessions/${encodeURIComponent(id)}/read`, { method: 'POST', body: { upTo: c.lastSeq } }).catch(() => {});
   }
 
-  // The UI changed something (thread, engine, plan/build, private) without telling us: notice, and tell the server once.
+  // The UI changed something (thread, engine, plan/build, private, project) without telling us: notice, and tell the server once.
   function onRender() {
     markSample();
+    projects.onRender();
     if (!S.ready) return;
-    const c = activeConv();
+    const c = convs.get(S.active);
     if (appState.activeThread !== S.active && convs.has(appState.activeThread)) {
       select(appState.activeThread);
       return;
@@ -1348,7 +1434,8 @@ export function attach(ctx) {
   }
 
   // Hand the first view an empty-but-valid thread right away: the Chat page needs one thread to exist.
-  listenPhoneCommands();
+  listenServerEvents();
+  projects.boot();
   boot();
 
   return {
@@ -1367,5 +1454,6 @@ export function attach(ctx) {
     polishDraft,
     cycleVoiceRoute,
     stopVoice,
+    projects,
   };
 }

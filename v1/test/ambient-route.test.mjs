@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CONFIG_DIR } from '../src/config.mjs';
 import { createNeonApp } from '../src/server.mjs';
+import { parsePlanStepsText, formatPlanStepsText } from '../web/ui/ambient/live-projects.js';
 
 function mkTempConfig() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-ambient-'));
@@ -35,6 +36,8 @@ test('opt-in /ambient route serves live Ambient UI while / keeps classic shell a
 
     const liveJs = await fetch(`${base}/ambient/live.js`);
     assert.equal(liveJs.status, 200);
+    const liveProjectsJs = await fetch(`${base}/ambient/live-projects.js`);
+    assert.equal(liveProjectsJs.status, 200);
     const liveCss = await fetch(`${base}/ambient/live.css`);
     assert.equal(liveCss.status, 200);
 
@@ -54,4 +57,17 @@ test('opt-in /ambient route serves live Ambient UI while / keeps classic shell a
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Ambient live-projects plan step parser round-trips statuses cleanly', () => {
+  const parsed = parsePlanStepsText('1. First step\n[x] Done step\n[~] In progress\n[-] Skipped step\n- Plain bullet');
+  assert.deepEqual(parsed, [
+    { text: 'First step', status: 'pending' },
+    { text: 'Done step', status: 'done' },
+    { text: 'In progress', status: 'in_progress' },
+    { text: 'Skipped step', status: 'skipped' },
+    { text: 'Plain bullet', status: 'pending' },
+  ]);
+  const formatted = formatPlanStepsText(parsed);
+  assert.equal(formatted, 'First step\n[x] Done step\n[~] In progress\n[-] Skipped step\nPlain bullet');
 });

@@ -1598,6 +1598,15 @@ export function buildNewProjectModal(ctx) {
       pushToast({ text: 'Give the project a short name first.', kind: 'need', durationMs: 2600 });
       return;
     }
+    if (ctx.live) {
+      ctx.live.projects.createProject({
+        name,
+        path: pathInput.value.trim(),
+        previewUrl: urlInput.value.trim(),
+        localOnly,
+      });
+      return;
+    }
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `proj-${Date.now()}`;
     const proj = {
       id,
@@ -1653,23 +1662,214 @@ export function buildNewProjectModal(ctx) {
   );
 }
 
+function buildLiveOpsApprovals(ctx, current) {
+  const { h, live } = ctx;
+  if (!live || !current?.opsApprovals?.length) return null;
+  return h('div', { class: 'live-ops-card', 'data-proj-ops-approvals': current.id },
+    h('div', { class: 'proj-sec-label', text: `Needs your approval (${current.opsApprovals.length})` }),
+    current.opsApprovals.map((a) =>
+      h('div', { class: 'live-ops-row', 'data-ops-approval-id': a.id },
+        h('div', { class: 'u-row-main' },
+          h('div', { class: 'u-row-title', text: a.summary || a.credential || 'Pending ops action' }),
+          a.command ? h('div', { class: 'u-row-sub live-mono', text: a.command }) : null,
+        ),
+        h('div', { class: 'proj-action-row' },
+          h('button', {
+            class: 'u-btn sm pri',
+            type: 'button',
+            'data-ops-approve': a.id,
+            text: 'Approve',
+            onclick: () => live.projects.approveOps(a.id),
+          }),
+          h('button', {
+            class: 'u-btn sm need',
+            type: 'button',
+            'data-ops-deny': a.id,
+            text: 'Deny',
+            onclick: () => live.projects.denyOps(a.id),
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+function buildLivePlanEditor(ctx, current) {
+  const { h, appState, renderApp, live } = ctx;
+  const plan = current.plan;
+  const titleInput = h('input', {
+    type: 'text',
+    class: 'beta-input sm',
+    'data-plan-edit-title': 'true',
+    placeholder: 'Short plan title',
+    value: plan?.title || '',
+  });
+  const statusSelect = h('select', {
+    class: 'beta-input sm',
+    'data-plan-edit-status': 'true',
+  },
+    ['draft', 'approved', 'building', 'attention', 'paused', 'done'].map((st) =>
+      h('option', { value: st, selected: (plan?.status || 'draft') === st, text: st }),
+    ),
+  );
+  const summaryInput = h('textarea', {
+    class: 'beta-input sm live-textarea',
+    rows: 3,
+    'data-plan-edit-summary': 'true',
+    placeholder: '1-3 sentence plan summary',
+  });
+  summaryInput.value = plan?.summary || '';
+  const stepsInput = h('textarea', {
+    class: 'beta-input sm live-textarea',
+    rows: 6,
+    'data-plan-edit-steps': 'true',
+    placeholder: 'One step per line (prefix with [x] done, [~] in progress, [-] skipped)',
+  });
+  stepsInput.value = live.projects.formatPlanStepsText(plan?.steps || []);
+  const questionsInput = h('textarea', {
+    class: 'beta-input sm live-textarea',
+    rows: 2,
+    'data-plan-edit-questions': 'true',
+    placeholder: 'Open questions (one per line, optional)',
+  });
+  questionsInput.value = (plan?.openQuestions || []).join('\n');
+
+  const save = () => {
+    const steps = live.projects.parsePlanStepsText(stepsInput.value);
+    const openQuestions = questionsInput.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    live.projects.savePlan(current.id, {
+      title: titleInput.value.trim(),
+      status: statusSelect.value,
+      summary: summaryInput.value.trim(),
+      steps,
+      openQuestions,
+    });
+  };
+
+  return h('div', { class: 'proj-tab-stack live-plan-editor', 'data-plan-editor': current.id },
+    h('div', { class: 'proj-sec-label', text: plan ? `Edit plan · ${current.name}` : `New plan · ${current.name}` }),
+    h('div', { class: 'beta-form-grid' },
+      h('label', { class: 'beta-field' }, h('span', { text: 'Title' }), titleInput),
+      h('label', { class: 'beta-field' }, h('span', { text: 'Status' }), statusSelect),
+      h('label', { class: 'beta-field' }, h('span', { text: 'Summary' }), summaryInput),
+      h('label', { class: 'beta-field' }, h('span', { text: 'Steps (one per line)' }), stepsInput),
+      h('label', { class: 'beta-field' }, h('span', { text: 'Open questions (one per line)' }), questionsInput),
+    ),
+    h('div', { class: 'proj-action-row' },
+      h('button', { class: 'u-btn sm pri', type: 'button', 'data-plan-save': 'true', text: 'Save plan', onclick: save }),
+      h('button', { class: 'u-btn sm', type: 'button', text: 'Cancel', onclick: () => { appState.editingPlanFor = null; renderApp(); } }),
+    ),
+  );
+}
+
+function buildLivePlanArchive(ctx, current) {
+  const { h, live } = ctx;
+  if (!live || !current.planArchive?.length) return null;
+  return h('details', { class: 'live-archive-details', 'data-plan-archive-list': current.id },
+    h('summary', { text: `Archived plans (${current.planArchive.length})` }),
+    h('div', { class: 'live-archive-list' },
+      current.planArchive.map((ap) =>
+        h('div', { class: 'live-archive-row' },
+          h('div', { class: 'u-row-main' },
+            h('div', { class: 'u-row-title', text: ap.title || 'Untitled plan' }),
+            h('div', { class: 'u-row-sub', text: `${ap.status || 'archived'}${Array.isArray(ap.steps) ? ` · ${ap.steps.length} steps` : ''}` }),
+          ),
+          h('button', {
+            class: 'u-btn sm',
+            type: 'button',
+            'data-plan-restore': ap.id,
+            text: 'Restore',
+            onclick: () => live.projects.restorePlan(current.id, ap.id),
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+function buildLiveGitFooter(ctx, current) {
+  const { h, appState, renderApp, live } = ctx;
+  if (!live || !current.git) return null;
+  const g = current.git;
+  const dirtyOpen = Boolean(appState.expandedRows[`git-dirty:${current.id}`]);
+  return h('div', { class: 'live-git-footer', 'data-proj-git-footer': current.id },
+    h('div', { class: 'live-git-row' },
+      h('span', { class: 'u-pill', text: current.branch }),
+      g.dirtyCount > 0
+        ? h('button', {
+            class: 'u-btn sm',
+            type: 'button',
+            text: dirtyOpen ? 'Hide files' : `${g.dirtyCount} changed`,
+            onclick: () => { appState.expandedRows[`git-dirty:${current.id}`] = !dirtyOpen; renderApp(); },
+          })
+        : null,
+      g.lastCommit ? h('span', { class: 'u-row-sub live-git-commit', text: g.lastCommit }) : null,
+      h('button', {
+        class: 'u-btn sm',
+        type: 'button',
+        title: 'Refresh project state',
+        'data-proj-refresh': current.id,
+        text: '↻',
+        onclick: () => live.projects.loadProject(current.id, { force: true }),
+      }),
+    ),
+    dirtyOpen && Array.isArray(g.dirtyFiles) && g.dirtyFiles.length
+      ? h('pre', { class: 'live-git-files', text: g.dirtyFiles.join('\n') })
+      : null,
+  );
+}
+
 function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
-  const { h, appState, renderApp, pushToast, setPage, nextMsgId, buildMessageBubble } = ctx;
+  const { h, appState, renderApp, pushToast, setPage, nextMsgId, buildMessageBubble, live } = ctx;
   const tab = appState.projectTab || 'plan';
+  const opsCard = buildLiveOpsApprovals(ctx, current);
 
   if (tab === 'plan') {
-    const isArchived = current.planStatus === 'archived';
+    if (live && appState.editingPlanFor === current.id) {
+      return h('div', { class: 'proj-tab-stack' }, opsCard, buildLivePlanEditor(ctx, current));
+    }
+
+    if (live && !current.plan) {
+      return h('div', { class: 'proj-tab-stack', 'data-plan-panel': 'empty' },
+        opsCard,
+        h('div', { class: 'u-empty-state' },
+          h('p', { text: `No active plan for ${current.name} yet.` }),
+          h('button', {
+            class: 'u-btn sm pri',
+            type: 'button',
+            'data-plan-new': current.id,
+            text: '+ New Plan',
+            onclick: () => { appState.editingPlanFor = current.id; renderApp(); },
+          }),
+        ),
+        buildLivePlanArchive(ctx, current),
+        buildLiveGitFooter(ctx, current),
+      );
+    }
+
+    const isArchived = !live && current.planStatus === 'archived';
     const qInput = h('input', {
       type: 'text',
       class: 'beta-input sm',
       placeholder: 'Answer open question and append to plan…',
     });
 
-    return h('div', { class: 'proj-tab-stack' },
+    const totalSteps = (current.steps || []).length;
+    const doneSteps = (current.steps || []).filter((s) => s.done).length;
+    const bannerTitle = live && current.plan?.title
+      ? current.plan.title
+      : `Plan status: ${(current.planStatus || 'draft').toUpperCase()}`;
+    const bannerMeta = live && current.plan
+      ? `${(current.planStatus || 'draft').toUpperCase()} · ${doneSteps}/${totalSteps} steps${current.planUpdatedBy ? ` · by ${current.planUpdatedBy}` : ''}`
+      : '';
+
+    return h('div', { class: 'proj-tab-stack', 'data-plan-panel': current.planStatus || 'draft' },
+      opsCard,
       h('div', { class: 'proj-plan-banner' },
-        h('div', null,
-          h('div', { class: 'u-row-title', text: `Plan status: ${(current.planStatus || 'draft').toUpperCase()}` }),
-          h('div', { class: 'u-row-sub', text: current.summary }),
+        h('div', { style: { minWidth: 0, flex: 1 } },
+          h('div', { class: 'u-row-title', text: bannerTitle }),
+          bannerMeta ? h('div', { class: 'u-row-sub live-plan-meta', text: bannerMeta }) : null,
+          current.summary ? h('div', { class: 'u-row-sub', text: current.summary }) : null,
         ),
         current.localOnly ? h('span', { class: 'u-pill need', text: 'Local-only' }) : null,
       ),
@@ -1684,6 +1884,7 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
                   type: 'button',
                   text: 'Resolve',
                   onclick: () => {
+                    if (live) { live.projects.resolveQuestion(current.id, idx); return; }
                     const removed = current.openQuestions.splice(idx, 1)[0];
                     pushToast({
                       text: 'Resolved open question.',
@@ -1704,6 +1905,11 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
                 onclick: () => {
                   const ans = qInput.value.trim();
                   if (!ans) return;
+                  if (live) {
+                    qInput.value = '';
+                    live.projects.replyQuestion(current.id, ans);
+                    return;
+                  }
                   current.chatMessages.push({ id: nextMsgId(), role: 'me', text: ans });
                   current.chatMessages.push({ id: nextMsgId(), role: 'neon', engine: current.localOnly ? 'Private · Local GPU' : 'Auto · Neon', meta: `Plan · ${current.name}`, text: `Recorded your decision ("${ans}") and cleared the open question.` });
                   current.openQuestions = [];
@@ -1721,8 +1927,11 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               class: 'u-btn sm pri',
               type: 'button',
               'data-plan-approve': current.id,
-              text: current.planStatus === 'approved' ? '✓ Approved' : 'Approve Plan',
+              text: live
+                ? (current.planStatus === 'approved' || current.planStatus === 'building' ? 'Rebuild in Chat' : 'Approve & Build')
+                : (current.planStatus === 'approved' ? '✓ Approved' : 'Approve Plan'),
               onclick: () => {
+                if (live) { live.projects.approvePlan(current.id, { mode: 'chat' }); return; }
                 current.planStatus = 'approved';
                 current.status = 'building';
                 current.statusLabel = 'Approved';
@@ -1739,9 +1948,19 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               'data-plan-build-branch': current.id,
               text: 'Build on Branch',
               onclick: () => {
+                if (live) { live.projects.approvePlan(current.id, { mode: 'branch' }); return; }
                 appState.projectTab = 'branch';
                 startBranchJobForProject(ctx, current);
               },
+            })
+          : null,
+        live
+          ? h('button', {
+              class: 'u-btn sm',
+              type: 'button',
+              'data-plan-edit': current.id,
+              text: 'Edit',
+              onclick: () => { appState.editingPlanFor = current.id; renderApp(); },
             })
           : null,
         !isArchived
@@ -1751,6 +1970,10 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               'data-plan-archive': current.id,
               text: 'Archive Plan',
               onclick: () => {
+                if (live) {
+                  live.projects.archivePlan(current.id);
+                  return;
+                }
                 const prevStatus = current.planStatus;
                 current.planStatus = 'archived';
                 current.status = 'paused';
@@ -1778,10 +2001,11 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
             }),
       ),
       h('div', { class: 'proj-steps-preview' },
-        current.steps.map((step) =>
+        (current.steps || []).map((step, idx) =>
           h('div', {
             class: `plan-step-row ${step.done ? 'done' : ''} ${step.active && !step.done ? 'active' : ''}`.trim(),
             onclick: () => {
+              if (live) { live.projects.togglePlanStep(current.id, step, idx); return; }
               const prev = step.done;
               step.done = !step.done;
               pushToast({
@@ -1792,20 +2016,29 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               });
             },
           },
-            h('span', { class: 'step-chk', text: step.done ? '✓' : '' }),
+            h('span', { class: 'step-chk', text: step.done ? '✓' : (step.status === 'in_progress' ? '~' : (step.status === 'skipped' ? '–' : '')) }),
             h('span', { class: 'step-txt', style: { flex: 1, fontSize: '0.82rem' }, text: step.text }),
           ),
         ),
       ),
+      buildLivePlanArchive(ctx, current),
+      buildLiveGitFooter(ctx, current),
     );
   }
 
   if (tab === 'chat') {
     const msgs = current.chatMessages || [];
+    const drafts = appState.projectChatDrafts || (appState.projectChatDrafts = {});
+    const projBusy = Boolean(live && live.projects.isChatRunning(current.id));
     const input = h('input', {
       type: 'text',
       class: 'beta-input sm',
-      placeholder: `Message Neon in Project · ${current.name}…`,
+      'data-proj-chat-input': current.id,
+      value: drafts[current.id] || '',
+      placeholder: projBusy
+        ? `Steer Neon in Project · ${current.name}…`
+        : `Message Neon in Project · ${current.name}…`,
+      oninput: (e) => { drafts[current.id] = e.target.value; },
       onkeydown: (e) => {
         if (e.key === 'Enter' && input.value.trim()) {
           e.preventDefault();
@@ -1816,6 +2049,12 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
     const sendProjectChat = () => {
       const txt = input.value.trim();
       if (!txt) return;
+      input.value = '';
+      drafts[current.id] = '';
+      if (live) {
+        live.projects.sendChat(current.id, txt);
+        return;
+      }
       msgs.push({ id: nextMsgId(), role: 'me', text: txt, privateOnly: current.localOnly });
       msgs.push({
         id: nextMsgId(),
@@ -1825,11 +2064,11 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
         meta: `Project · ${current.name}`,
         text: `Scoped to ${current.name} (${current.repoPath}): noted "${txt}" and synced with the project checklist.`,
       });
-      input.value = '';
       logActivity(appState, { kind: 'runs', title: `Project chat in ${current.name}`, detail: txt.slice(0, 60), page: 'projects', projectId: current.id });
       renderApp();
     };
     return h('div', { class: 'proj-chat-wrap', 'data-project-chat': current.id },
+      opsCard,
       h('div', { class: 'proj-chat-feed' },
         msgs.length === 0
           ? h('div', { class: 'u-empty-state' }, h('p', { text: `No scoped messages in ${current.name} yet.` }))
@@ -1837,12 +2076,28 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
       ),
       h('div', { class: 'proj-inline-add' },
         input,
-        h('button', { class: 'u-btn sm pri', type: 'button', 'data-proj-chat-send': 'true', text: 'Send', onclick: sendProjectChat }),
+        projBusy
+          ? h('button', {
+              class: 'u-btn sm need',
+              type: 'button',
+              'data-proj-chat-stop': 'true',
+              text: 'Stop',
+              onclick: () => live.projects.cancelChat(current.id),
+            })
+          : null,
+        h('button', {
+          class: 'u-btn sm pri',
+          type: 'button',
+          'data-proj-chat-send': 'true',
+          text: projBusy ? (appState.deliveryMode === 'queue' ? 'Queue' : 'Steer') : 'Send',
+          onclick: sendProjectChat,
+        }),
       ),
     );
   }
 
   if (tab === 'checklist') {
+    const items = live ? (current.checklist || []) : (current.steps || []);
     const newStepInput = h('input', {
       type: 'text',
       class: 'beta-input sm',
@@ -1857,60 +2112,88 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
     const addStep = () => {
       const txt = newStepInput.value.trim();
       if (!txt) return;
-      current.steps.push({ id: `st-${Date.now()}`, text: txt, done: false });
       newStepInput.value = '';
+      if (live) {
+        live.projects.addChecklistItem(current.id, txt);
+        return;
+      }
+      current.steps.push({ id: `st-${Date.now()}`, text: txt, done: false });
       pushToast({ text: `Added step to ${current.name}.`, kind: 'run', durationMs: 2600 });
       renderApp();
     };
     return h('div', { class: 'proj-tab-stack', 'data-project-checklist': current.id },
-      current.steps.map((step, idx) =>
-        h('div', { class: `plan-step-row editable ${step.done ? 'done' : ''}`.trim() },
-          h('button', {
-            class: 'step-chk-btn',
-            type: 'button',
-            text: step.done ? '✓' : '',
-            onclick: () => { step.done = !step.done; renderApp(); },
-          }),
-          h('input', {
-            type: 'text',
-            class: 'step-edit-input',
-            value: step.text,
-            'aria-label': 'Edit checklist step',
-            onchange: (e) => { step.text = e.target.value.trim() || step.text; renderApp(); },
-          }),
-          h('div', { class: 'step-edit-actions' },
-            idx > 0
-              ? h('button', {
+      opsCard,
+      items.length === 0 && live
+        ? h('div', { class: 'u-empty-state' }, h('p', { text: `No checklist items for ${current.name} yet.` }))
+        : items.map((step, idx) =>
+            h('div', { class: `plan-step-row editable ${step.done ? 'done' : ''}`.trim() },
+              h('button', {
+                class: 'step-chk-btn',
+                type: 'button',
+                text: step.done ? '✓' : '',
+                onclick: () => {
+                  if (live) { live.projects.toggleChecklistItem(current.id, step); return; }
+                  step.done = !step.done;
+                  renderApp();
+                },
+              }),
+              h('input', {
+                type: 'text',
+                class: 'step-edit-input',
+                value: step.text,
+                'aria-label': 'Edit checklist step',
+                onchange: (e) => {
+                  const val = e.target.value.trim();
+                  if (!val) return;
+                  if (live) { live.projects.editChecklistItem(current.id, step, val); return; }
+                  step.text = val;
+                  renderApp();
+                },
+              }),
+              h('div', { class: 'step-edit-actions' },
+                live && !step.done
+                  ? h('button', {
+                      class: 'u-btn sm',
+                      type: 'button',
+                      'data-checklist-build': step.id,
+                      title: 'Start branch job for this task',
+                      text: 'Build',
+                      onclick: () => live.projects.buildChecklistItem(current.id, step),
+                    })
+                  : null,
+                !live && idx > 0
+                  ? h('button', {
+                      class: 'msg-action-btn',
+                      type: 'button',
+                      title: 'Move up',
+                      text: '↑',
+                      onclick: () => {
+                        const tmp = current.steps[idx - 1];
+                        current.steps[idx - 1] = step;
+                        current.steps[idx] = tmp;
+                        renderApp();
+                      },
+                    })
+                  : null,
+                h('button', {
                   class: 'msg-action-btn',
                   type: 'button',
-                  title: 'Move up',
-                  text: '↑',
+                  title: 'Delete step',
+                  text: '×',
                   onclick: () => {
-                    const tmp = current.steps[idx - 1];
-                    current.steps[idx - 1] = step;
-                    current.steps[idx] = tmp;
-                    renderApp();
+                    if (live) { live.projects.deleteChecklistItem(current.id, step); return; }
+                    current.steps.splice(idx, 1);
+                    pushToast({
+                      text: 'Removed checklist step.',
+                      kind: 'info',
+                      durationMs: 4500,
+                      undo: () => { current.steps.splice(idx, 0, step); renderApp(); },
+                    });
                   },
-                })
-              : null,
-            h('button', {
-              class: 'msg-action-btn',
-              type: 'button',
-              title: 'Delete step',
-              text: '×',
-              onclick: () => {
-                current.steps.splice(idx, 1);
-                pushToast({
-                  text: 'Removed checklist step.',
-                  kind: 'info',
-                  durationMs: 4500,
-                  undo: () => { current.steps.splice(idx, 0, step); renderApp(); },
-                });
-              },
-            }),
+                }),
+              ),
+            ),
           ),
-        ),
-      ),
       h('div', { class: 'proj-inline-add' },
         newStepInput,
         h('button', { class: 'u-btn sm pri', type: 'button', 'data-add-step-btn': 'true', text: '+ Add step', onclick: addStep }),
@@ -1920,6 +2203,52 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
 
   if (tab === 'branch') {
     const job = current.branchJob;
+    const showNewForm = Boolean(live && (appState.newJobFormFor === current.id || !job));
+
+    if (showNewForm) {
+      const titleInput = h('input', { type: 'text', class: 'beta-input sm', placeholder: 'Short job title (optional)' });
+      const promptInput = h('textarea', { class: 'beta-input sm live-textarea', rows: 3, 'data-job-prompt-input': 'true', placeholder: 'Describe the task to build on a neon/<slug> branch…' });
+      let inPlace = false;
+      const inPlaceToggle = h('input', { type: 'checkbox', onchange: (e) => { inPlace = e.target.checked; } });
+      return h('div', { class: 'proj-tab-stack', 'data-branch-panel': 'empty' },
+        opsCard,
+        h('div', { class: 'u-empty-state live-job-starter' },
+          h('p', { text: job ? `Start another branch job on ${current.name}.` : `No branch job running on ${current.name} yet.` }),
+          current.plan
+            ? h('button', {
+                class: 'u-btn sm pri',
+                type: 'button',
+                'data-start-branch-job': 'true',
+                text: `Start from Plan: ${current.plan.title}`,
+                onclick: () => live.projects.approvePlan(current.id, { mode: 'branch', inPlace }),
+              })
+            : null,
+        ),
+        h('div', { class: 'beta-form-grid' },
+          h('label', { class: 'beta-field' }, h('span', { text: 'Job title' }), titleInput),
+          h('label', { class: 'beta-field' }, h('span', { text: 'Task prompt' }), promptInput),
+          h('label', { class: 'beta-check-row' }, inPlaceToggle, h('span', { text: 'Run on current branch (in-place, allows uncommitted files)' })),
+        ),
+        h('div', { class: 'proj-action-row' },
+          h('button', {
+            class: 'u-btn sm pri',
+            type: 'button',
+            'data-start-custom-job': 'true',
+            text: 'Start branch job',
+            onclick: () => live.projects.startJob(current.id, { title: titleInput.value.trim(), prompt: promptInput.value.trim(), engine: 'auto', inPlace }),
+          }),
+          job
+            ? h('button', {
+                class: 'u-btn sm',
+                type: 'button',
+                text: 'Back to job',
+                onclick: () => { appState.newJobFormFor = null; renderApp(); },
+              })
+            : null,
+        ),
+      );
+    }
+
     if (!job) {
       return h('div', { class: 'u-empty-state', 'data-branch-panel': 'empty' },
         h('p', { text: `No branch job running on ${current.name} yet.` }),
@@ -1935,51 +2264,93 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
     const statusMap = {
       running:   { label: 'Running',         pill: 'run' },
       ready:     { label: 'Ready to merge',  pill: 'need' },
-      merged:    { label: 'Merged to main',  pill: 'run' },
+      failed:    { label: 'Failed',          pill: 'need' },
+      merged:    { label: `Merged to ${job.base || 'main'}`, pill: 'run' },
       discarded: { label: 'Discarded',       pill: 'paused' },
       cancelled: { label: 'Cancelled',       pill: 'paused' },
     };
     const sm = statusMap[job.status] || statusMap.ready;
+    const jobSub = live
+      ? [job.title, job.engineId, `started ${job.startedAgo}`, `${job.filesChanged} file${job.filesChanged === 1 ? '' : 's'}${job.diffLoaded ? ` (+${job.insertions} / -${job.deletions})` : ''}`].filter(Boolean).join(' · ')
+      : `${job.id} · started ${job.startedAgo} · ${job.filesChanged} files (+${job.insertions} / -${job.deletions})`;
+
+    const jobSwitcher = live && (current.jobs || []).length > 1
+      ? h('div', { class: 'live-job-switcher' },
+          current.jobs.slice(0, 6).map((j) =>
+            h('button', {
+              class: `u-pill ${j.id === job.id ? 'accent' : ''}`.trim(),
+              type: 'button',
+              style: { cursor: 'pointer' },
+              text: `${j.branch} (${j.status})`,
+              onclick: () => live.projects.selectJob(current.id, j.id),
+            }),
+          ),
+        )
+      : null;
+
     return h('div', { class: 'proj-tab-stack', 'data-branch-panel': job.status },
+      opsCard,
+      jobSwitcher,
       h('div', { class: 'proj-plan-banner' },
-        h('div', null,
+        h('div', { style: { minWidth: 0, flex: 1 } },
           h('div', { class: 'u-row-title', text: `${job.branch} → ${job.base}` }),
-          h('div', { class: 'u-row-sub', text: `${job.id} · started ${job.startedAgo} · ${job.filesChanged} files (+${job.insertions} / -${job.deletions})` }),
+          h('div', { class: 'u-row-sub', text: jobSub }),
         ),
         h('span', { class: `u-pill ${sm.pill}`, text: sm.label }),
       ),
-      h('div', { class: 'proj-steps-preview' },
-        job.steps.map((st) =>
-          h('div', { class: `plan-step-row ${st.done ? 'done' : ''}`.trim() },
-            h('span', { class: 'step-chk', text: st.done ? '✓' : '…' }),
-            h('span', { class: 'step-txt', style: { fontSize: '0.8rem' }, text: st.text }),
-          ),
-        ),
-      ),
-      buildDiffOrCommandBlock(ctx, {
-        title: `Branch diff · ${job.branch}`,
-        type: 'diff',
-        content: job.diff,
-      }),
+      job.error
+        ? h('div', { class: 'live-job-error', text: `Error: ${job.error}` })
+        : null,
+      (job.steps || []).length
+        ? h('div', { class: 'proj-steps-preview' },
+            job.steps.map((st) =>
+              h('div', { class: `plan-step-row ${st.done ? 'done' : ''}`.trim() },
+                h('span', { class: 'step-chk', text: st.done ? '✓' : '…' }),
+                h('span', { class: 'step-txt', style: { fontSize: '0.8rem' }, text: st.text }),
+              ),
+            ),
+          )
+        : null,
+      live && job.status === 'running' && job.streamText
+        ? h('pre', { class: 'live-job-stream', text: job.streamText.slice(-1200) })
+        : null,
+      live && job.summary
+        ? h('div', { class: 'live-job-summary' },
+            h('div', { class: 'proj-sec-label', text: 'Job summary' }),
+            h('pre', { class: 'live-job-summary-text', text: job.summary }),
+          )
+        : null,
+      job.diff
+        ? buildDiffOrCommandBlock(ctx, {
+            title: `Branch diff · ${job.branch}`,
+            type: 'diff',
+            content: job.diff,
+          })
+        : (live
+            ? h('div', { class: 'u-row-sub', text: job.diffLoading ? 'Loading branch diff…' : 'No uncommitted or branch diff to show.' })
+            : null),
       h('div', { class: 'proj-action-row' },
         job.status === 'running'
           ? [
-              h('button', {
-                class: 'u-btn sm pri',
-                type: 'button',
-                text: 'Mark ready to review',
-                onclick: () => {
-                  job.status = 'ready';
-                  job.steps.forEach((s) => { s.done = true; });
-                  renderApp();
-                },
-              }),
+              !live
+                ? h('button', {
+                    class: 'u-btn sm pri',
+                    type: 'button',
+                    text: 'Mark ready to review',
+                    onclick: () => {
+                      job.status = 'ready';
+                      job.steps.forEach((s) => { s.done = true; });
+                      renderApp();
+                    },
+                  })
+                : null,
               h('button', {
                 class: 'u-btn sm need',
                 type: 'button',
                 'data-branch-cancel': 'true',
                 text: 'Cancel job',
                 onclick: () => {
+                  if (live) { live.projects.cancelJob(current.id, job.id); return; }
                   job.status = 'cancelled';
                   logActivity(appState, { kind: 'runs', title: `Cancelled branch job ${job.branch}`, detail: current.name });
                   pushToast({ text: `Cancelled ${job.branch}.`, kind: 'info', durationMs: 3200 });
@@ -1990,12 +2361,26 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
           : null,
         job.status === 'ready'
           ? [
+              live
+                ? h('button', {
+                    class: 'u-btn sm',
+                    type: 'button',
+                    'data-branch-diff-refresh': 'true',
+                    text: 'Refresh diff',
+                    onclick: () => live.projects.refreshDiff(current.id, job.id),
+                  })
+                : null,
               h('button', {
                 class: 'u-btn sm pri',
                 type: 'button',
                 'data-branch-merge': 'true',
-                text: 'Merge to main',
+                text: `Merge to ${job.base || 'main'}`,
                 onclick: () => {
+                  if (live) {
+                    if (!window.confirm(`Merge ${job.branch} into ${job.base || 'main'}?`)) return;
+                    live.projects.mergeJob(current.id, job.id);
+                    return;
+                  }
                   job.status = 'merged';
                   current.status = 'plan';
                   current.statusLabel = 'Merged';
@@ -2014,6 +2399,11 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
                 'data-branch-discard': 'true',
                 text: 'Discard branch',
                 onclick: () => {
+                  if (live) {
+                    if (!window.confirm(`Discard branch ${job.branch} and reset uncommitted changes?`)) return;
+                    live.projects.discardJob(current.id, job.id);
+                    return;
+                  }
                   job.status = 'discarded';
                   logActivity(appState, { kind: 'system', title: `Discarded branch ${job.branch}`, detail: current.name });
                   pushToast({
@@ -2026,12 +2416,16 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               }),
             ]
           : null,
-        (job.status === 'merged' || job.status === 'discarded' || job.status === 'cancelled')
+        (job.status === 'merged' || job.status === 'discarded' || job.status === 'cancelled' || job.status === 'failed')
           ? h('button', {
               class: 'u-btn sm pri',
               type: 'button',
+              'data-new-branch-job': 'true',
               text: 'Start new branch job',
-              onclick: () => startBranchJobForProject(ctx, current),
+              onclick: () => {
+                if (live) { appState.newJobFormFor = current.id; renderApp(); return; }
+                startBranchJobForProject(ctx, current);
+              },
             })
           : null,
       ),
@@ -2048,6 +2442,7 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
   });
 
   return h('div', { class: 'proj-tab-stack', 'data-project-settings': current.id },
+    opsCard,
     h('div', { class: 'settings-subcard' },
       h('div', { class: 'u-row' },
         h('div', { class: 'u-row-main' },
@@ -2056,6 +2451,14 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
         ),
         h('span', { class: 'u-pill', text: current.branch }),
       ),
+      live && current.mcps?.length
+        ? h('div', { class: 'u-row' },
+            h('div', { class: 'u-row-main' },
+              h('div', { class: 'u-row-title', text: 'Project MCPs' }),
+              h('div', { class: 'u-row-sub', text: current.mcps.join(', ') }),
+            ),
+          )
+        : null,
       h('div', { class: 'proj-url-editor' },
         h('label', { class: 'beta-field' },
           h('span', { text: 'Preview URL' }),
@@ -2067,6 +2470,7 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               'data-save-preview-url': 'true',
               text: 'Save URL',
               onclick: () => {
+                if (live) { live.projects.savePreviewUrl(current.id, urlField.value.trim()); return; }
                 current.previewUrl = urlField.value.trim();
                 appState.previewUrlInput = current.previewUrl || appState.previewUrlInput;
                 pushToast({ text: `Saved Preview URL for ${current.name}.`, kind: 'run', durationMs: 2800 });
@@ -2077,8 +2481,12 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
               ? h('button', {
                   class: 'u-btn sm',
                   type: 'button',
-                  text: 'Open Preview',
+                  text: live ? 'Open Preview ↗' : 'Open Preview',
                   onclick: () => {
+                    if (live) {
+                      window.open(`/preview/${encodeURIComponent(current.id)}`, '_blank', 'noopener');
+                      return;
+                    }
                     appState.previewUrlInput = current.previewUrl;
                     appState.activeWorkbench = 'previews';
                     setPage('workbench');
@@ -2091,6 +2499,7 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
       h('div', {
         class: 'u-row clickable',
         onclick: () => {
+          if (live) { live.projects.toggleLocalOnly(current.id); return; }
           current.localOnly = !current.localOnly;
           logActivity(appState, { kind: 'system', title: `${current.name} Local-only ${current.localOnly ? 'ON' : 'OFF'}`, detail: current.localOnly ? 'Locked to Strata MI50 GPU' : 'Auto routing enabled' });
           pushToast({ text: `${current.name}: Local-only ${current.localOnly ? 'enabled' : 'disabled'}.`, kind: 'info', durationMs: 2800 });
@@ -2178,42 +2587,61 @@ export function buildFullProjectsPage(ctx) {
     ),
   );
 
-  const curKind = current.status === 'needs' ? 'need' : (current.status === 'building' ? 'run' : current.status);
-  const detailCard = h('section', cardAttrs('proj-detail', current.status === 'needs' ? 'var(--need)' : 'var(--run)'),
-    makeCardHead({
-      cardId: 'proj-detail',
-      dotKind: curKind,
-      title: current.name,
-      pillText: current.statusLabel,
-      pillKind: curKind,
-      extraRight: h('button', {
-        class: 'card-action-btn',
-        type: 'button',
-        text: 'Terminal ▸',
-        onclick: () => { appState.activeWorkbench = 'terminal'; setPage('workbench'); },
-      }),
-    }),
-    h('div', { class: 'proj-subtabs', role: 'tablist', 'aria-label': 'Project views' },
-      PROJECT_TABS.map((t) =>
-        h('button', {
-          class: `proj-subtab-btn ${appState.projectTab === t.id ? 'on' : ''}`.trim(),
-          type: 'button',
-          role: 'tab',
-          'aria-selected': appState.projectTab === t.id ? 'true' : 'false',
-          'data-project-tab': t.id,
-          onclick: () => { appState.projectTab = t.id; renderApp(); },
-        },
-          h('span', { text: t.label }),
-          t.id === 'branch' && current.branchJob
-            ? h('span', { class: `u-dot ${current.branchJob.status === 'ready' ? 'need' : 'run'}` })
-            : null,
+  const detailCard = !current
+    ? h('section', cardAttrs('proj-detail', 'var(--plan)'),
+        makeCardHead({ cardId: 'proj-detail', title: 'Projects', pillText: 'Empty' }),
+        h('div', { class: 'u-card-body' },
+          h('div', { class: 'u-empty-state' },
+            h('p', { text: 'No projects registered yet.' }),
+            h('button', { class: 'u-btn sm pri', type: 'button', text: '+ New project', onclick: () => { appState.newProjectOpen = true; renderApp(); } }),
+          ),
         ),
-      ),
-    ),
-    h('div', { class: 'u-card-body' },
-      buildProjectTabContent(ctx, current, { mobile: false }),
-    ),
-  );
+      )
+    : (() => {
+        const curKind = current.status === 'needs' ? 'need' : (current.status === 'building' ? 'run' : current.status);
+        return h('section', cardAttrs('proj-detail', current.status === 'needs' ? 'var(--need)' : 'var(--run)'),
+          makeCardHead({
+            cardId: 'proj-detail',
+            dotKind: curKind,
+            title: current.name,
+            pillText: current.statusLabel,
+            pillKind: curKind,
+            extraRight: h('button', {
+              class: 'card-action-btn',
+              type: 'button',
+              text: ctx.live ? 'Terminal ↗' : 'Terminal ▸',
+              onclick: () => {
+                if (ctx.live) {
+                  window.open(`/term/${encodeURIComponent(current.id)}/`, '_blank', 'noopener');
+                  return;
+                }
+                appState.activeWorkbench = 'terminal';
+                setPage('workbench');
+              },
+            }),
+          }),
+          h('div', { class: 'proj-subtabs', role: 'tablist', 'aria-label': 'Project views' },
+            PROJECT_TABS.map((t) =>
+              h('button', {
+                class: `proj-subtab-btn ${appState.projectTab === t.id ? 'on' : ''}`.trim(),
+                type: 'button',
+                role: 'tab',
+                'aria-selected': appState.projectTab === t.id ? 'true' : 'false',
+                'data-project-tab': t.id,
+                onclick: () => { appState.projectTab = t.id; renderApp(); },
+              },
+                h('span', { text: t.label }),
+                t.id === 'branch' && current.branchJob
+                  ? h('span', { class: `u-dot ${current.branchJob.status === 'ready' || current.branchJob.status === 'failed' ? 'need' : 'run'}` })
+                  : null,
+              ),
+            ),
+          ),
+          h('div', { class: 'u-card-body' },
+            buildProjectTabContent(ctx, current, { mobile: false }),
+          ),
+        );
+      })();
 
   const wantLeft = appState.ambientSide === 'left';
   return wantLeft
@@ -2224,6 +2652,17 @@ export function buildFullProjectsPage(ctx) {
 export function buildMobileFullProjectsBody(ctx) {
   const { h, appState, stage, renderApp } = ctx;
   const current = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
+  if (!current) {
+    const emptyBody = h('div', { class: 'mob-content' },
+      h('section', { class: 'mob-spot-card' },
+        h('div', { class: 'u-empty-state' },
+          h('p', { text: 'No projects registered yet.' }),
+          h('button', { class: 'u-btn sm pri', type: 'button', 'data-new-project-btn': 'true', text: '+ New project', onclick: () => { appState.newProjectOpen = true; renderApp(); } }),
+        ),
+      ),
+    );
+    return { el: emptyBody, scrollEl: emptyBody };
+  }
   const curKind = current.status === 'needs' ? 'need' : (current.status === 'building' ? 'run' : current.status);
 
   const head = h('div', { class: 'mob-proj-head' },

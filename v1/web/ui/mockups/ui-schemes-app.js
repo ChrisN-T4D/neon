@@ -350,6 +350,7 @@ function getBetaCtx() {
     h,
     appState,
     stage,
+    live,
     renderApp,
     pushToast,
     setPage,
@@ -3829,8 +3830,14 @@ function buildAmbientWhisperDock({ isSubPage = false, presenceMode = getPresence
       ? [
           { label: 'Check next step', reaction: 'approve', run: () => {
             const cur = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
-            const next = cur.steps.find((s) => !s.done);
+            if (!cur) return;
+            const idx = (cur.steps || []).findIndex((s) => !s.done);
+            const next = idx >= 0 ? cur.steps[idx] : null;
             if (next) {
+              if (live) {
+                live.projects.togglePlanStep(cur.id, next, idx);
+                return;
+              }
               next.done = true;
               const msg = `Checked off "${next.text}" on ${cur.name}.`;
               appState.ambientWhisperReply = msg;
@@ -4338,12 +4345,28 @@ function getMobileDirectorCue() {
   }
 
   if (appState.page === 'projects') {
-    const nextStep = currentProj.steps.find((s) => !s.done);
+    if (!currentProj) {
+      return {
+        text: 'No projects added yet. Tap + New to register a project repo.',
+        actionLabel: '+ New',
+        onAction: () => {
+          appState.newProjectOpen = true;
+          renderApp();
+        },
+      };
+    }
+    const nextIdx = (currentProj.steps || []).findIndex((s) => !s.done);
+    const nextStep = nextIdx >= 0 ? currentProj.steps[nextIdx] : null;
     if (nextStep) {
       return {
         text: `${currentProj.name}: next up is "${nextStep.text}".`,
         actionLabel: 'Mark done',
         onAction: () => {
+          if (live) {
+            live.projects.togglePlanStep(currentProj.id, nextStep, nextIdx);
+            stage.directTo(0, 0.3, 'approve');
+            return;
+          }
           nextStep.done = true;
           appState.neonState = 'working';
           stage.setState('working');
@@ -4353,7 +4376,9 @@ function getMobileDirectorCue() {
       };
     }
     return {
-      text: `Every step on ${currentProj.name} is checked off. Want to jump to another project?`,
+      text: currentProj.plan
+        ? `Every step on ${currentProj.name} is checked off. Want to jump to another project?`
+        : `${currentProj.name} has no active plan yet.`,
       actionLabel: 'Switch project',
       onAction: () => {
         appState.mobileProjectPickerOpen = true;
@@ -5099,12 +5124,16 @@ function renderApp() {
 // Live mode re-renders while a reply streams in, so the parts of the page the person is using must survive it:
 // the cursor in the compose box and the place in the conversation.
 let liveFeedThread = null;
+let liveProjFeedKey = null;
 function captureLiveView() {
-  const view = { thread: appState.activeThread };
+  const view = { thread: appState.activeThread, project: appState.activeProject };
   const ae = document.activeElement;
   if (ae && ae.classList?.contains('composer-input')) view.composer = { start: ae.selectionStart, end: ae.selectionEnd };
+  else if (ae && ae.hasAttribute?.('data-proj-chat-input')) view.projInput = { pid: ae.dataset.projChatInput, start: ae.selectionStart, end: ae.selectionEnd };
   const feed = document.querySelector('.chat-feed, .mob-chat-feed');
   if (feed) view.feed = { top: feed.scrollTop, nearBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 };
+  const projFeed = document.querySelector('.proj-chat-feed');
+  if (projFeed) view.projFeed = { top: projFeed.scrollTop, nearBottom: projFeed.scrollHeight - projFeed.scrollTop - projFeed.clientHeight < 90 };
   return view;
 }
 
@@ -5115,12 +5144,25 @@ function restoreLiveView(view) {
       ta.focus({ preventScroll: true });
       try { ta.setSelectionRange(view.composer.start, view.composer.end); } catch { /* not a text field */ }
     }
+  } else if (view.projInput) {
+    const inp = document.querySelector('[data-proj-chat-input]');
+    if (inp && inp.dataset.projChatInput === view.projInput.pid && document.activeElement !== inp) {
+      inp.focus({ preventScroll: true });
+      try { inp.setSelectionRange(view.projInput.start, view.projInput.end); } catch { /* not a text field */ }
+    }
   }
   const feed = document.querySelector('.chat-feed, .mob-chat-feed');
   if (feed) {
     const fresh = !view.feed || liveFeedThread !== appState.activeThread;
     feed.scrollTop = fresh || view.feed.nearBottom ? feed.scrollHeight : view.feed.top;
     liveFeedThread = appState.activeThread;
+  }
+  const projFeed = document.querySelector('.proj-chat-feed');
+  if (projFeed) {
+    const key = `${appState.activeProject}:${appState.projectTab}`;
+    const fresh = !view.projFeed || liveProjFeedKey !== key;
+    projFeed.scrollTop = fresh || view.projFeed.nearBottom ? projFeed.scrollHeight : view.projFeed.top;
+    liveProjFeedKey = key;
   }
 }
 

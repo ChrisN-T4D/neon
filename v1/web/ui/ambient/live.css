@@ -116,3 +116,118 @@ body.ambient-live [data-sim-stall] { display: none !important; }
 
 /* the server reports no context usage yet, so the meter would be invented */
 body.ambient-live .ctx-pressure-pill { display: none !important; }
+
+/* ---- Phase 2: live Projects cards, plan editor, archive, git footer & branch job details ---- */
+body.ambient-live .live-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.76rem; }
+body.ambient-live .live-textarea { width: 100%; resize: vertical; font-family: inherit; line-height: 1.4; min-height: 54px; }
+body.ambient-live .live-plan-meta { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem; letter-spacing: 0.03em; margin-top: 2px; }
+
+body.ambient-live .live-ops-card {
+  border: 1px solid color-mix(in srgb, var(--need, #ff9966) 55%, transparent);
+  background: color-mix(in srgb, var(--need, #ff9966) 10%, var(--surface, #151926));
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+body.ambient-live .live-ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+body.ambient-live .live-ops-row:first-of-type { border-top: 0; padding-top: 0; }
+
+body.ambient-live .live-archive-details {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+}
+body.ambient-live .live-archive-details > summary {
+  cursor: pointer;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+body.ambient-live .live-archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 10px 10px;
+}
+body.ambient-live .live-archive-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+body.ambient-live .live-git-footer {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+body.ambient-live .live-git-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+body.ambient-live .live-git-commit {
+  flex: 1;
+  min-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body.ambient-live .live-git-files {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font: 0.74rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre;
+}
+
+body.ambient-live .live-job-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+body.ambient-live .live-job-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #ff6b7a 55%, transparent);
+  background: color-mix(in srgb, #ff6b7a 12%, transparent);
+  color: #ffb3bc;
+  font-size: 0.8rem;
+}
+body.ambient-live .live-job-stream,
+body.ambient-live .live-job-summary-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font: 0.76rem/1.42 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body.ambient-live .live-job-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
