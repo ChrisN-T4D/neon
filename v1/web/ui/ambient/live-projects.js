@@ -975,6 +975,7 @@ export function createProjectsAdapter(deps) {
     createProject,
     savePreviewUrl,
     toggleLocalOnly,
+    refreshOps,
     approveOps: (id) => decideOps(id, 'approve'),
     denyOps: (id) => decideOps(id, 'deny'),
     sendChat,

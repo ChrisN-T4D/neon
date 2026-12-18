@@ -10,6 +10,7 @@
 
 import { createProjectsAdapter } from './live-projects.js';
 import { createSettingsAdapter } from './live-settings.js';
+import { createHomeAdapter } from './live-home.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -151,9 +152,9 @@ export function attach(ctx) {
   }
 
   // ---------------------------------------------------------------- sample data
-  // Chat, Projects and Settings are live. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
+  // Chat, Projects, Settings and Home are live. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
   function markSample() {
-    const livePages = new Set(['chat', 'projects', 'settings']);
+    const livePages = new Set(['chat', 'projects', 'settings', 'home']);
     document.body.dataset.liveSample = livePages.has(appState.page) ? 'no' : 'yes';
   }
 
@@ -1196,12 +1197,14 @@ export function attach(ctx) {
     });
     es.addEventListener('job', (ev) => {
       try { projects.onJobEvent(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+      home.onJobEvent();
     });
     es.addEventListener('job_delta', (ev) => {
       try { projects.onJobDelta(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
     });
     es.addEventListener('ops_approval', (ev) => {
       try { projects.onOpsApprovalEvent(JSON.parse(ev.data)); } catch { /* ignore malformed */ }
+      home.refresh();
     });
     es.addEventListener('ui.command', (ev) => {
       if (!window.NeonApp && !listenVoiceEverywhere) return;
@@ -1355,6 +1358,18 @@ export function attach(ctx) {
     startLocalChat,
   });
 
+  const home = createHomeAdapter({
+    appState,
+    api,
+    handleError,
+    pushToast,
+    renderApp,
+    scheduleRender,
+    setPage,
+    setPersonaLine,
+    onOpsChanged: () => projects.refreshOps(),
+  });
+
   async function newChat() {
     try {
       const made = await api('/chat/conversations', { method: 'POST', body: {} });
@@ -1394,6 +1409,7 @@ export function attach(ctx) {
     markSample();
     projects.onRender();
     settings.onRender();
+    home.onRender();
     if (!S.ready) return;
     const c = convs.get(S.active);
     if (appState.activeThread !== S.active && convs.has(appState.activeThread)) {
@@ -1469,6 +1485,7 @@ export function attach(ctx) {
   listenServerEvents();
   projects.boot();
   settings.boot();
+  home.boot();
   boot();
 
   return {
@@ -1489,5 +1506,6 @@ export function attach(ctx) {
     stopVoice,
     projects,
     settings,
+    home,
   };
 }

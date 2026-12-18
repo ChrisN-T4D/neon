@@ -9,6 +9,9 @@ import { parsePlanStepsText, formatPlanStepsText } from '../web/ui/ambient/live-
 import {
   relativeTime, isValidTokenName, clampEveryMin, tokenUsage, buildRotatePrompt, createSettingsAdapter,
 } from '../web/ui/ambient/live-settings.js';
+import {
+  pctOf, describeLab, buildNeeds, buildToday, buildRunning, summaryLine,
+} from '../web/ui/ambient/live-home.js';
 
 function mkTempConfig() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-ambient-'));
@@ -43,6 +46,8 @@ test('opt-in /ambient route serves live Ambient UI while / keeps classic shell a
     assert.equal(liveProjectsJs.status, 200);
     const liveSettingsJs = await fetch(`${base}/ambient/live-settings.js`);
     assert.equal(liveSettingsJs.status, 200);
+    const liveHomeJs = await fetch(`${base}/ambient/live-home.js`);
+    assert.equal(liveHomeJs.status, 200);
     const liveCss = await fetch(`${base}/ambient/live.css`);
     assert.equal(liveCss.status, 200);
 
@@ -198,4 +203,88 @@ test('Ambient settings adapter: loaded tokens list shows name, set and updated b
   assert.match(text, /3d ago/);
   assert.match(text, /unused/);
   assert.match(text, /Rotate/);
+});
+
+test('Ambient live-home helpers: lab meters, needs, today, running and the summary line', () => {
+  assert.equal(pctOf(5, 20), 25);
+  assert.equal(pctOf(30, 20), 100);
+  assert.equal(pctOf(1, 0), null);
+  assert.equal(pctOf('x', 10), null);
+
+  // Nothing loaded: no meters, never "calm".
+  assert.deepEqual(describeLab(null), { meters: [], attention: [], calm: false });
+  assert.equal(describeLab({}).calm, false);
+
+  // A healthy lab is calm, and a powered-off paired device does not count against it.
+  const calm = describeLab({
+    host: { hostname: 'box', memUsedGb: 8, memTotalGb: 32, disk: { used: '40G', size: '100G', avail: '60G', pct: '40%' } },
+    localLlm: { ok: true, label: 'Local model', baseUrl: 'http://127.0.0.1:1/v1', models: ['m'] },
+    engines: [{ id: 'a', enabled: true, ready: true }, { id: 'b', enabled: false, ready: false }],
+    devices: [{ id: 'pc', online: false }],
+    services: [{ id: 's', label: 'Svc', ok: true }],
+  });
+  assert.equal(calm.calm, true);
+  assert.deepEqual(calm.attention, []);
+  assert.deepEqual(calm.meters.map((m) => m.id), ['ram', 'disk', 'llm', 'engines', 'devices', 'services']);
+  assert.equal(calm.meters.find((m) => m.id === 'engines').val, '1/1');
+
+  // Trouble is named in the right number.
+  const bad = describeLab({
+    host: { memUsedGb: 31, memTotalGb: 32, disk: { used: '95G', size: '100G', avail: '5G', pct: '95%' } },
+    localLlm: { ok: false },
+    engines: [{ id: 'a', enabled: true, ready: false }, { id: 'b', enabled: true, ready: false }, { id: 'c', enabled: true, ready: true }],
+    services: [{ id: 's', label: 'One', ok: false }, { id: 't', label: 'Two', ok: false }, { id: 'u', label: 'Three', ok: true }],
+  });
+  assert.equal(bad.calm, false);
+  assert.deepEqual(bad.attention, [
+    'host memory at 97%', 'disk at 95%', 'local model is down', '2 engines not ready', '2 services not answering',
+  ]);
+  const one = describeLab({ engines: [{ id: 'a', enabled: true, ready: false }], services: [{ id: 's', label: 'S', ok: false }] });
+  assert.deepEqual(one.attention, ['1 engine not ready', '1 service not answering']);
+
+  // Needs: approvals first, then memory notes; settled approvals are dropped.
+  const needs = buildNeeds({
+    ops: [
+      { id: 'abc', summary: 'Push the branch', credential: 'github', project: 'p1', status: 'pending', createdAt: 1_000 },
+      { id: 'old', summary: 'Already decided', status: 'approved' },
+    ],
+    memory: [{ id: 'm1', title: 'A fact', wing: 'lab', room: 'net' }, { title: 'no id' }],
+    projectNames: { p1: 'Project One' },
+    now: 61_000,
+  });
+  assert.deepEqual(needs.map((n) => n.id), ['ops:abc', 'mem:m1']);
+  assert.equal(needs[0].live, true);
+  assert.equal(needs[0].liveKind, 'ops');
+  assert.equal(needs[0].rawId, 'abc');
+  assert.match(needs[0].meta, /Project One/);
+  assert.match(needs[0].meta, /credential github/);
+  assert.equal(needs[1].liveKind, 'memory');
+  assert.equal(needs[1].meta, 'lab · net');
+
+  // Today: schedules inside the next 24 h only, paused and watch kinds left out, sorted by time.
+  const now = Date.parse('2026-12-18T12:00:00Z');
+  const iso = (ms) => new Date(now + ms).toISOString();
+  const today = buildToday({
+    upcoming: { items: [{ title: 'Dentist', kind: 'event', dueMs: now + 3 * 3600_000, uid: 'u1' }, { title: '' }] },
+    schedules: [
+      { id: 's1', name: 'Soon', nextRunAt: iso(3600_000), when: 'hourly', prompt: 'x' },
+      { id: 's2', name: 'Too far', nextRunAt: iso(30 * 3600_000) },
+      { id: 's3', name: 'Paused', nextRunAt: iso(3600_000), paused: true },
+      { id: 's4', name: 'Watch', nextRunAt: iso(3600_000), kind: 'http' },
+      { id: 's5', name: 'Long gone', nextRunAt: iso(-3 * 3600_000) },
+    ],
+    now,
+  });
+  assert.deepEqual(today.map((r) => r.title), ['Soon', 'Dentist']);
+  assert.equal(buildToday({}).length, 0);
+
+  assert.deepEqual(buildRunning(null), []);
+  assert.equal(buildRunning([{ title: 'Job', agent: 'claude', project: 'p', of: 4, done: 1 }, { agent: 'x' }])[0].sub, 'claude · p · 1 of 4');
+
+  // The summary line states only what loaded.
+  assert.equal(summaryLine({}), 'Loading…');
+  assert.equal(summaryLine({ needsReady: true, needs: 0, runningReady: true, running: 0, lab: calm }), 'All clear · nothing building · Lab calm');
+  assert.equal(summaryLine({ needsReady: true, needsPartial: true, needs: 0 }), 'Nothing waiting (one source not checked)');
+  assert.equal(summaryLine({ needsReady: true, needs: 1, runningReady: true, running: 2, lab: bad }), '1 needs you · 2 running · Lab needs a look');
+  assert.equal(summaryLine({ needsReady: true, needs: 3 }), '3 need you');
 });

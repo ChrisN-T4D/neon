@@ -1051,6 +1051,7 @@ function cardAttrs(cardId, accentVar, extraClass = '') {
 // ============================================================================
 
 function buildNeedsCard() {
+  if (live?.home && !live.home.needsReady()) return live.home.buildCard(getBetaCtx(), 'needs');
   const allPending = appState.needs.filter((n) => !n.done);
   const categories = [
     { id: 'all', label: `All (${allPending.length})` },
@@ -1058,7 +1059,7 @@ function buildNeedsCard() {
     { id: 'memory', label: 'Memory' },
     { id: 'watch', label: 'Watches' },
     { id: 'chat', label: 'Chat' },
-  ];
+  ].filter((c) => !live?.home || c.id === 'all' || c.id === 'approval' || c.id === 'memory');
   const pending = appState.needsFilter === 'all'
     ? allPending
     : allPending.filter((n) => n.category === appState.needsFilter);
@@ -1152,7 +1153,7 @@ function buildNeedsCard() {
                           Beta.denyNeedItem(getBetaCtx(), item, e.currentTarget);
                         },
                       }),
-                      h('button', {
+                      item.live ? null : h('button', {
                         class: 'u-btn sm',
                         type: 'button',
                         'data-snooze-need': item.id,
@@ -1173,7 +1174,10 @@ function buildNeedsCard() {
                             },
                           })
                         : null,
-                      h('button', {
+                      item.liveKind === 'memory'
+                        ? h('button', { class: 'u-btn sm', type: 'button', text: 'Open Memory inbox', onclick: () => { appState.activeSettingsTab = 'memory'; setPage('settings'); } })
+                        : null,
+                      item.live ? null : h('button', {
                         class: 'u-btn sm',
                         type: 'button',
                         text: 'Ask Neon',
@@ -1188,7 +1192,8 @@ function buildNeedsCard() {
                 : null,
             );
           }),
-      allPending.length < appState.needs.length
+      live?.home?.needsNote() ? h('div', { class: 'u-row-sub', text: live.home.needsNote() }) : null,
+      !live?.home && allPending.length < appState.needs.length
         ? h('button', {
             class: 'u-btn sm',
             type: 'button',
@@ -1207,6 +1212,7 @@ function buildNeedsCard() {
 }
 
 function buildTodayCard() {
+  if (live?.home) return live.home.buildCard(getBetaCtx(), 'today');
   const items = [
     { id: 't1', t: '1:30 PM', title: 'Review Neon UI schemes', sub: 'Desktop · Tablet · Mobile preview', detail: 'Ambient Presence now runs Neon on a continuous world layer around the cards with live edge tracking.', actionLabel: 'Open Projects', action: () => setPage('projects') },
     { id: 't2', t: '3:00 PM', title: 'Home Assistant + Eufy check', sub: '182 entities online · HomeBase 3 armed', detail: 'All cameras online, HomeBase 3 armed home, zero battery warnings across door sensors.', actionLabel: 'Ask in Chat', action: () => { appState.messages.push({ role: 'me', text: 'Status on Home Assistant and Eufy?' }); appState.messages.push({ role: 'neon', meta: 'Home check', text: '182 entities online and HomeBase 3 armed. No alerts.' }); setPage('chat'); } },
@@ -1246,6 +1252,7 @@ function buildTodayCard() {
 }
 
 function buildInFlightCard() {
+  if (live?.home) return live.home.buildCard(getBetaCtx(), 'inflight');
   const sttOpen = Boolean(appState.expandedRows['inflight:stt']);
   return h('section', cardAttrs('inflight', 'var(--run)'),
     makeCardHead({ cardId: 'inflight', dotKind: 'run', title: 'In flight', pillText: '2 active', pillKind: 'run' }),
@@ -1310,6 +1317,7 @@ function buildInFlightCard() {
 }
 
 function buildDoneCard() {
+  if (live?.home) return live.home.buildCard(getBetaCtx(), 'done');
   const shipped = [
     {
       id: 'd1',
@@ -1361,6 +1369,7 @@ function buildDoneCard() {
 }
 
 function buildLabCard() {
+  if (live?.home) return live.home.buildCard(getBetaCtx(), 'lab');
   const meters = [
     { id: 'cpu', name: 'Host CPU', val: '24%', pct: 24, detail: 'Host node: 24% CPU, 14.2 GB RAM free, neon1.service active on :8900.' },
     { id: 'gpu', name: 'GPU Node VRAM', val: '54%', pct: 54, detail: 'GPU node: 54% VRAM in use by Kyutai STT 1B streaming worker. Temps nominal at 58°C.' },
@@ -1403,6 +1412,7 @@ function buildLabCard() {
 }
 
 function buildGoalsCard() {
+  if (live?.home) return live.home.buildCard(getBetaCtx(), 'goals');
   return h('section', cardAttrs('goals', 'var(--plan)'),
     makeCardHead({ cardId: 'goals', dotKind: 'plan', title: 'Goals', pillText: `${appState.goals.length} active`, pillKind: 'plan' }),
     h('div', { class: 'u-card-body' },
@@ -1421,6 +1431,7 @@ function buildGoalsCard() {
 }
 
 function buildMoneyCard() {
+  if (live?.home) return live.home.buildCard(getBetaCtx(), 'money');
   const revealed = Boolean(appState.moneyRevealed);
   return h('section', cardAttrs('money', 'var(--mood-2)', `money-card ${revealed ? 'revealed' : 'blurred'}`),
     makeCardHead({
@@ -2763,6 +2774,7 @@ function buildDegradedNoticeBar() {
 // Unified approval action with 5-second Undo toast everywhere (Home, Voice, Palette, Mobile)
 function approveNeedItem(item, sourceEl = null) {
   if (!item || item.done) return;
+  if (item.live && live?.home) { live.home.decide(item, 'approve', sourceEl); return; }
   item.done = true;
   item.decision = 'approved';
   Beta.logActivity(appState, { kind: 'approvals', title: `Approved: ${item.title}`, detail: item.meta, page: item.projectId ? 'projects' : 'home', projectId: item.projectId || null });
@@ -4116,7 +4128,7 @@ function renderAmbientDesktop() {
             h('div', { class: 'ambient-home-head' },
               h('div', { class: 'ambient-home-head-left' },
                 h('h1', { text: getGreeting() }),
-                h('p', { text: `${pendingCount === 0 ? 'All clear' : `${pendingCount} need you`} · 1 building · Lab calm` }),
+                h('p', { text: live?.home ? live.home.summary(pendingCount) : `${pendingCount === 0 ? 'All clear' : `${pendingCount} need you`} · 1 building · Lab calm` }),
               ),
               homeCustomizeBtn,
             ),
@@ -4135,7 +4147,7 @@ function renderAmbientDesktop() {
         h('div', { class: 'ambient-home-head' },
           h('div', { class: 'ambient-home-head-left' },
             h('h1', { text: getGreeting() }),
-            h('p', { text: `${pendingCount === 0 ? 'All clear' : `${pendingCount} items need you`} · 1 project building · Lab calm` }),
+            h('p', { text: live?.home ? live.home.summary(pendingCount) : `${pendingCount === 0 ? 'All clear' : `${pendingCount} items need you`} · 1 project building · Lab calm` }),
           ),
           homeCustomizeBtn,
         ),
@@ -4270,6 +4282,7 @@ function getMobileDirectorCue() {
   const currentProj = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
 
   if (appState.page === 'home') {
+    if (live?.home) return live.home.cue(appState.mobileHomeTab);
     if (appState.mobileHomeTab === 'now') {
       if (pending.length > 0) {
         const idx = appState.mobileNeedIdx % pending.length;
@@ -4480,7 +4493,11 @@ function buildMobileHomeBody({ compactTabs = false } = {}) {
     : null;
 
   let spotlight;
-  if (appState.mobileHomeTab === 'now') {
+  if (live?.home && appState.mobileHomeTab !== 'now') {
+    spotlight = live.home.buildSpot(getBetaCtx(), appState.mobileHomeTab);
+  } else if (live?.home && !live.home.needsReady()) {
+    spotlight = live.home.buildSpot(getBetaCtx(), 'now');
+  } else if (appState.mobileHomeTab === 'now') {
     if (pending.length > 0) {
       const idx = appState.mobileNeedIdx % pending.length;
       const item = pending[idx];
@@ -4519,7 +4536,7 @@ function buildMobileHomeBody({ compactTabs = false } = {}) {
             text: 'Deny',
             onclick: (e) => Beta.denyNeedItem(getBetaCtx(), item, e.currentTarget),
           }),
-          h('button', {
+          item.live ? null : h('button', {
             class: 'u-btn sm',
             type: 'button',
             'data-snooze-need': item.id,
@@ -4549,6 +4566,8 @@ function buildMobileHomeBody({ compactTabs = false } = {}) {
             : null,
         ),
       );
+    } else if (live?.home) {
+      spotlight = live.home.buildNowClear(getBetaCtx());
     } else {
       spotlight = h('section', { class: 'mob-spot-card' },
         h('div', { class: 'mob-spot-kicker' },
@@ -5564,6 +5583,7 @@ function init() {
   if (liveMod) {
     // Nothing on the real page may claim work that does not exist: no made-up approvals, no fixed page badges.
     appState.needs = [];
+    appState.voiceCatchup = null; // the phone voice catch-up has no live source yet
     PAGES.forEach((p) => { delete p.badge; });
     live = liveMod.attach({ appState, Beta, renderApp, pushToast, setNeonState, setPersonaLine, syncRunTimerForState, nextMsgId, stage, setPage, paintDictation });
     // On the real page the window decides the layout; there is no studio bar to pick a device.

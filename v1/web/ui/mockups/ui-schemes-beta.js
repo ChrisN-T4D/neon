@@ -623,6 +623,7 @@ export function buildEnhancedDegradedBar(ctx) {
 export function denyNeedItem(ctx, item, sourceEl = null) {
   const { appState, stage, syncRunTimerForState, reactTo, setPersonaLine, pushToast, renderApp, isNeonOffscreen } = ctx;
   if (!item || item.done) return;
+  if (item.live && ctx.live?.home) { ctx.live.home.decide(item, 'deny', sourceEl); return; }
   item.done = true;
   item.decision = 'denied';
   const rem = appState.needs.filter((n) => !n.done).length;
@@ -655,6 +656,7 @@ export function denyNeedItem(ctx, item, sourceEl = null) {
 export function snoozeNeedItem(ctx, item, sourceEl = null) {
   const { appState, stage, syncRunTimerForState, reactTo, setPersonaLine, pushToast, renderApp, isNeonOffscreen } = ctx;
   if (!item || item.done) return;
+  if (item.live) { pushToast({ text: 'Snooze is not available for this item.', detail: 'Approve or deny it, or leave it waiting.', kind: 'info', durationMs: 3500 }); return; }
   item.done = true;
   item.decision = 'snoozed';
   item.snoozedUntil = '1h';
