@@ -10,8 +10,11 @@ import {
   relativeTime, isValidTokenName, clampEveryMin, tokenUsage, buildRotatePrompt, createSettingsAdapter,
 } from '../web/ui/ambient/live-settings.js';
 import {
-  pctOf, describeLab, buildNeeds, buildToday, buildRunning, summaryLine,
+  pctOf, describeLab, buildNeeds, buildToday, buildRunning, summaryLine, buildGoals,
 } from '../web/ui/ambient/live-home.js';
+import {
+  parseUiConfig, safeHttpUrl, terminalHosts, previewTargets, genOfficeTabs, clipInset, frameSpec, MOCKUP_FILES,
+} from '../web/ui/ambient/live-workbench.js';
 
 function mkTempConfig() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-ambient-'));
@@ -48,6 +51,8 @@ test('opt-in /ambient route serves live Ambient UI while / keeps classic shell a
     assert.equal(liveSettingsJs.status, 200);
     const liveHomeJs = await fetch(`${base}/ambient/live-home.js`);
     assert.equal(liveHomeJs.status, 200);
+    const liveWorkbenchJs = await fetch(`${base}/ambient/live-workbench.js`);
+    assert.equal(liveWorkbenchJs.status, 200);
     const liveCss = await fetch(`${base}/ambient/live.css`);
     assert.equal(liveCss.status, 200);
 
@@ -287,4 +292,75 @@ test('Ambient live-home helpers: lab meters, needs, today, running and the summa
   assert.equal(summaryLine({ needsReady: true, needsPartial: true, needs: 0 }), 'Nothing waiting (one source not checked)');
   assert.equal(summaryLine({ needsReady: true, needs: 1, runningReady: true, running: 2, lab: bad }), '1 needs you · 2 running · Lab needs a look');
   assert.equal(summaryLine({ needsReady: true, needs: 3 }), '3 need you');
+});
+
+test('Ambient live-workbench helpers: settings parse, hosts, previews, GenOffice tabs, frame specs and clipping', () => {
+  // /ui-config.js is a script, not JSON. Only the three fields the Workbench needs are kept, and the money URL must be http(s).
+  const text = 'window.NEON_UI = {"writing":true,"office":false,"boardUrl":"","moneyMattersUrl":"https://money.example/app","rentalUrl":"","cad":false};\n';
+  assert.deepEqual(parseUiConfig(text), { writing: true, office: false, moneyMattersUrl: 'https://money.example/app' });
+  assert.equal(parseUiConfig('window.NEON_UI = {"moneyMattersUrl":"javascript:alert(1)"};').moneyMattersUrl, '');
+  assert.equal(parseUiConfig('<html>not it</html>'), null);
+  assert.equal(parseUiConfig('window.NEON_UI = {broken'), null);
+  assert.equal(parseUiConfig(undefined), null);
+  assert.equal(safeHttpUrl('data:text/html,hi'), '');
+  assert.equal(safeHttpUrl('  '), '');
+  assert.equal(safeHttpUrl('http://host.example'), 'http://host.example/');
+
+  // Terminals: Main first, then every project once (a project called main is not listed twice).
+  assert.deepEqual(terminalHosts([{ id: 'a', name: 'Alpha' }, { id: 'main' }, { name: 'no id' }]).map((x) => `${x.key}:${x.label}`), ['main:Main', 'a:Alpha']);
+  assert.deepEqual(terminalHosts(null).map((x) => x.key), ['main']);
+
+  // Previews: only projects with a preview address.
+  assert.deepEqual(previewTargets([{ id: 'a', name: 'A', previewUrl: ' http://x ' }, { id: 'b', previewUrl: '' }, { id: 'c' }]).map((x) => x.key), ['a']);
+
+  // GenOffice: tabs appear only for what is set up.
+  assert.deepEqual(genOfficeTabs({}), []);
+  assert.deepEqual(genOfficeTabs({ writing: true }).map((t) => t.id), ['write', 'grade']);
+  assert.deepEqual(genOfficeTabs({ writing: true, office: true }).map((t) => t.id), ['write', 'grade', 'docs']);
+  assert.deepEqual(genOfficeTabs({ office: true }).map((t) => t.id), ['docs']);
+
+  // Frame specs: stable keys (the frame is reused across renders), project ids are escaped, previews are sandboxed.
+  const term = frameSpec('terminal', { key: 'my proj', label: 'My proj' });
+  assert.equal(term.key, 'term:my proj');
+  assert.equal(term.src, '/term/my%20proj/');
+  const pv = frameSpec('preview', { key: 'a' });
+  assert.equal(pv.src, '/preview/a/');
+  assert.match(pv.sandbox, /allow-scripts/);
+  assert.doesNotMatch(pv.sandbox, /allow-top-navigation/);
+  assert.match(pv.reloadSrc(), /^\/preview\/a\/\?_pv=\d+$/);
+  assert.equal(frameSpec('wb', { id: 'grade' }).src, '/wb/#ws=grade');
+  assert.equal(frameSpec('wb', { id: 'write' }).src, '/wb/');
+  assert.equal(frameSpec('money', { url: 'https://m.example/' }).src, 'https://m.example/');
+  assert.equal(frameSpec('nope'), null);
+  assert.ok(MOCKUP_FILES.length >= 1 && MOCKUP_FILES.every((m) => /^[\w.-]+\.html$/.test(m.file)));
+
+  // Clipping: a frame is cut to the visible part of its scrolling parents, and vanishes when none of it shows.
+  const slot = { left: 100, top: 100, right: 500, bottom: 400 };
+  assert.deepEqual(clipInset(slot, []), { empty: false, top: 0, right: 0, bottom: 0, left: 0 });
+  assert.deepEqual(clipInset(slot, [{ left: 0, top: 0, right: 1000, bottom: 300 }]), { empty: false, top: 0, right: 0, bottom: 100, left: 0 });
+  assert.deepEqual(clipInset(slot, [{ left: 150, top: 120, right: 450, bottom: 1000 }]), { empty: false, top: 20, right: 50, bottom: 0, left: 50 });
+  assert.equal(clipInset(slot, [{ left: 0, top: 0, right: 1000, bottom: 100 }]).empty, true);
+  assert.equal(clipInset(slot, [{ left: 600, top: 0, right: 900, bottom: 900 }]).empty, true);
+});
+
+test('Ambient live-home goals come from project plans: building first, done left out, steps counted', () => {
+  assert.deepEqual(buildGoals(null), []);
+  const goals = buildGoals([
+    { id: 'a', name: 'Alpha', planSummary: { title: 'Old plan', status: 'done', stepsDone: 3, stepsTotal: 3 } },
+    { id: 'b', name: 'Beta', planSummary: { title: 'Draft one', status: 'draft', stepsDone: 0, stepsTotal: 4, updatedAt: '2026-12-17T10:00:00Z' } },
+    { id: 'c', name: 'Gamma', planSummary: { title: 'Ship it', status: 'building', stepsDone: 1, stepsTotal: 3, openQuestions: 2, updatedAt: '2026-12-16T10:00:00Z' } },
+    { id: 'd', name: 'Delta', planSummary: null },
+    { id: 'e', name: 'Eps', planSummary: { title: 'Empty', status: 'building', stepsDone: 0, stepsTotal: 0, updatedAt: '2026-12-18T10:00:00Z' } },
+  ]);
+  assert.deepEqual(goals.map((g) => g.title), ['Empty', 'Ship it', 'Draft one']);
+  const ship = goals.find((g) => g.title === 'Ship it');
+  assert.equal(ship.pct, 33);
+  assert.equal(ship.sub, 'Gamma · 1 of 3 steps · 2 open questions');
+  assert.equal(goals.find((g) => g.title === 'Empty').sub, 'Eps · no steps yet');
+  assert.equal(goals.find((g) => g.title === 'Empty').pct, 0);
+  // A step count that is out of range cannot push the bar past 100.
+  assert.equal(buildGoals([{ id: 'x', name: 'X', planSummary: { title: 'Odd', status: 'building', stepsDone: 9, stepsTotal: 3 } }])[0].pct, 100);
+  // The list is capped.
+  const many = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, name: `P${i}`, planSummary: { title: `T${i}`, status: 'building', stepsDone: 0, stepsTotal: 1 } }));
+  assert.equal(buildGoals(many).length, 8);
 });

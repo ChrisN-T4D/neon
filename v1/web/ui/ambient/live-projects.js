@@ -347,6 +347,7 @@ export function createProjectsAdapter(deps) {
       syncApprovalsToProjects();
       syncAppStateProjects(seenIds);
       state.loadedList = true;
+      appState.projectsLoaded = true;
       renderApp();
     } catch (err) {
       if (!silent) handleError(err, 'Could not load projects');

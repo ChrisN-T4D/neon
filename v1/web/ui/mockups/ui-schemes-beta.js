@@ -3777,7 +3777,8 @@ export function runTerminalCommand(ctx, hostId, rawCmd) {
 }
 
 export function buildPersistentWorkbenchPage(ctx) {
-  const { h, appState, cardAttrs, reactTo, renderApp, pushToast } = ctx;
+  const { h, appState, cardAttrs, reactTo, renderApp, pushToast, live } = ctx;
+  const wb = live?.workbench || null; // live mode: real tools instead of the sample ones
   const allItems = WORKBENCH_GROUPS.flatMap((g) => g.items);
   const normalizedId = (appState.activeWorkbench === 'office' || appState.activeWorkbench === 'writing')
     ? 'genoffice'
@@ -3965,13 +3966,13 @@ export function buildPersistentWorkbenchPage(ctx) {
     h('div', { class: 'wb-stage-head' },
       h('div', null,
         h('h3', { text: active.label }),
-        h('p', { text: active.note }),
+        h('p', { text: wb ? wb.noteFor(active) : active.note }),
       ),
       h('div', { class: 'wb-stage-actions' },
         h('span', { class: 'u-pill plan', text: WORKBENCH_GROUPS.find((g) => g.items.some((i) => i.id === active.id))?.label || 'Workbench' }),
       ),
     ),
-    renderToolStage(),
+    wb ? wb.render(ctx, active.id) : renderToolStage(),
   );
 
   // Restore saved scroll position across tab switches
@@ -4000,7 +4001,7 @@ export function buildPersistentWorkbenchPage(ctx) {
                 h('span', { class: 'wb-nav-ico', text: item.ico }),
                 h('span', { class: 'wb-nav-meta' },
                   h('span', { class: 'wb-nav-title', text: item.label }),
-                  h('span', { class: 'wb-nav-sub', text: item.sub }),
+                  h('span', { class: 'wb-nav-sub', text: wb ? wb.subFor(item) : item.sub }),
                 ),
               ),
             ),
@@ -4243,7 +4244,8 @@ export function buildMobileTerminalCaptureSheet(ctx) {
 }
 
 export function buildMobileUnifiedWorkbenchBody(ctx) {
-  const { h, appState, stage, renderApp, pushToast } = ctx;
+  const { h, appState, stage, renderApp, pushToast, live } = ctx;
+  const wb = live?.workbench || null;
   const allItems = WORKBENCH_GROUPS.flatMap((g) => g.items);
   const normalizedId = (appState.activeWorkbench === 'office' || appState.activeWorkbench === 'writing')
     ? 'genoffice'
@@ -4267,7 +4269,9 @@ export function buildMobileUnifiedWorkbenchBody(ctx) {
   );
 
   let stageBody;
-  if (active.id === 'terminal') {
+  if (wb) {
+    stageBody = wb.render(ctx, active.id, { mobile: true });
+  } else if (active.id === 'terminal') {
     const hostIds = Object.keys(appState.terminalSessions);
     const curHostId = appState.terminalSessions[appState.activeTerminalHost] ? appState.activeTerminalHost : hostIds[0];
     const sess = appState.terminalSessions[curHostId];
@@ -4363,7 +4367,7 @@ export function buildMobileUnifiedWorkbenchBody(ctx) {
   const card = h('section', { class: 'mob-spot-card' },
     h('div', { class: 'mob-spot-kicker' },
       h('span', { text: active.label }),
-      h('span', { class: 'u-pill accent', text: 'Unified' }),
+      wb ? null : h('span', { class: 'u-pill accent', text: 'Unified' }),
     ),
     stageBody,
   );

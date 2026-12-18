@@ -11,6 +11,7 @@
 import { createProjectsAdapter } from './live-projects.js';
 import { createSettingsAdapter } from './live-settings.js';
 import { createHomeAdapter } from './live-home.js';
+import { createWorkbenchAdapter } from './live-workbench.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -154,7 +155,7 @@ export function attach(ctx) {
   // ---------------------------------------------------------------- sample data
   // Chat, Projects, Settings and Home are live. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
   function markSample() {
-    const livePages = new Set(['chat', 'projects', 'settings', 'home']);
+    const livePages = new Set(['chat', 'projects', 'settings', 'home', 'workbench']);
     document.body.dataset.liveSample = livePages.has(appState.page) ? 'no' : 'yes';
   }
 
@@ -1358,6 +1359,17 @@ export function attach(ctx) {
     startLocalChat,
   });
 
+  const workbench = createWorkbenchAdapter({
+    appState,
+    api,
+    handleError,
+    pushToast,
+    renderApp,
+    scheduleRender,
+    setPage,
+    savePreviewUrl: (pid, url) => projects.savePreviewUrl(pid, url),
+  });
+
   const home = createHomeAdapter({
     appState,
     api,
@@ -1368,6 +1380,7 @@ export function attach(ctx) {
     setPage,
     setPersonaLine,
     onOpsChanged: () => projects.refreshOps(),
+    uiConfig: () => workbench.ui(),
   });
 
   async function newChat() {
@@ -1410,6 +1423,7 @@ export function attach(ctx) {
     projects.onRender();
     settings.onRender();
     home.onRender();
+    workbench.onRender();
     if (!S.ready) return;
     const c = convs.get(S.active);
     if (appState.activeThread !== S.active && convs.has(appState.activeThread)) {
@@ -1486,6 +1500,7 @@ export function attach(ctx) {
   projects.boot();
   settings.boot();
   home.boot();
+  workbench.boot();
   boot();
 
   return {
@@ -1507,5 +1522,6 @@ export function attach(ctx) {
     projects,
     settings,
     home,
+    workbench,
   };
 }

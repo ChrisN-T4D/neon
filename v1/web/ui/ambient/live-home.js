@@ -195,6 +195,33 @@ export function buildRunning(running) {
   }));
 }
 
+/**
+ * Goals, taken from what each project is actually building: its current plan and how many steps are checked off.
+ * Plans that are done are left out. Building plans come first, then the most recently touched.
+ */
+export function buildGoals(projects, limit = 8) {
+  const rank = { building: 0, attention: 1, approved: 2, paused: 3, draft: 4 };
+  const rows = [];
+  for (const p of Array.isArray(projects) ? projects : []) {
+    const plan = p?.planSummary;
+    if (!plan?.title || plan.status === 'done') continue;
+    const total = Math.max(0, Number(plan.stepsTotal) || 0);
+    const done = Math.max(0, Math.min(total, Number(plan.stepsDone) || 0));
+    const open = Math.max(0, Number(plan.openQuestions) || 0);
+    rows.push({
+      id: `goal:${p.id}`,
+      project: p.id,
+      title: plan.title,
+      sub: [p.name || p.id, total ? `${done} of ${total} steps` : 'no steps yet', open ? `${open} open question${open === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · '),
+      status: plan.status || 'draft',
+      pct: total ? Math.round((done / total) * 100) : 0,
+      updatedAt: Date.parse(plan.updatedAt) || 0,
+    });
+  }
+  rows.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9) || b.updatedAt - a.updatedAt);
+  return rows.slice(0, limit);
+}
+
 /** One line under the greeting. It only states what was loaded; an unloaded part is left out rather than guessed. */
 export function summaryLine({ needsReady, needsPartial = false, needs, runningReady, running, lab }) {
   const parts = [];
@@ -205,7 +232,7 @@ export function summaryLine({ needsReady, needsPartial = false, needs, runningRe
 }
 
 // ---------------------------------------------------------------- adapter
-export function createHomeAdapter({ appState, api, handleError, pushToast, renderApp, scheduleRender, setPage, setPersonaLine, onOpsChanged }) {
+export function createHomeAdapter({ appState, api, handleError, pushToast, renderApp, scheduleRender, setPage, setPersonaLine, onOpsChanged, uiConfig = () => ({ status: 'idle', data: null, error: '' }) }) {
   const state = {
     feed: { status: 'idle', data: null, error: '' },
     lab: { status: 'idle', data: null, error: '' },
@@ -340,6 +367,46 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
     return proj ? () => { appState.activeProject = proj.id; setPage('projects'); } : null;
   };
 
+  // Goals come from the projects' plans, not the home feed, so they wait on the project list and nothing else.
+  function goalsModel(base) {
+    const m = { ...base, title: 'Goals', accent: 'var(--plan)', dot: 'plan', status: 'ready' };
+    if (Array.isArray(state.feed.data?.goals)) {
+      const goals = state.feed.data.goals;
+      m.rows = goals.map((g, i) => ({ key: `goal:${i}`, title: g.title || g.name || 'Goal', sub: g.meta || '', pct: g.pct != null ? Math.max(0, Math.min(100, Number(g.pct) || 0)) : null }));
+      m.pill = `${goals.length} active`; m.pillKind = 'plan';
+      m.empty = 'No goals are set.';
+      return m;
+    }
+    if (!appState.projectsLoaded) return { ...m, status: 'loading' };
+    const rows = buildGoals(appState.projects);
+    m.rows = rows.map((g) => ({ key: g.id, title: g.title, sub: g.sub, pct: g.pct, trail: g.status === 'building' ? 'Building' : g.status === 'attention' ? 'Needs you' : '', trailKind: g.status === 'attention' ? 'need' : 'run', open: openProject(g.project) }));
+    m.pill = `${rows.length} active`; m.pillKind = 'plan';
+    m.empty = 'No project has a plan in progress.';
+    m.foot = [{ label: 'Open Projects', onclick: () => setPage('projects') }];
+    return m;
+  }
+
+  // Money Matters is a separate app. It is linked here, not read: no figures cross over to this card.
+  function moneyModel(base) {
+    const m = { ...base, title: 'Money Matters', accent: 'var(--mood-2)', dot: '', status: 'ready' };
+    const ui = uiConfig();
+    if (ui.status === 'error') return { ...m, status: 'error', error: ui.error };
+    if (ui.status !== 'ready') return { ...m, status: 'loading' };
+    const linked = Boolean(ui.data?.moneyMattersUrl);
+    const svc = (state.lab.data?.services || []).find((x) => x.id === 'money');
+    if (!linked && !svc) {
+      m.pill = 'No source';
+      m.empty = 'No money source is set up on this Neon.';
+      return m;
+    }
+    m.pill = svc ? (svc.ok ? 'Reachable' : 'Unreachable') : 'Linked';
+    m.empty = `${linked ? 'Money Matters is linked' : 'The money source is configured'}${svc ? ` and is ${svc.ok ? 'answering' : 'not answering'}` : ''}, but its figures are not shown on this page.`;
+    if (linked) {
+      m.foot = [{ label: 'Open Money Matters', onclick: () => { appState.activeWorkbench = 'money'; setPage('workbench'); } }];
+    }
+    return m;
+  }
+
   function modelOf(id) {
     const base = { id, rows: [], meters: [], note: '', foot: [], empty: '' };
     if (id === 'needs') {
@@ -357,6 +424,8 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
       m.note = view.attention.length ? `Check: ${view.attention.join(', ')}.` : (view.meters.length ? '' : 'The lab route returned no readings.');
       return m;
     }
+    if (id === 'goals') return goalsModel(base);
+    if (id === 'money') return moneyModel(base);
     const gate = gateOf(state.feed);
     const titles = { today: 'Today', inflight: 'In flight', done: 'Recently shipped', goals: 'Goals', money: 'Money Matters' };
     const m = { ...base, title: titles[id], accent: id === 'inflight' ? 'var(--run)' : (id === 'done' || id === 'money' ? 'var(--mood-2)' : 'var(--plan)'), dot: id === 'inflight' ? 'run' : (id === 'today' || id === 'goals' ? 'plan' : ''), ...(gate || { status: 'ready' }) };
@@ -381,17 +450,6 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
       m.rows = cards.slice(0, 6).map((c, i) => ({ key: `done:${i}`, title: c.title, sub: c.sub || c.detail || '', trail: 'Done', trailKind: 'run' }));
       m.pill = done.window?.label || 'Recently';
       m.empty = Number(done.total) > 0 ? `${done.total} branch job${done.total === 1 ? '' : 's'} merged or completed.` : 'Nothing has finished in this window.';
-    } else if (id === 'goals') {
-      const goals = Array.isArray(feed.goals) ? feed.goals : null;
-      m.rows = (goals || []).map((g, i) => ({ key: `goal:${i}`, title: g.title || g.name || 'Goal', sub: g.meta || '', pct: g.pct != null ? Math.max(0, Math.min(100, Number(g.pct) || 0)) : null }));
-      m.pill = goals ? `${goals.length} active` : 'No source'; m.pillKind = 'plan';
-      m.empty = goals ? 'No goals are set.' : 'This Neon has no goals store yet, so there is nothing to show here.';
-    } else if (id === 'money') {
-      const svc = (state.lab.data?.services || []).find((s) => s.id === 'money');
-      m.pill = svc ? (svc.ok ? 'Reachable' : 'Unreachable') : 'No source';
-      m.empty = feed.money || svc
-        ? `${svc ? `Money Glance is ${svc.ok ? 'answering' : 'not answering'}, but its` : 'Its'} figures are not shown on this page yet.`
-        : 'No money source is set up on this Neon.';
     }
     return m;
   }

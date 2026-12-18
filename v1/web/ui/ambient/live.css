@@ -276,3 +276,61 @@ body.ambient-live .live-rotate {
   border: 1px solid color-mix(in srgb, var(--accent, #7ad7ff) 40%, transparent);
   background: color-mix(in srgb, var(--accent, #7ad7ff) 7%, transparent);
 }
+
+/* ---- Workbench (Phase 5) ------------------------------------------------------------------------------------
+   Tool frames live in one layer beside the page (see live-workbench.js), so a page rebuild never reloads them.
+   The page only holds an empty slot; the frame is placed over it and clipped to whatever scrolls around it. */
+body.ambient-live .wb-frame-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+body.ambient-live .wb-live-frame {
+  position: absolute;
+  border: 0;
+  border-radius: 10px;
+  background: #0b0d12;
+  pointer-events: auto;
+}
+body.ambient-live .wb-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 0;
+  min-height: 0;
+}
+body.ambient-live .wb-live-slot {
+  flex: 1 1 0;
+  min-height: 360px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--surface, rgba(255, 255, 255, 0.03));
+}
+body.ambient-live .wb-live-slot.mob { flex: 0 0 auto; height: min(62vh, 640px); min-height: 300px; }
+body.ambient-live .wb-live-slot[data-covered='true'] .wb-live-slot-note::after { content: ' (hidden while a menu is open)'; }
+body.ambient-live .wb-live-slot-note { font-size: 0.78rem; color: var(--muted); }
+body.ambient-live .wb-live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+body.ambient-live .wb-live-bar-spacer { flex: 1 1 auto; }
+body.ambient-live .wb-live-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+body.ambient-live .wb-live-form .beta-input { flex: 1 1 200px; min-width: 0; }
+body.ambient-live .wb-live-form select.beta-input { flex: 0 1 180px; }
+body.ambient-live .live-dev-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+body.ambient-live button.live-dev-row { cursor: pointer; }
+body.ambient-live .live-dev-sub { font-size: 0.74rem; color: var(--muted); }

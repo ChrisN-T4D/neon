@@ -2670,7 +2670,8 @@ function getActiveScope() {
     const cur = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
     if (cur) return { id: `proj:${cur.id}`, label: `Project · ${cur.name}`, kind: 'project', canToggle: true };
   }
-  if (appState.page === 'workbench') {
+  // Live mode routes the composer by chat, not by Workbench tool, so these labels would promise something that does not happen.
+  if (appState.page === 'workbench' && !live) {
     if (appState.activeWorkbench === 'genoffice') {
       return { id: 'doc:writing', label: appState.activeGenOfficeTab === 'grading' ? 'Doc · Grading' : 'Doc · Writing', kind: 'doc', canToggle: true };
     }
@@ -4396,6 +4397,18 @@ function getMobileDirectorCue() {
       onAction: () => {
         appState.mobileProjectPickerOpen = true;
         stage.directTo(0, 0.2, 'present');
+        renderApp();
+      },
+    };
+  }
+
+  if (appState.page === 'workbench' && live?.workbench) {
+    return {
+      text: 'These tools run on this Neon. The terminal is a real shell, so anything you type there runs.',
+      actionLabel: appState.activeWorkbench === 'terminal' ? 'Open Dev Env' : 'Open terminal',
+      onAction: () => {
+        appState.activeWorkbench = appState.activeWorkbench === 'terminal' ? 'dev-env' : 'terminal';
+        stage.directTo(0, 0.3, 'work');
         renderApp();
       },
     };
