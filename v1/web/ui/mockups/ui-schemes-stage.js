@@ -31,7 +31,7 @@ const MODELS = {
 };
 
 // The bench's back panel reclines back by this X rotation; Neon's torso leans the same amount while seated on it.
-const BENCH_RECLINE = -0.14;
+const BENCH_RECLINE = -0.26;
 
 // Camera framing presets for different spatial habitats (model normalized to height ~1.72, feet at y=0)
 const FRAMINGS = {
@@ -1403,9 +1403,9 @@ export class NeonSpatialStage {
     const fillMats = [];
     const edgeMats = [];
     // Edges a touch more saturated than the shared prop default, so they stay cyan and not white on a dark deck,
-    // but kept dimmer than her other props so the glow reads as seating, not a spotlight on her.
+    // but kept clearly dimmer than her other props so the glow reads as seating, not a spotlight on her.
     const add = (geo, opts, pos, rot = [0, 0, 0]) => {
-      const part = this._makeHardLightPart(geo, { color: 0x1ad0ff, edgeColor: 0x7ce9ff, ...opts });
+      const part = this._makeHardLightPart(geo, { color: 0x1ad0ff, edgeColor: 0x8ff0ff, ...opts });
       part.group.position.set(pos[0], pos[1], pos[2]);
       part.group.rotation.set(rot[0], rot[1], rot[2]);
       body.add(part.group);
@@ -1414,8 +1414,8 @@ export class NeonSpatialStage {
     };
 
     // Floating seat slab, and a dimmer plate hovering under it so the seat reads as held up by light.
-    add(new THREE.BoxGeometry(0.84, 0.05, 0.36), { opacity: 0.12, edgeOpacity: 0.55 }, [0, SEAT - 0.025, 0]);
-    add(new THREE.BoxGeometry(0.60, 0.008, 0.25), { opacity: 0.09, edgeOpacity: 0.35 }, [0, SEAT - 0.10, 0]);
+    add(new THREE.BoxGeometry(0.84, 0.05, 0.36), { opacity: 0.08, edgeOpacity: 0.38 }, [0, SEAT - 0.025, 0]);
+    add(new THREE.BoxGeometry(0.60, 0.008, 0.25), { opacity: 0.06, edgeOpacity: 0.24 }, [0, SEAT - 0.10, 0]);
 
     // Two tapered blade legs, a trapezoid in side view pushed out to a thin slab.
     const leg = new THREE.Shape();
@@ -1426,17 +1426,17 @@ export class NeonSpatialStage {
     leg.closePath();
     const legGeo = new THREE.ExtrudeGeometry(leg, { depth: 0.04, bevelEnabled: false });
     legGeo.translate(0, 0, -0.02);
-    for (const x of [-0.34, 0.34]) add(legGeo, { opacity: 0.10, edgeOpacity: 0.50 }, [x, 0, 0], [0, -Math.PI / 2, 0]);
+    for (const x of [-0.34, 0.34]) add(legGeo, { opacity: 0.07, edgeOpacity: 0.35 }, [x, 0, 0], [0, -Math.PI / 2, 0]);
 
     // A slim reclined back panel on two thin posts.
     const lean = BENCH_RECLINE;
-    add(new THREE.BoxGeometry(0.78, 0.17, 0.025), { opacity: 0.10, edgeOpacity: 0.50 }, [0, SEAT + 0.24, -0.19], [lean, 0, 0]);
+    add(new THREE.BoxGeometry(0.78, 0.17, 0.025), { opacity: 0.07, edgeOpacity: 0.35 }, [0, SEAT + 0.24, -0.19], [lean, 0, 0]);
     for (const x of [-0.37, 0.37]) {
-      add(new THREE.BoxGeometry(0.022, 0.34, 0.022), { opacity: 0.20, edgeOpacity: 0.50 }, [x, SEAT + 0.15, -0.175], [lean, 0, 0]);
+      add(new THREE.BoxGeometry(0.022, 0.34, 0.022), { opacity: 0.13, edgeOpacity: 0.35 }, [x, SEAT + 0.15, -0.175], [lean, 0, 0]);
     }
 
     // Emitter line on the floor in front, so the whole thing looks projected.
-    add(new THREE.BoxGeometry(0.98, 0.008, 0.014), { edgesOnly: true, edgeOpacity: 0.50 }, [0, 0.006, 0.24]);
+    add(new THREE.BoxGeometry(0.98, 0.008, 0.014), { edgesOnly: true, edgeOpacity: 0.35 }, [0, 0.006, 0.24]);
 
     const scanMat = new THREE.MeshBasicMaterial({
       color: 0xa5f3fc,
