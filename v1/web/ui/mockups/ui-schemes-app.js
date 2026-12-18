@@ -79,6 +79,7 @@ const appState = {
   attachments: [], // { id, name, kind, size }
   scopeOverride: null, // null (auto) | 'main'
   slashMenuOpen: false,
+  composerMenuOpen: false, // the ⋯ options menu in the message box (live desktop and tablet)
   slashQuery: '',
   deliveryMode: 'steer', // 'steer' | 'queue' while busy
   queuedPrompts: [], // { id, text }
@@ -1825,7 +1826,7 @@ function buildChatPage({ singleColumn = false } = {}) {
       cardId: 'chat-conv',
       dotKind: appState.neonState === 'working' || appState.neonState === 'thinking' ? 'need' : 'run',
       title: activeTh ? activeTh.title : 'Conversation',
-      extraRight: h('button', {
+      extraRight: composerMenuMode() ? null : h('button', {
         class: `u-pill ${appState.voiceMode === 'Muted' ? 'paused' : 'accent'}`.trim(),
         type: 'button',
         style: { marginLeft: 'auto', cursor: 'pointer' },
@@ -1833,7 +1834,7 @@ function buildChatPage({ singleColumn = false } = {}) {
         onclick: (e) => cycleVoiceRoute(e.currentTarget),
       }),
     }),
-    Beta.buildChatControlsBar(getBetaCtx(), { mobile: false }),
+    composerMenuMode() ? null : Beta.buildChatControlsBar(getBetaCtx(), { mobile: false }),
     h('div', { class: 'chat-feed-wrap' }, feedEl, jumpBtn),
     h('div', { class: 'quick-replies' },
       quickReplies.map((qr) =>
@@ -1853,7 +1854,7 @@ function buildChatPage({ singleColumn = false } = {}) {
       ),
     ),
     h('div', { class: 'chat-composer unified', 'data-world-surface': 'chat-composer', 'data-world-radius': '16' },
-      buildNeonToggle(),
+      composerMenuMode() ? null : buildNeonToggle(),
       buildComposerField({
         placeholder: 'Message Neon…',
         sendLabel: 'Send',
@@ -1915,7 +1916,7 @@ function buildProjectChatCard(current) {
       cardId: 'proj-chat',
       dotKind: projBusy ? 'need' : 'run',
       title: `Chat · ${current.name}`,
-      extraRight: h('button', {
+      extraRight: composerMenuMode() ? null : h('button', {
         class: `u-pill ${appState.voiceMode === 'Muted' ? 'paused' : 'accent'}`.trim(),
         type: 'button',
         style: { marginLeft: 'auto', cursor: 'pointer' },
@@ -1923,7 +1924,7 @@ function buildProjectChatCard(current) {
         onclick: (e) => cycleVoiceRoute(e.currentTarget),
       }),
     }),
-    Beta.buildChatControlsBar(betaCtx, { mobile: false }),
+    composerMenuMode() ? null : Beta.buildChatControlsBar(betaCtx, { mobile: false }),
     ops,
     h('div', { class: 'proj-chat-feed' },
       msgs.length === 0
@@ -1931,7 +1932,7 @@ function buildProjectChatCard(current) {
         : msgs.map((m) => buildMessageBubble(m)),
     ),
     h('div', { class: 'chat-composer unified proj-chat-composer', 'data-world-surface': 'chat-composer', 'data-world-radius': '16' },
-      buildNeonToggle(),
+      composerMenuMode() ? null : buildNeonToggle(),
       buildComposerField({
         placeholder: projBusy ? 'Steer Neon…' : 'Message Neon…',
         sendLabel: 'Send',
@@ -3309,6 +3310,148 @@ function togglePrivateMode(fromEl = null) {
   renderApp();
 }
 
+// ---- The ⋯ options menu in the message box -------------------------------------------------------------
+// On the live desktop and tablet layouts the message box carries one ⋯ button that holds the chat options
+// (Show/Hide Neon, Plan-First/Build, engine, voice output, Private) and the commands that "/" lists.
+// The phone and the sandbox keep the controls where they were.
+function composerMenuMode(phone = false) {
+  return Boolean(live) && !phone && appState.device !== 'mobile';
+}
+
+// Commands the ⋯ menu already offers as controls, and one that only has sample numbers behind it in the live app.
+const MENU_COVERED_COMMANDS = new Set(['/plan', '/build', '/private']);
+const LIVE_HIDDEN_COMMANDS = new Set(['/compact']);
+
+function listSlashCommands({ menu = false } = {}) {
+  return SLASH_COMMANDS.filter((c) => !(menu && LIVE_HIDDEN_COMMANDS.has(c.cmd)));
+}
+
+function closeComposerMenuQuietly() {
+  if (!appState.composerMenuOpen) return;
+  appState.composerMenuOpen = false;
+  document.querySelectorAll('.composer-menu').forEach((el) => el.remove());
+  document.querySelectorAll('[data-composer-menu]').forEach((el) => el.setAttribute('aria-expanded', 'false'));
+}
+
+// A click anywhere outside the ⋯ menu and its button closes it. It is removed directly, not redrawn, so the
+// click that closed it still reaches whatever was under the pointer.
+document.addEventListener('click', (e) => {
+  if (!appState.composerMenuOpen) return;
+  const t = e.target;
+  if (t instanceof Element && t.closest('.composer-menu, [data-composer-menu]')) return;
+  closeComposerMenuQuietly();
+}, true);
+
+function composerMenuSummary() {
+  const engine = Beta.getEngineMeta(appState.privateMode ? 'local' : appState.selectedEngine).short;
+  const mode = appState.chatMode === 'build' ? 'Build' : 'Plan-First';
+  return `${mode} · ${engine} · Voice ${appState.voiceMode}`;
+}
+
+// The dot on the ⋯ button: Private is on, or a named engine is picked instead of Auto.
+function composerMenuHasNonDefault() {
+  return Boolean(appState.privateMode) || Boolean(appState.selectedEngine && appState.selectedEngine !== 'auto');
+}
+
+function buildComposerMenu() {
+  const hidden = getPresenceMode() === 'voice';
+  const state = appState.neonState || 'idle';
+  const effectiveEngine = appState.privateMode ? 'local' : appState.selectedEngine;
+  // A pick closes the menu first, then does what the old control did.
+  const pick = (fn) => () => { appState.composerMenuOpen = false; fn(); };
+  const title = (text) => h('div', { class: 'composer-menu-title', text });
+  const section = (label, ...rows) => h('div', { class: 'composer-menu-section', role: 'group', 'aria-label': label }, title(label), rows.flat());
+
+  const neonRow = h('button', {
+    class: 'composer-menu-row',
+    type: 'button',
+    role: 'menuitem',
+    'data-neon-toggle': hidden ? 'show' : 'hide',
+    title: hidden ? 'Bring Neon back into the room' : 'Hide Neon and use the full width',
+    onclick: pick(() => { if (hidden) triggerPortalEntrance(); else triggerPortalExit(); }),
+  },
+    h('span', { class: `u-dot ${state === 'needs-you' ? 'need' : 'run'}`, 'aria-hidden': 'true' }),
+    h('span', { class: 'composer-menu-label', text: hidden ? 'Show Neon' : 'Hide Neon' }),
+  );
+
+  const modeRow = h('div', { class: 'composer-menu-seg', role: 'group', 'aria-label': 'Operating mode' },
+    [['plan', 'Plan-First', 'Propose steps and confirm before edits'], ['build', 'Build', 'Execute changes directly']].map(([id, label, tip]) =>
+      h('button', {
+        class: `composer-menu-seg-btn ${appState.chatMode === id ? 'on' : ''}`.trim(),
+        type: 'button',
+        role: 'menuitemradio',
+        'aria-checked': appState.chatMode === id ? 'true' : 'false',
+        'data-chat-mode': id,
+        title: tip,
+        text: label,
+        onclick: pick(() => Beta.setChatMode(getBetaCtx(), id)),
+      })),
+  );
+
+  const engineRows = Beta.ENGINE_OPTIONS.map((eng) =>
+    h('button', {
+      class: `composer-menu-row ${effectiveEngine === eng.id ? 'on' : ''} ${eng.disabled ? 'off' : ''}`.trim(),
+      type: 'button',
+      role: 'menuitemradio',
+      'aria-checked': effectiveEngine === eng.id ? 'true' : 'false',
+      'data-engine-option': eng.id,
+      disabled: eng.disabled ? true : null,
+      title: eng.sub || eng.label,
+      onclick: pick(() => Beta.setChatEngine(getBetaCtx(), eng.id)),
+    },
+      h('span', { class: 'composer-menu-check', 'aria-hidden': 'true', text: effectiveEngine === eng.id ? '✓' : '' }),
+      h('span', { class: 'composer-menu-label', text: eng.label }),
+    ));
+
+  // Voice output cycles Headphones / Speakers / Muted, so the menu stays open for another click.
+  const voiceRow = h('button', {
+    class: `composer-menu-row ${appState.voiceMode === 'Muted' ? 'muted' : ''}`.trim(),
+    type: 'button',
+    role: 'menuitem',
+    'data-composer-route': 'true',
+    title: 'Click to cycle Headphones / Speakers / Muted',
+    onclick: (e) => cycleVoiceRoute(e.currentTarget),
+  },
+    h('span', { class: 'composer-menu-label', text: 'Voice output' }),
+    h('span', { class: 'composer-menu-value', text: appState.voiceMode }),
+  );
+
+  const privateRow = h('button', {
+    class: `composer-menu-row ${appState.privateMode ? 'on' : ''}`.trim(),
+    type: 'button',
+    role: 'menuitemcheckbox',
+    'aria-checked': appState.privateMode ? 'true' : 'false',
+    'data-composer-private': 'true',
+    title: appState.privateMode ? 'Private mode ON (local GPU only)' : 'Private mode (keep on the local GPU only)',
+    onclick: pick(() => togglePrivateMode()),
+  },
+    h('span', { class: 'composer-menu-label', text: 'Private' }),
+    h('span', { class: 'composer-menu-value', text: appState.privateMode ? 'On · local GPU only' : 'Off' }),
+  );
+
+  const commandRows = listSlashCommands({ menu: true })
+    .filter((c) => !MENU_COVERED_COMMANDS.has(c.cmd))
+    .map((c) => h('button', {
+      class: 'composer-menu-row command',
+      type: 'button',
+      role: 'menuitem',
+      'data-menu-command': c.cmd,
+      title: c.desc,
+      onclick: pick(() => c.run()),
+    },
+      h('code', { text: c.cmd }),
+      h('span', { class: 'composer-menu-label', text: c.label }),
+    ));
+
+  return h('div', { class: 'composer-menu', role: 'menu', 'aria-label': 'Chat options and commands', 'data-composer-menu-panel': 'true' },
+    section('Neon', neonRow),
+    section('Mode', modeRow),
+    section('Engine', engineRows),
+    section('Output', voiceRow, privateRow),
+    section('Commands', commandRows),
+  );
+}
+
 function addSampleAttachment({ simulateError = false } = {}) {
   if (live) { live.pickDesktopFiles(); return; }
   if (simulateError) {
@@ -3554,12 +3697,18 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
   const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking' || Boolean(live?.running());
   const isInterruptible = isBusy || appState.neonState === 'speaking' || appState.liveTalk;
 
+  const menuMode = composerMenuMode(phone);
+  // With the ⋯ menu, the box says that "/" lists the commands (unless the line already does).
+  const hintedPlaceholder = menuMode && placeholder && !placeholder.includes('/')
+    ? `${placeholder.replace(/…$/, '')}… (type / for commands)`
+    : placeholder;
+
   const ta = h('textarea', {
     class: 'composer-input',
     rows: '1',
     placeholder: appState.dictating
       ? 'Dictating into draft… (edit freely before sending)'
-      : placeholder,
+      : hintedPlaceholder,
     onfocus: () => { if (onFocusInput) onFocusInput(true); },
     oninput: (e) => {
       autoResizeTextarea(e.target);
@@ -3574,6 +3723,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       const shouldOpenSlash = val.startsWith('/') && !val.includes(' ');
       if (shouldOpenSlash !== appState.slashMenuOpen || (shouldOpenSlash && appState.slashQuery !== val)) {
         appState.slashMenuOpen = shouldOpenSlash;
+        if (shouldOpenSlash) appState.composerMenuOpen = false;
         appState.slashQuery = val.toLowerCase();
         renderApp();
         const freshTa = document.querySelector('.composer-input');
@@ -3644,7 +3794,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
 
   const slashMenu = appState.slashMenuOpen
     ? h('div', { class: 'composer-slash-menu', role: 'menu', 'data-slash-menu': 'true' },
-        SLASH_COMMANDS.filter((c) => !appState.slashQuery || c.cmd.startsWith(appState.slashQuery)).map((c) =>
+        listSlashCommands({ menu: menuMode }).filter((c) => !appState.slashQuery || c.cmd.startsWith(appState.slashQuery)).map((c) =>
           h('button', {
             class: 'composer-slash-item',
             type: 'button',
@@ -3764,7 +3914,33 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
     );
   });
 
-  const auxGroup = h('div', { class: `composer-aux ${compact ? 'compact' : ''}`.trim() },
+  const auxGroup = menuMode ? h('div', { class: `composer-aux ${compact ? 'compact' : ''}`.trim() },
+    h('button', {
+      class: 'composer-aux-btn icon',
+      type: 'button',
+      'data-composer-attach': 'true',
+      title: 'Attach a file or screenshot',
+      'aria-label': 'Attach file',
+      onclick: () => addSampleAttachment(),
+    }, h('span', { class: 'composer-clip-ico', 'aria-hidden': 'true' })),
+    h('button', {
+      class: `composer-aux-btn icon composer-menu-btn ${appState.composerMenuOpen ? 'open' : ''} ${composerMenuHasNonDefault() ? 'flagged' : ''}`.trim(),
+      type: 'button',
+      'data-composer-menu': 'true',
+      'aria-haspopup': 'menu',
+      'aria-expanded': appState.composerMenuOpen ? 'true' : 'false',
+      'aria-label': 'Chat options and commands',
+      title: `Options and commands — ${composerMenuSummary()}`,
+      onclick: () => {
+        appState.composerMenuOpen = !appState.composerMenuOpen;
+        appState.slashMenuOpen = false;
+        renderApp();
+      },
+    },
+      h('span', { class: 'composer-dots-ico', 'aria-hidden': 'true' }),
+      composerMenuHasNonDefault() ? h('span', { class: 'composer-menu-flag', 'aria-hidden': 'true' }) : null,
+    ),
+  ) : h('div', { class: `composer-aux ${compact ? 'compact' : ''}`.trim() },
     h('button', {
       class: 'composer-aux-btn',
       type: 'button',
@@ -3867,6 +4043,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
   },
     h('div', { class: 'composer-drop-hint', 'aria-hidden': 'true', text: 'Drop images, logs, or docs to attach' }),
     slashMenu,
+    menuMode && appState.composerMenuOpen ? buildComposerMenu() : null,
     metaStripItems.length ? h('div', { class: 'composer-meta-strip' }, metaStripItems) : null,
     h('div', { class: `composer-field ${appState.dictating ? 'dictating' : ''} ${appState.privateMode ? 'private' : ''}`.trim(), 'data-composer-field': 'true' },
       h('div', { class: 'composer-input-wrap' },
@@ -3949,7 +4126,7 @@ function buildAmbientWhisperDock({ isSubPage = false, presenceMode = getPresence
       'data-world-surface': 'whisper-pill',
       'data-world-radius': '24',
     },
-      buildNeonToggle(),
+      composerMenuMode() ? null : buildNeonToggle(),
       buildComposerField({
         placeholder: isVoiceMode
           ? 'Ask Neon or type /…'
@@ -5211,6 +5388,10 @@ function renderApp() {
   shell.dataset.scheme = 'ambient';
   shell.dataset.neonState = appState.neonState;
 
+  // Read the page as the person left it before anything new is built. Reply cards are cached nodes that move into
+  // the new feed while it is built, which empties the old feed and clamps its scroll position upward; reading it
+  // afterwards made the view creep further up the conversation with every message that arrived.
+  const keptView = live ? captureLiveView() : null;
   const rendered = appState.device === 'mobile' ? renderAmbientMobile() : renderAmbientDesktop();
 
   const extras = [...(rendered.extras || [])];
@@ -5234,12 +5415,13 @@ function renderApp() {
   if (mobThreadSheet) extras.push(mobThreadSheet);
   const mobTermCapture = Beta.buildMobileTerminalCaptureSheet(getBetaCtx());
   if (mobTermCapture) extras.push(mobTermCapture);
-  const keptView = live ? captureLiveView() : null;
   shell.replaceChildren(rendered.root, ...extras);
-  if (keptView) restoreLiveView(keptView);
   // The box is rebuilt at one line on every render, so a multi-line draft would show as a single
-  // clipped line (pasting a screenshot, a reply arriving) until the next keystroke. Grow it back.
+  // clipped line (pasting a screenshot, a reply arriving) until the next keystroke. Grow it back
+  // before the feed is pinned: a taller box shrinks the feed, and pinning first left the newest
+  // message partly hidden under it.
   document.querySelectorAll('.composer-input').forEach((el) => { if (el.value) autoResizeTextarea(el); });
+  if (keptView) restoreLiveView(keptView);
 
   // Mount the single shared 3D WebGL canvas into the active Ambient world layer
   if (rendered.mountInfo) {
@@ -5259,6 +5441,30 @@ function renderApp() {
 // the cursor in the compose box and the place in the conversation.
 let liveFeedThread = null;
 let liveProjFeedKey = null;
+
+// Whether each feed is "on the present" is decided by what the reader did, not by measuring the gap after a redraw:
+// a redraw (a taller message box, a card opening, a late image) can change the gap without the reader moving, and
+// judging by the gap let one such change leave the feed behind for every message after it.
+const feedPin = { chat: true, proj: true };
+const feedLastTop = new WeakMap();
+const PINNED_WITHIN_PX = 48;
+function feedPinKey(el) {
+  if (el.matches?.('.chat-feed, .mob-chat-feed')) return 'chat';
+  if (el.matches?.('.proj-chat-feed')) return 'proj';
+  return null;
+}
+document.addEventListener('scroll', (e) => {
+  const el = e.target;
+  if (!(el instanceof Element) || !el.isConnected) return;
+  const key = feedPinKey(el);
+  if (!key) return;
+  const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+  const prev = feedLastTop.get(el);
+  feedLastTop.set(el, el.scrollTop);
+  if (gap <= PINNED_WITHIN_PX) feedPin[key] = true;
+  else if (prev !== undefined && el.scrollTop < prev) feedPin[key] = false;
+}, true);
+
 function captureLiveView() {
   const view = { thread: appState.activeThread, project: appState.activeProject };
   const ae = document.activeElement;
@@ -5272,9 +5478,9 @@ function captureLiveView() {
     view.keep = { key: ae.dataset.keep, start, end };
   }
   const feed = document.querySelector('.chat-feed, .mob-chat-feed');
-  if (feed) view.feed = { top: feed.scrollTop, nearBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 };
+  if (feed) view.feed = { top: feed.scrollTop };
   const projFeed = document.querySelector('.proj-chat-feed');
-  if (projFeed) view.projFeed = { top: projFeed.scrollTop, nearBottom: projFeed.scrollHeight - projFeed.scrollTop - projFeed.clientHeight < 90 };
+  if (projFeed) view.projFeed = { top: projFeed.scrollTop };
   return view;
 }
 
@@ -5304,14 +5510,16 @@ function restoreLiveView(view) {
   const feed = document.querySelector('.chat-feed, .mob-chat-feed');
   if (feed) {
     const fresh = !view.feed || liveFeedThread !== appState.activeThread;
-    feed.scrollTop = fresh || view.feed.nearBottom ? feed.scrollHeight : view.feed.top;
+    if (fresh) feedPin.chat = true;
+    feed.scrollTop = feedPin.chat ? feed.scrollHeight : view.feed.top;
     liveFeedThread = appState.activeThread;
   }
   const projFeed = document.querySelector('.proj-chat-feed');
   if (projFeed) {
     const key = appState.device === 'mobile' ? `${appState.activeProject}:${appState.projectTab}` : `${appState.activeProject}`;
     const fresh = !view.projFeed || liveProjFeedKey !== key;
-    projFeed.scrollTop = fresh || view.projFeed.nearBottom ? projFeed.scrollHeight : view.projFeed.top;
+    if (fresh) feedPin.proj = true;
+    projFeed.scrollTop = feedPin.proj ? projFeed.scrollHeight : view.projFeed.top;
     liveProjFeedKey = key;
   }
 }
@@ -5572,6 +5780,9 @@ function init() {
         renderApp();
       } else if (appState.shortcutSheetOpen) {
         closeShortcutSheet();
+      } else if (appState.composerMenuOpen) {
+        appState.composerMenuOpen = false;
+        renderApp();
       } else if (appState.slashMenuOpen) {
         appState.slashMenuOpen = false;
         renderApp();

@@ -508,3 +508,136 @@ body.ambient-live [data-preview-firstrun] { display: none !important; }
   .ambient-bar-page { display: none; }
   .ambient-brand-mark span { display: initial; }
 }
+
+/* The ⋯ options menu in the message box (desktop and tablet): attach and ⋯ share one icon-button look, and the menu opens upward
+   from the right end of the box. Phone and the sandbox never render these. */
+.composer-aux-btn.icon {
+  position: relative;
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.composer-aux-btn.icon.open {
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--border-hi);
+}
+/* A paperclip, drawn from currentColor the way the mic is (a mask, so it follows hover and theme colours). */
+.composer-clip-ico {
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--clip-mask) center / contain no-repeat;
+  mask: var(--clip-mask) center / contain no-repeat;
+  --clip-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48'/></svg>");
+}
+/* Three dots in a row. */
+.composer-dots-ico {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -6px 0 currentColor, 6px 0 currentColor;
+}
+/* Something in the menu is not at its default (Private on, a named engine, voice muted). */
+.composer-menu-flag {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mood-1, #7c9cff);
+  box-shadow: 0 0 0 1.5px rgba(12, 17, 30, 0.96);
+}
+
+.composer-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 45;
+  width: min(272px, 100%);
+  max-height: min(72vh, 520px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(12, 17, 30, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 16px 36px -12px rgba(0, 0, 0, 0.85);
+}
+.composer-menu-section { display: flex; flex-direction: column; gap: 1px; }
+.composer-menu-section + .composer-menu-section {
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.composer-menu-title {
+  padding: 2px 9px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.composer-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.composer-menu-row:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.composer-menu-row:focus-visible,
+.composer-menu-seg-btn:focus-visible { outline: 2px solid var(--mood-1, #7c9cff); outline-offset: -2px; }
+.composer-menu-row.off,
+.composer-menu-row:disabled { opacity: 0.45; cursor: not-allowed; }
+.composer-menu-row.on .composer-menu-label { font-weight: 700; }
+.composer-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-menu-value { flex: none; color: var(--muted); font-size: 0.71rem; }
+.composer-menu-row.on .composer-menu-value { color: var(--mood-1, #7c9cff); }
+.composer-menu-row.muted .composer-menu-value { color: var(--need); }
+.composer-menu-check { flex: none; width: 12px; color: var(--mood-1, #7c9cff); font-size: 0.72rem; text-align: center; }
+.composer-menu-row.command code {
+  flex: none;
+  min-width: 52px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--mood-1, #7c9cff);
+}
+.composer-menu-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.composer-menu-seg-btn {
+  flex: 1;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.composer-menu-seg-btn:hover { color: var(--fg); }
+.composer-menu-seg-btn.on {
+  color: #fff;
+  background: color-mix(in srgb, var(--mood-2) 30%, rgba(20, 14, 34, 0.9));
+}

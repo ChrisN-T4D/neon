@@ -2859,6 +2859,24 @@ export function runCompactContext(ctx) {
   renderApp();
 }
 
+// Plan-First / Build and the engine choice are set from the controls bar and from the composer's ⋯ menu,
+// so both go through these two.
+export function setChatMode(ctx, mode) {
+  const { appState, pushToast, renderApp } = ctx;
+  appState.chatMode = mode;
+  if (mode === 'plan') pushToast({ text: 'Plan-First mode active.', kind: 'info', durationMs: 2200 });
+  else pushToast({ text: 'Build mode active — Neon executes directly.', kind: 'run', durationMs: 2200 });
+  renderApp();
+}
+
+export function setChatEngine(ctx, engineId) {
+  const { appState, pushToast, renderApp } = ctx;
+  appState.selectedEngine = engineId;
+  appState.privateMode = engineId === 'local';
+  pushToast({ text: `Engine switched to ${getEngineMeta(engineId).label}.`, kind: 'info', durationMs: 2600 });
+  renderApp();
+}
+
 export function buildChatControlsBar(ctx, { mobile = false } = {}) {
   const { h, appState, pushToast, renderApp } = ctx;
   const pct = appState.contextPct;
@@ -2874,11 +2892,7 @@ export function buildChatControlsBar(ctx, { mobile = false } = {}) {
         'data-chat-mode': 'plan',
         title: 'Plan-First: propose steps and confirm before edits',
         text: 'Plan-First',
-        onclick: () => {
-          appState.chatMode = 'plan';
-          pushToast({ text: 'Plan-First mode active.', kind: 'info', durationMs: 2200 });
-          renderApp();
-        },
+        onclick: () => setChatMode(ctx, 'plan'),
       }),
       h('button', {
         class: `chat-mode-btn ${appState.chatMode === 'build' ? 'on' : ''}`.trim(),
@@ -2886,11 +2900,7 @@ export function buildChatControlsBar(ctx, { mobile = false } = {}) {
         'data-chat-mode': 'build',
         title: 'Build mode: execute changes directly',
         text: 'Build',
-        onclick: () => {
-          appState.chatMode = 'build';
-          pushToast({ text: 'Build mode active — Neon executes directly.', kind: 'run', durationMs: 2200 });
-          renderApp();
-        },
+        onclick: () => setChatMode(ctx, 'build'),
       }),
     ),
     // Engine picker
@@ -2898,14 +2908,7 @@ export function buildChatControlsBar(ctx, { mobile = false } = {}) {
       class: 'chat-engine-select',
       'aria-label': 'Chat engine',
       'data-engine-picker': 'true',
-      onchange: (e) => {
-        const val = e.target.value;
-        appState.selectedEngine = val;
-        appState.privateMode = val === 'local';
-        const meta = getEngineMeta(val);
-        pushToast({ text: `Engine switched to ${meta.label}.`, kind: 'info', durationMs: 2600 });
-        renderApp();
-      },
+      onchange: (e) => setChatEngine(ctx, e.target.value),
     },
       ENGINE_OPTIONS.map((eng) =>
         h('option', {
