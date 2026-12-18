@@ -864,7 +864,7 @@ export function buildAccountIdentityChip(ctx, { mobile = false } = {}) {
       class: `account-identity-chip ${appState.accountMenuOpen ? 'on' : ''}`.trim(),
       type: 'button',
       'data-account-chip': 'true',
-      title: `${user.name} (${user.email}) · ${user.provider}`,
+      title: `${user.name}${user.email ? ` (${user.email})` : ''}${user.provider ? ` · ${user.provider}` : ''}`,
       onclick: (e) => {
         e.stopPropagation();
         appState.accountMenuOpen = !appState.accountMenuOpen;
@@ -880,8 +880,10 @@ export function buildAccountIdentityChip(ctx, { mobile = false } = {}) {
             h('span', { class: 'account-avatar lg', text: user.initials }),
             h('div', null,
               h('div', { class: 'account-pop-name', text: user.name }),
-              h('div', { class: 'account-pop-sub', text: `${user.email} · ${user.provider}` }),
-              h('div', { class: 'account-pop-sub', text: user.sessionAge }),
+              [user.email, user.provider].filter(Boolean).length
+                ? h('div', { class: 'account-pop-sub', text: [user.email, user.provider].filter(Boolean).join(' · ') })
+                : null,
+              user.sessionAge ? h('div', { class: 'account-pop-sub', text: user.sessionAge }) : null,
             ),
           ),
           h('button', {
@@ -929,12 +931,16 @@ export function buildAccountIdentityChip(ctx, { mobile = false } = {}) {
               else renderApp();
             },
           }),
+          window.NEON_AMBIENT_LIVE
+            ? h('a', { class: 'account-pop-item', href: '/classic', 'data-classic-link': 'true', text: '↩ Classic view' })
+            : null,
           h('button', {
             class: 'account-pop-item danger',
             type: 'button',
             'data-signout-btn': 'true',
             text: '⎋ Sign out',
             onclick: () => {
+              if (window.NEON_AMBIENT_LIVE) { location.href = '/auth/logout'; return; } // a real sign-out; the demo one only opens the sample dialog
               appState.accountMenuOpen = false;
               appState.signedOut = true;
               logActivity(appState, { kind: 'system', title: 'Signed out', detail: 'Authelia session cleared' });

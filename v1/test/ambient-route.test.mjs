@@ -12,6 +12,7 @@ import {
 import {
   pctOf, describeLab, buildNeeds, buildToday, buildRunning, summaryLine, buildGoals,
 } from '../web/ui/ambient/live-home.js';
+import { classicHashTarget } from '../web/ui/ambient/live-links.js';
 import {
   parseUiConfig, safeHttpUrl, terminalHosts, previewTargets, genOfficeTabs, clipInset, frameSpec, MOCKUP_FILES,
 } from '../web/ui/ambient/live-workbench.js';
@@ -28,7 +29,7 @@ function mkTempConfig() {
   return { dir, cfg, data };
 }
 
-test('opt-in /ambient route serves live Ambient UI while / keeps classic shell and /mockups stays sandbox', async () => {
+test('/ serves the live Ambient UI, /classic and /?bare=1 keep the classic shell, /ambient stays an alias and /mockups stays sandbox', async () => {
   const { dir, cfg, data } = mkTempConfig();
   const app = createNeonApp({ configDir: cfg, dataDir: data, port: 0, host: '127.0.0.1' });
   await app.start();
@@ -53,15 +54,27 @@ test('opt-in /ambient route serves live Ambient UI while / keeps classic shell a
     assert.equal(liveHomeJs.status, 200);
     const liveWorkbenchJs = await fetch(`${base}/ambient/live-workbench.js`);
     assert.equal(liveWorkbenchJs.status, 200);
+    const liveLinksJs = await fetch(`${base}/ambient/live-links.js`);
+    assert.equal(liveLinksJs.status, 200);
     const liveCss = await fetch(`${base}/ambient/live.css`);
     assert.equal(liveCss.status, 200);
 
-    // Classic shell at / remains untouched
-    const rootRes = await fetch(`${base}/`);
-    assert.equal(rootRes.status, 200);
-    const rootHtml = await rootRes.text();
-    assert.doesNotMatch(rootHtml, /NEON_AMBIENT_LIVE/);
-    assert.match(rootHtml, /\/v1-controls\.js/);
+    // Ambient is the default at / (and /index.html)
+    for (const p of ['/', '/index.html', '/?x=1#/chat']) {
+      const rootRes = await fetch(`${base}${p}`);
+      assert.equal(rootRes.status, 200, `${p} should return 200`);
+      const rootHtml = await rootRes.text();
+      assert.match(rootHtml, /window\.NEON_AMBIENT_LIVE\s*=\s*true/, `${p} should be the Ambient UI`);
+    }
+
+    // The classic shell is the way back at /classic, and the tray's bare chat window (/?bare=1) keeps it
+    for (const p of ['/classic', '/classic/', '/?bare=1']) {
+      const classicRes = await fetch(`${base}${p}`);
+      assert.equal(classicRes.status, 200, `${p} should return 200`);
+      const classicHtml = await classicRes.text();
+      assert.doesNotMatch(classicHtml, /NEON_AMBIENT_LIVE/, `${p} should be the classic shell`);
+      assert.match(classicHtml, /\/v1-controls\.js/, `${p} should keep the injected controls`);
+    }
 
     // Sandbox mockup remains untouched
     const mockRes = await fetch(`${base}/mockups/ui-schemes.html`);
@@ -363,4 +376,25 @@ test('Ambient live-home goals come from project plans: building first, done left
   // The list is capped.
   const many = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, name: `P${i}`, planSummary: { title: `T${i}`, status: 'building', stepsDone: 0, stepsTotal: 1 } }));
   assert.equal(buildGoals(many).length, 8);
+});
+
+test('Ambient live-links maps classic hash routes onto Ambient pages and ignores everything else', () => {
+  assert.deepEqual(classicHashTarget('#/home'), { page: 'home' });
+  assert.deepEqual(classicHashTarget('#/chat'), { page: 'chat' });
+  assert.deepEqual(classicHashTarget('#/projects'), { page: 'projects' });
+  assert.deepEqual(classicHashTarget('#/projects?p=neon'), { page: 'projects', project: 'neon' });
+  assert.deepEqual(classicHashTarget('#/Projects?p=my.proj_2-b'), { page: 'projects', project: 'my.proj_2-b' });
+  assert.deepEqual(classicHashTarget('#/plans'), { page: 'projects' });
+  assert.deepEqual(classicHashTarget('#/code'), { page: 'projects' }, 'the retired Job Board lands on Projects');
+  assert.deepEqual(classicHashTarget('#/write?doc=a&ws=grade'), { page: 'workbench', tool: 'genoffice' });
+  assert.deepEqual(classicHashTarget('#/office'), { page: 'workbench', tool: 'genoffice' });
+  assert.deepEqual(classicHashTarget('#/money'), { page: 'workbench', tool: 'money' });
+  assert.deepEqual(classicHashTarget('#/coding'), { page: 'workbench', tool: 'terminal' });
+  assert.deepEqual(classicHashTarget('#/mockup'), { page: 'workbench', tool: 'mockups' });
+  // a project id that could break out of a selector or path is dropped, the page still opens
+  assert.deepEqual(classicHashTarget('#/projects?p=../etc'), { page: 'projects' });
+  assert.deepEqual(classicHashTarget('#/projects?p=' + 'a'.repeat(81)), { page: 'projects' });
+  for (const bad of ['', '#', '#/', '#/nope', '#chat', '#/chat/extra', null, undefined, '#/__proto__', '#/constructor']) {
+    assert.equal(classicHashTarget(bad), null, `${String(bad)} should not match`);
+  }
 });

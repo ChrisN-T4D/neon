@@ -964,26 +964,34 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         return;
       }
 
-      // Neon 1.0 surgical UI overrides on top of the shared ../app/web/ frontend
-      if ((pathname === '/' || pathname === '/index.html') && method === 'GET') {
+      // The Ambient UI (web/ui/ambient/index.html) is the default page. The classic shell (web/ui/index.html) stays
+      // at /classic as the way back, and /?bare=1 keeps serving it because the desktop tray's chat window is built on it.
+      const sendClassicShell = () => {
         const htmlPath = path.join(REAL_NEON_WEB, 'index.html');
-        if (fs.existsSync(htmlPath)) {
-          let html = fs.readFileSync(htmlPath, 'utf8');
-          html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n<script src="/voice-control.js"></script>\n<script src="/voice-stt.js"></script>\n</body>');
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(html);
-          return;
-        }
-      }
-
-      // Opt-in Ambient UI route (/ambient and /ambient/ serve web/ui/ambient/index.html; / stays untouched)
-      if ((pathname === '/ambient' || pathname === '/ambient/') && method === 'GET') {
+        if (!fs.existsSync(htmlPath)) return false;
+        let html = fs.readFileSync(htmlPath, 'utf8');
+        html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n<script src="/voice-control.js"></script>\n<script src="/voice-stt.js"></script>\n</body>');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(html);
+        return true;
+      };
+      const sendAmbientShell = () => {
         const htmlPath = path.join(REAL_NEON_WEB, 'ambient', 'index.html');
-        if (fs.existsSync(htmlPath)) {
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-          fs.createReadStream(htmlPath).pipe(res);
-          return;
-        }
+        if (!fs.existsSync(htmlPath)) return false;
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(htmlPath).pipe(res);
+        return true;
+      };
+      if ((pathname === '/' || pathname === '/index.html') && method === 'GET') {
+        const bare = urlObj.searchParams.get('bare') === '1';
+        if (!bare && sendAmbientShell()) return;
+        if (sendClassicShell()) return;
+      }
+      if ((pathname === '/classic' || pathname === '/classic/') && method === 'GET' && sendClassicShell()) {
+        return;
+      }
+      if ((pathname === '/ambient' || pathname === '/ambient/') && method === 'GET' && sendAmbientShell()) {
+        return;
       }
 
       if (pathname === '/settings.js' && method === 'GET') {

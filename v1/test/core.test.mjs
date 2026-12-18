@@ -191,9 +191,16 @@ test('HTTP Server serves UI, Projects API, and built-in /mcp/core tools/list', a
   const base = `http://127.0.0.1:${addr.port}`;
 
   try {
+    // `/` is the Ambient UI; the classic shell (with the v1 controls script) stays at `/classic`.
     const uiRes = await fetch(`${base}/`);
     assert.equal(uiRes.status, 200);
-    const html = await uiRes.text();
+    const ambientHtml = await uiRes.text();
+    assert.match(ambientHtml, /<title>Neon<\/title>/);
+    assert.match(ambientHtml, /NEON_AMBIENT_LIVE/);
+
+    const classicRes = await fetch(`${base}/classic`);
+    assert.equal(classicRes.status, 200);
+    const html = await classicRes.text();
     assert.match(html, /<title>Neon<\/title>/);
     assert.match(html, /v1-controls\.js/);
 

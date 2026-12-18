@@ -780,7 +780,25 @@ export function createSettingsAdapter(deps) {
             note('Applies on the next turn. No restart.'))));
     }
 
-    return { enginesTab, devicesTab, memoryTab, mcpsTab, tokensTab, schedulesTab, soulCard };
+    // Who is signed in, the way back to the classic shell, and Sign out. It does not read the server, so it is
+    // there on a phone (no account chip) and when the devices list cannot load.
+    function accountCard() {
+      const id = appState.userIdentity || {};
+      return card('Account', id.name ? pill(id.name, 'accent') : null,
+        id.email && id.email !== id.name ? row({ title: 'Signed in as', sub: id.email }) : null,
+        row({
+          title: 'Classic view',
+          sub: 'The earlier Neon layout, kept as the way back.',
+          right: h('a', { class: 'u-btn sm', href: '/classic', 'data-classic-link': 'true', text: 'Open' }),
+        }),
+        row({
+          title: 'Sign out',
+          sub: 'Ends this browser session.',
+          right: btn('Sign out', () => { location.href = '/auth/logout'; }, { cls: 'need', attrs: { 'data-signout': 'true' } }),
+        }));
+    }
+
+    return { enginesTab, devicesTab, memoryTab, mcpsTab, tokensTab, schedulesTab, soulCard, accountCard };
   }
 
   // Called by the Beta settings builder for every tab except the soul tab's local controls.
@@ -788,7 +806,11 @@ export function createSettingsAdapter(deps) {
     const v = makeViews(ctx);
     switch (tabId) {
       case 'engines': return v.enginesTab();
-      case 'devices': return v.devicesTab();
+      case 'devices': {
+        const stack = v.devicesTab();
+        stack.prepend(v.accountCard());
+        return stack;
+      }
       case 'memory': return v.memoryTab();
       case 'mcps': return v.mcpsTab();
       case 'tokens': return v.tokensTab();

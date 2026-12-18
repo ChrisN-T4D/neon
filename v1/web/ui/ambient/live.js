@@ -12,6 +12,7 @@ import { createProjectsAdapter } from './live-projects.js';
 import { createSettingsAdapter } from './live-settings.js';
 import { createHomeAdapter } from './live-home.js';
 import { createWorkbenchAdapter } from './live-workbench.js';
+import { classicHashTarget } from './live-links.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -1495,13 +1496,47 @@ export function attach(ctx) {
     }, 30_000);
   }
 
+  // Who is signed in. Without this the account chip would show the sample identity.
+  async function loadIdentity() {
+    appState.userIdentity = { name: 'You', email: '', initials: 'Y', provider: location.host, sessionAge: '' };
+    try {
+      const me = await api('/auth/me');
+      const name = String(me?.name || me?.user || '').trim();
+      if (!name) return;
+      appState.userIdentity = {
+        name,
+        email: String(me?.user || ''),
+        initials: name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || name[0].toUpperCase(),
+        provider: location.host,
+        sessionAge: '',
+      };
+      renderApp();
+    } catch { /* the neutral "You" stays */ }
+  }
+
+  // Links from the classic shell (#/chat, #/projects?p=<id>, #/write ...) land on the matching Ambient page once, then the hash is cleared.
+  function applyClassicHash() {
+    const target = classicHashTarget(location.hash);
+    if (!target) return;
+    if (target.tool) appState.activeWorkbench = target.tool;
+    if (target.project && appState.projects?.some((p) => p.id === target.project)) {
+      appState.activeProject = target.project;
+      projects.loadProject(target.project, { silent: true });
+    }
+    setPage(target.page);
+    try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch { /* keep the hash */ }
+  }
+
   // Hand the first view an empty-but-valid thread right away: the Chat page needs one thread to exist.
   listenServerEvents();
-  projects.boot();
   settings.boot();
   home.boot();
   workbench.boot();
-  boot();
+  loadIdentity();
+  Promise.allSettled([projects.boot(), boot()]).then(() => {
+    applyClassicHash();
+    window.addEventListener('hashchange', applyClassicHash);
+  });
 
   return {
     send,

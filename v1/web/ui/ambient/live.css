@@ -334,3 +334,7 @@ body.ambient-live .live-dev-row {
 }
 body.ambient-live button.live-dev-row { cursor: pointer; }
 body.ambient-live .live-dev-sub { font-size: 0.74rem; color: var(--muted); }
+
+/* Account menu: the classic-shell link is an anchor styled like the other items; the first-run preview is a demo item. */
+body.ambient-live a.account-pop-item { display: block; box-sizing: border-box; text-decoration: none; }
+body.ambient-live [data-preview-firstrun] { display: none !important; }
