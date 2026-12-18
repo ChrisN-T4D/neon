@@ -1036,6 +1036,9 @@ function buildSettingsTabContent(ctx, tabId, { mobile = false } = {}) {
   } = ctx;
   const sd = appState.settingsData;
 
+  // Live mode: every tab but the soul one is built from the real server data (see ambient/live-settings.js).
+  if (ctx.live?.settings && tabId !== 'soul') return ctx.live.settings.buildTab(ctx, tabId);
+
   if (tabId === 'engines') {
     return h('div', { class: 'settings-pane-stack' },
       h('div', { class: 'settings-subcard' },
@@ -1365,7 +1368,9 @@ function buildSettingsTabContent(ctx, tabId, { mobile = false } = {}) {
   const reducedNow = appState.reducedMotionOverride !== null
     ? appState.reducedMotionOverride
     : ctx.stage.reducedMotion;
+  const liveSettings = ctx.live?.settings || null;
   return h('div', { class: 'settings-pane-stack' },
+    liveSettings ? liveSettings.buildSoulCard(ctx) : null,
     h('div', { class: 'settings-subcard' },
       h('div', { class: 'settings-subhead' },
         h('strong', { text: 'Soul, Voice & Default Mode' }),
@@ -1374,7 +1379,7 @@ function buildSettingsTabContent(ctx, tabId, { mobile = false } = {}) {
       h('div', { class: 'u-row clickable', onclick: (e) => cycleVoiceRoute(e.currentTarget) },
         h('div', { class: 'u-row-main' },
           h('div', { class: 'u-row-title', text: 'Spoken Replies Route' }),
-          h('div', { class: 'u-row-sub', text: `ElevenLabs v4 Turbo · ${appState.voiceMode} · 250 wpm pacer` }),
+          h('div', { class: 'u-row-sub', text: liveSettings ? `Spoken replies · ${appState.voiceMode}` : `ElevenLabs v4 Turbo · ${appState.voiceMode} · 250 wpm pacer` }),
         ),
         h('span', { class: `u-pill ${appState.voiceMode === 'Muted' ? 'paused' : 'run'}`, text: appState.voiceMode }),
       ),
@@ -1453,7 +1458,7 @@ function buildSettingsTabContent(ctx, tabId, { mobile = false } = {}) {
         }),
       ),
     ),
-    mobile
+    mobile && !liveSettings
       ? h('div', { class: 'settings-subcard' },
           h('div', { class: 'settings-subhead' },
             h('strong', { text: `Account · ${appState.userIdentity.email}` }),

@@ -5130,6 +5130,13 @@ function captureLiveView() {
   const ae = document.activeElement;
   if (ae && ae.classList?.contains('composer-input')) view.composer = { start: ae.selectionStart, end: ae.selectionEnd };
   else if (ae && ae.hasAttribute?.('data-proj-chat-input')) view.projInput = { pid: ae.dataset.projChatInput, start: ae.selectionStart, end: ae.selectionEnd };
+  else if (ae && ae.hasAttribute?.('data-keep')) {
+    // Selects and number fields refuse selection ranges, so read them defensively.
+    let start = null;
+    let end = null;
+    try { start = ae.selectionStart; end = ae.selectionEnd; } catch { /* not a text field */ }
+    view.keep = { key: ae.dataset.keep, start, end };
+  }
   const feed = document.querySelector('.chat-feed, .mob-chat-feed');
   if (feed) view.feed = { top: feed.scrollTop, nearBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 };
   const projFeed = document.querySelector('.proj-chat-feed');
@@ -5149,6 +5156,15 @@ function restoreLiveView(view) {
     if (inp && inp.dataset.projChatInput === view.projInput.pid && document.activeElement !== inp) {
       inp.focus({ preventScroll: true });
       try { inp.setSelectionRange(view.projInput.start, view.projInput.end); } catch { /* not a text field */ }
+    }
+  } else if (view.keep) {
+    // Settings fields carry data-keep="<key>"; the drafts themselves live in the adapter, only focus is restored here.
+    const el = Array.from(document.querySelectorAll('[data-keep]')).find((n) => n.dataset.keep === view.keep.key);
+    if (el && document.activeElement !== el) {
+      el.focus({ preventScroll: true });
+      if (view.keep.start != null) {
+        try { el.setSelectionRange(view.keep.start, view.keep.end); } catch { /* not a text field */ }
+      }
     }
   }
   const feed = document.querySelector('.chat-feed, .mob-chat-feed');

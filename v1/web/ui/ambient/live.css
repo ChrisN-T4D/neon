@@ -231,3 +231,48 @@ body.ambient-live .live-job-summary {
   flex-direction: column;
   gap: 4px;
 }
+
+/* ---- Phase 3: live Settings (engines, devices, memory, MCPs, tokens, schedules, soul) ---- */
+body.ambient-live .live-set-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+body.ambient-live .live-set-block:first-of-type { border-top: 0; }
+body.ambient-live .live-set-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+body.ambient-live .live-set-controls.tight { gap: 4px; flex-wrap: nowrap; }
+body.ambient-live .live-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border, rgba(255, 255, 255, 0.1));
+}
+body.ambient-live .live-form .beta-input { width: 100%; box-sizing: border-box; }
+body.ambient-live .live-note {
+  margin: 2px 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+body.ambient-live .live-note.err { color: #ffb3bc; }
+body.ambient-live .live-select { max-width: 100%; min-width: 0; }
+body.ambient-live .live-wrap { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+body.ambient-live .live-rotate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #7ad7ff) 40%, transparent);
+  background: color-mix(in srgb, var(--accent, #7ad7ff) 7%, transparent);
+}

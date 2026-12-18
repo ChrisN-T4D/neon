@@ -9,6 +9,7 @@
 // Remaining pages keep their sample data and say so (see markSample).
 
 import { createProjectsAdapter } from './live-projects.js';
+import { createSettingsAdapter } from './live-settings.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -150,9 +151,9 @@ export function attach(ctx) {
   }
 
   // ---------------------------------------------------------------- sample data
-  // Chat and Projects are live. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
+  // Chat, Projects and Settings are live. Pages that still show sample data say so, so a made-up number is never mistaken for a real one.
   function markSample() {
-    const livePages = new Set(['chat', 'projects']);
+    const livePages = new Set(['chat', 'projects', 'settings']);
     document.body.dataset.liveSample = livePages.has(appState.page) ? 'no' : 'yes';
   }
 
@@ -1324,6 +1325,36 @@ export function attach(ctx) {
     isProjectConvRunning: (pid) => Boolean(convs.get(`proj-${pid}`)?.running),
   });
 
+  // A fresh chat that is private (local model only) from its first message. The Settings rotate walkthrough uses it.
+  async function startLocalChat(title, text) {
+    try {
+      const made = await api('/chat/conversations', { method: 'POST', body: {} });
+      const conv = made.conversation;
+      if (!conv?.id) throw new Error('The server did not return a chat id.');
+      await api(`/api/sessions/${encodeURIComponent(conv.id)}/prefs`, { method: 'POST', body: { localOnly: true } });
+      let c = convs.get(conv.id);
+      if (!c) {
+        c = newConv(conv.id, title || conv.title || 'Local chat', { scopeLabel: 'Chat' });
+        appState.threads.unshift(c.thread);
+      }
+      c.thread.title = title || c.thread.title;
+      await openConv(c);
+      select(c.id);
+      setPage('chat');
+      await sendToConv(c, text, { localOnly: true });
+    } catch (err) { handleError(err, 'Could not start the local chat'); }
+  }
+
+  const settings = createSettingsAdapter({
+    appState,
+    api,
+    handleError,
+    pushToast,
+    renderApp,
+    scheduleRender,
+    startLocalChat,
+  });
+
   async function newChat() {
     try {
       const made = await api('/chat/conversations', { method: 'POST', body: {} });
@@ -1362,6 +1393,7 @@ export function attach(ctx) {
   function onRender() {
     markSample();
     projects.onRender();
+    settings.onRender();
     if (!S.ready) return;
     const c = convs.get(S.active);
     if (appState.activeThread !== S.active && convs.has(appState.activeThread)) {
@@ -1436,6 +1468,7 @@ export function attach(ctx) {
   // Hand the first view an empty-but-valid thread right away: the Chat page needs one thread to exist.
   listenServerEvents();
   projects.boot();
+  settings.boot();
   boot();
 
   return {
@@ -1455,5 +1488,6 @@ export function attach(ctx) {
     cycleVoiceRoute,
     stopVoice,
     projects,
+    settings,
   };
 }
