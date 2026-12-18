@@ -1,3 +1,5 @@
+import { engineDriver, engineCapabilities } from './capabilities.mjs';
+import { createStructuredCliRunner } from './structured-cli.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,9 +17,9 @@ const KNOWN_CLIS = [
   { id: 'claude', binName: 'claude', label: 'Claude Code', driver: 'claude', tier: 'frontier', contextCap: 125000 },
   { id: 'agy', binName: 'agy', label: 'Antigravity', driver: 'agy', tier: 'frontier', contextCap: 125000 },
   { id: 'opencode', binName: 'opencode', label: 'OpenCode (Local)', driver: 'opencode', tier: 'local', contextCap: 48000, model: 'local/default' },
-  { id: 'gemini', binName: 'gemini', label: 'Gemini CLI', driver: 'generic', tier: 'frontier', contextCap: 125000, argsTemplate: ['-p', '{prompt}'] },
-  { id: 'codex', binName: 'codex', label: 'Codex CLI', driver: 'generic', tier: 'frontier', contextCap: 125000, argsTemplate: ['exec', '{prompt}'] },
-  { id: 'qwen', binName: 'qwen', label: 'Qwen Code CLI', driver: 'generic', tier: 'local', contextCap: 48000, argsTemplate: ['-p', '{prompt}'] },
+  { id: 'gemini', binName: 'gemini', label: 'Gemini CLI', driver: 'gemini', tier: 'frontier', contextCap: 125000, argsTemplate: ['-p', '{prompt}'] },
+  { id: 'codex', binName: 'codex', label: 'Codex CLI', driver: 'codex', tier: 'frontier', contextCap: 125000, argsTemplate: ['exec', '{prompt}'] },
+  { id: 'qwen', binName: 'qwen', label: 'Qwen Code CLI', driver: 'qwen', tier: 'local', contextCap: 48000, argsTemplate: ['-p', '{prompt}'] },
 ];
 
 const SEARCH_DIRS = [
@@ -203,7 +205,7 @@ export class EngineRegistry {
     const entry = {
       id,
       label: spec.label || id,
-      driver: spec.driver || (['claude', 'agy', 'opencode'].includes(id) ? id : 'generic'),
+      driver: spec.driver || (['claude', 'agy', 'opencode', 'codex', 'gemini', 'qwen'].includes(id) ? id : 'generic'),
       bin: binPath,
       tier: spec.tier || 'frontier',
       enabled: spec.enabled !== false,
@@ -213,6 +215,7 @@ export class EngineRegistry {
       ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
       ...(spec.argsTemplate ? { argsTemplate: spec.argsTemplate } : {}),
       ...(spec.notes ? { notes: spec.notes } : {}),
+      ...(spec.structuredOutput === false ? { structuredOutput: false } : {}),
     };
     this.engines[id] = entry;
     this.save();
@@ -226,6 +229,7 @@ export class EngineRegistry {
   updateEngine(id, patch = {}) {
     const eng = this.engines[id];
     if (!eng) throw new Error(`Unknown engine: ${id}`);
+    if (typeof patch.structuredOutput === 'boolean') eng.structuredOutput = patch.structuredOutput;
     if (typeof patch.enabled === 'boolean') eng.enabled = patch.enabled;
     // "Approve for me": the runner passes its CLI's skip-permissions flag. createRunner() reads
     // this per run, so a change applies to the next run without a restart.
@@ -282,6 +286,7 @@ export class EngineRegistry {
   list() {
     return Object.values(this.engines).map((spec) => ({
       ...spec,
+      capabilities: engineCapabilities(spec),
       status: this.status[spec.id] || null,
     }));
   }
@@ -299,15 +304,21 @@ export class EngineRegistry {
       bin: resolvedBin,
       baseUrl: spec.baseUrl || this.localModel.baseUrl,
     };
-    switch (spec.driver) {
+    const driver = engineDriver(spec);
+    let runner;
+    switch (driver) {
       case 'claude':
-        return createClaudeRunner(fullSpec);
+        runner = createClaudeRunner(fullSpec); break;
       case 'agy':
-        return createAgyRunner(fullSpec);
+        runner = createAgyRunner(fullSpec); break;
       case 'opencode':
-        return createOpenCodeRunner(fullSpec);
+        runner = createOpenCodeRunner(fullSpec); break;
+      case 'codex': case 'gemini': case 'qwen':
+        runner = createStructuredCliRunner(fullSpec, driver); break;
       default:
-        return createGenericCliRunner(fullSpec);
+        runner = createGenericCliRunner(fullSpec);
     }
+    runner.capabilities = engineCapabilities(spec);
+    return runner;
   }
 }

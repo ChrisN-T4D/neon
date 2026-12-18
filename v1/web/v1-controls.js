@@ -69,6 +69,7 @@
       .n1-combo-btn:hover{border-color:var(--accent)}
       .n1-combo-dot{width:8px;height:8px;border-radius:50%;flex:none}
       .n1-combo-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .n1-combo-voice{display:inline-flex;align-items:center;color:var(--accent);flex:none}
       .n1-combo-chev{color:var(--muted);font-size:.7rem;flex:none}
       .n1-foot-act{min-height:34px;padding:5px 11px;border-radius:99px;font-size:.78rem;white-space:nowrap}
       .n1-foot-act[hidden]{display:none !important}
@@ -87,13 +88,17 @@
       /* Unified Control Popover */
       .n1-pop-backdrop{position:fixed;inset:0;z-index:125;background:rgba(0,0,0,.28)}
       .n1-pop-backdrop[hidden]{display:none}
-      .n1-pop{position:fixed;z-index:126;width:min(330px,calc(100vw - 20px));background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:14px;box-shadow:0 14px 40px rgba(0,0,0,.42);padding:12px;display:flex;flex-direction:column;gap:11px}
+      .n1-pop{position:fixed;z-index:126;width:min(330px,calc(100vw - 20px));max-height:calc(100dvh - 24px);overflow-y:auto;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:14px;box-shadow:0 14px 40px rgba(0,0,0,.42);padding:12px;display:flex;flex-direction:column;gap:11px}
       .n1-pop[hidden]{display:none}
       .n1-pop-sec{display:flex;flex-direction:column;gap:6px}
       .n1-pop-h{font:700 .68rem var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.06em;display:flex;align-items:center;justify-content:space-between}
       .n1-seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:10px;background:var(--panel2);border:1px solid var(--line)}
+      .n1-seg-voice{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:1fr}
       .n1-seg button{min-height:34px;border:0;border-radius:7px;background:transparent;color:var(--muted);font:600 .8rem var(--sans);cursor:pointer;padding:4px 8px}
       .n1-seg button.on{background:var(--accent-soft);color:var(--accent)}
+      .n1-voice-speed-row{display:flex;align-items:center;gap:8px;font-size:.78rem;color:var(--muted)}
+      .n1-voice-speed{flex:1;min-width:80px;accent-color:var(--accent)}
+      .n1-voice-speed-v{font-family:var(--mono);font-size:.72rem;color:var(--muted);min-width:86px;text-align:right}
       .n1-eng-list{display:flex;flex-wrap:wrap;gap:5px}
       .n1-eng-opt{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);background:var(--panel2);color:var(--fg);font:600 .78rem var(--sans);cursor:pointer}
       .n1-eng-opt.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
@@ -159,6 +164,24 @@
   let currentMode = 'plan_first';
   let currentMcps = [];
   let enginesCache = [];
+  let voiceSubscribed = false;
+
+  function formatVoiceSpeed(p) {
+    return `${p.speed.toFixed(2).replace(/\.?0+$/, '')}× (${p.wpm} wpm)`;
+  }
+
+  function bindVoicePrefs() {
+    if (voiceSubscribed) return;
+    const vp = window.neonVoicePrefs;
+    if (!vp || typeof vp.subscribe !== 'function') return;
+    voiceSubscribed = true;
+    vp.subscribe(() => {
+      updateComboLabel();
+      if (popEl && !popEl.hidden && document.activeElement?.id !== 'n1-pop-speed') {
+        renderPopover();
+      }
+    });
+  }
 
   function ensureDiffModal() {
     if (diffModalEl) return diffModalEl;
@@ -213,20 +236,49 @@
     const engineLabel = (opt?.textContent || 'Neon').replace(/^Neon · Private$/i, 'Private');
     const modeShort = currentMode === 'direct_action' ? 'Direct' : 'Plan';
     const dotColor = engineDotColor(pickSel?.value || engineLabel);
+    const voiceOn = !!window.neonVoicePrefs?.shouldSpeak();
+    const voiceGlyph = voiceOn
+      ? '<span class="n1-combo-voice" aria-label="Voice on" title="Read aloud active"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span>'
+      : '';
 
     comboBtnEl.innerHTML = `
       <span class="n1-combo-dot" style="background:${dotColor}"></span>
       <span class="n1-combo-lbl">${esc(engineLabel)} · ${esc(modeShort)}</span>
+      ${voiceGlyph}
       <span class="n1-combo-chev" aria-hidden="true">▾</span>`;
-    comboBtnEl.title = `${engineLabel} · ${currentMode === 'direct_action' ? 'Direct Action' : 'Plan First'} (tap to switch)`;
+    comboBtnEl.title = `${engineLabel} · ${currentMode === 'direct_action' ? 'Direct Action' : 'Plan First'}${voiceOn ? ' · Voice On' : ''} (tap to switch)`;
   }
 
   function renderPopover() {
     ensurePopover();
+    bindVoicePrefs();
     const pickSel = document.querySelector('.neon-pick');
     const options = pickSel ? [...pickSel.querySelectorAll('option')] : [];
     const curVal = pickSel?.value || 'auto';
     const proj = activeProject();
+    const vp = window.neonVoicePrefs;
+    const vpState = vp ? vp.get() : null;
+    const voiceLabels = { off: 'Off', headphones: 'Headphones', always: 'Always' };
+    const voiceStatus = !vpState
+      ? ''
+      : vpState.mode === 'always'
+        ? 'Reads replies aloud'
+        : vpState.mode === 'headphones'
+          ? (vpState.outputRoute === 'headphones' ? 'Headphones connected' : 'Waiting for headphones')
+          : 'Off';
+    const voiceSection = vpState ? `
+      <div class="n1-pop-sec">
+        <div class="n1-pop-h"><span>Voice</span><span>${esc(voiceStatus)}</span></div>
+        <div class="n1-seg n1-seg-voice">
+          ${vpState.availableModes.map((m) => `
+            <button type="button" data-n1voice="${esc(m)}" class="${vpState.mode === m ? 'on' : ''}">${esc(voiceLabels[m] || m)}</button>`).join('')}
+        </div>
+        <label class="n1-voice-speed-row">
+          <span>Speed</span>
+          <input type="range" class="n1-voice-speed" id="n1-pop-speed" min="0.75" max="1.5" step="0.05" value="${esc(vpState.speed)}" aria-label="Reading and voice speed" />
+          <span class="n1-voice-speed-v" id="n1-pop-speed-v">${esc(formatVoiceSpeed(vpState))}</span>
+        </label>
+      </div>` : '';
 
     popEl.innerHTML = `
       <div class="n1-pop-sec">
@@ -246,6 +298,7 @@
             </button>`).join('')}
         </div>
       </div>
+      ${voiceSection}
       <div class="n1-pop-sec">
         <div class="n1-pop-h"><span>Session & Tools</span>${currentMcps.length ? `<span>${currentMcps.length} MCP${currentMcps.length === 1 ? '' : 's'}</span>` : ''}</div>
         <div class="n1-pop-acts">
@@ -277,6 +330,24 @@
         renderPopover();
       };
     });
+
+    if (vp) {
+      popEl.querySelectorAll('[data-n1voice]').forEach((b) => {
+        b.onclick = () => {
+          vp.setMode(b.dataset.n1voice);
+          updateComboLabel();
+          renderPopover();
+        };
+      });
+      const speedInp = popEl.querySelector('#n1-pop-speed');
+      const speedLbl = popEl.querySelector('#n1-pop-speed-v');
+      if (speedInp) {
+        speedInp.oninput = () => {
+          const next = vp.setSpeed(Number(speedInp.value));
+          if (speedLbl) speedLbl.textContent = formatVoiceSpeed(next);
+        };
+      }
+    }
 
     popEl.querySelector('#n1-pop-new').onclick = async () => {
       closePopover();
@@ -524,6 +595,7 @@
       btnsBar.appendChild(jobFootBtnEl);
       btnsBar.appendChild(newFootBtnEl);
 
+      bindVoicePrefs();
       syncBar();
     }
   }
@@ -563,6 +635,8 @@
           </div>
         </div>`).join('');
     }
+    // The speaking voice turns calm while something here waits for a tap.
+    window.neonApprovals = { waiting: (project) => [...items.values()].some((it) => (it.project || null) === (project || null)) };
     function take(it) {
       if (it.status === 'pending') items.set(it.id, it); else items.delete(it.id);
       render();

@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
 import { readTokenFile } from '../config.mjs';
-import { createSpokenStream } from './spoken-stream.mjs';
+import { createSpokenStream, stripDetailForSpeech } from './spoken-stream.mjs';
+import { createAskTiming } from './ask-timing.mjs';
+import { createToolNarrator, createNarrationReplies, NARRATION_DEFAULTS } from '../voice/narration.mjs';
+import { clean as cleanDictation } from '../voice/dictation.mjs';
 
 function normalizeToken(value) {
   if (value == null) return '';
@@ -94,7 +97,13 @@ export function createPhoneHandler({
   resolveScope = null,
   approvals = null,
   voiceTiming = {},
+  narrationReplies = null,
+  narrationTiming = {},
+  voiceControl = null,
+  uiCommand = null,
+  log = console.log,
 }) {
+  const sharedNarrationReplies = narrationReplies || createNarrationReplies();
   const gatewayUrl = normalizeBaseUrl(
     phoneConfig.gatewayUrl || 'http://127.0.0.1:11410'
   );
@@ -305,7 +314,11 @@ export function createPhoneHandler({
       res.status(200);
     }
 
+    const timing = createAskTiming();
+
     function emit(type, payload = {}) {
+      // The first sentence of the engine's own words, not a "Working on it." filler sent before it spoke.
+      if (type === 'text' && timing.has('first_text')) timing.mark('first_piece');
       if (res.writableEnded || res.destroyed) return;
 
       const line = JSON.stringify({
@@ -317,6 +330,7 @@ export function createPhoneHandler({
     }
 
     let spoken = null;
+    let pauseTimer = null;
 
     try {
       const session = getWiredSession(scopeId);
@@ -330,28 +344,91 @@ export function createPhoneHandler({
       }
 
       spoken = createSpokenStream(emit, voiceTiming);
+
+      // A spoken command ("open chat", "stop", "approve") is matched by code and never reaches a model.
+      // Page actions go to the open Neon pages as ui.command; the phone only hears the short answer.
+      if (voiceControl) {
+        let command = null;
+        try {
+          command = await voiceControl.handle(text, { source: 'phone', scopeId });
+        } catch (err) {
+          command = { handled: true, reply: `That command failed: ${String(err?.message || err).split('\n')[0].slice(0, 120)}` };
+        }
+        if (command?.handled) {
+          if (command.ui && typeof uiCommand === 'function') {
+            try { uiCommand({ ...command.ui, scopeId }); } catch { /* a page that is gone never blocks the answer */ }
+          }
+          if (command.reply) spoken.say(command.reply);
+          spoken.flush();
+          emit('done', { result: null });
+          res.end();
+          return;
+        }
+      }
+
+      const narrator = createToolNarrator({
+        replies: sharedNarrationReplies,
+        ...narrationTiming,
+      });
+      const pauseMs = Math.max(100, Number(narrationTiming.pauseMs ?? NARRATION_DEFAULTS.pauseMs) || NARRATION_DEFAULTS.pauseMs);
+      const clearPause = () => {
+        if (pauseTimer) {
+          clearTimeout(pauseTimer);
+          pauseTimer = null;
+        }
+      };
+      // If a turn stays silent past pauseMs (default 5s) with no output, speak one short aside.
+      // Skipped when voiceTiming overrides firstNoticeMs below pauseMs (e.g., fast unit tests).
+      if (!(voiceTiming.firstNoticeMs && voiceTiming.firstNoticeMs < pauseMs)) {
+        pauseTimer = setTimeout(() => {
+          pauseTimer = null;
+          if (spoken?.answered || spoken?.inDetail) return;
+          const aside = narrator.onPause();
+          if (aside) spoken.aside(aside.text);
+        }, pauseMs);
+        pauseTimer.unref?.();
+      }
       // The run itself carries on if the phone goes away; only the filler stops.
-      res.on?.('close', spoken.stop);
+      res.on?.('close', () => { clearPause(); spoken.stop(); });
 
       let result = null;
 
-      const sent = await session.send(text, {
+      // Speech comes in without punctuation or capitals; the rules fix that before the engine sees it.
+      const sendText = text.startsWith('/') ? text : (cleanDictation(text) || text);
+
+      const sent = await session.send(sendText, {
         pageOverride: 'voice',
         mode: 'direct_action',
         onEvent(event) {
           const type = event?.type;
+          timing.mark('first_event');
 
           if (type === 'text') {
-            spoken.add(event.text ?? event.message ?? '');
+            const chunk = event.text ?? event.message ?? '';
+            if (String(chunk).trim()) {
+              clearPause();
+              timing.mark('first_text');
+              narrator.noteText(chunk);
+            }
+            spoken.add(chunk);
             return;
           }
 
           if (type === 'tool') {
+            timing.tool();
             spoken.toolBreak();
+            const toolName = event.name ?? event.tool ?? '';
             spoken.line('tool', {
-              name: event.name ?? event.tool ?? '',
+              name: toolName,
               args: event.args ?? event.input ?? null
             });
+            if (!spoken.inDetail) {
+              const aside = narrator.onTool(toolName);
+              if (aside) {
+                clearPause();
+                spoken.aside(aside.text);
+              }
+            }
             return;
           }
 
@@ -388,7 +465,10 @@ export function createPhoneHandler({
         });
       }
     } finally {
+      if (pauseTimer) clearTimeout(pauseTimer);
       spoken?.stop();
+      timing.mark('done');
+      try { log(timing.line()); } catch { /* a logging problem never breaks a turn */ }
     }
 
     res.end();
@@ -408,8 +488,8 @@ export function createPhoneHandler({
     }
     if (spoken.answered) return;
     // Some engines hand over their whole reply at the end, and slash commands answer with a notice.
-    const whole = String(reply?.text || sent?.event?.text || '').trim();
-    spoken.say(whole && whole !== '(no output)' ? whole : 'I finished, but I have nothing to report.');
+    const whole = stripDetailForSpeech(reply?.text || sent?.event?.text || '');
+    spoken.say(whole && whole !== '(no output)' ? whole : (reply?.text && reply.text !== '(no output)' ? 'The reply is available in chat.' : 'I finished, but I have nothing to report.'));
   }
 
   async function handlePair(req, res, body) {

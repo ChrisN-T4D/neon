@@ -78,6 +78,34 @@ test('ProjectRegistry persists, updates, and clears previewSsoToken', () => {
   }
 });
 
+test('ProjectRegistry persists, updates, and clears previewDirect (frame the address itself)', () => {
+  const { root, configDir } = mkTempWorkspace();
+  try {
+    const reg = new ProjectRegistry({ configDir });
+    assert.equal(reg.add({ id: 'plain', name: 'Plain', path: root }).previewDirect, undefined);
+    const added = reg.add({ id: 'beta-app', name: 'Beta App', path: root, previewUrl: 'https://dev.example/', previewDirect: true });
+    assert.equal(added.previewDirect, true);
+    // Only a real true is kept: a string from a sloppy client does not switch the frame mode.
+    assert.equal(reg.add({ id: 'sloppy', name: 'Sloppy', path: root, previewDirect: 'yes' }).previewDirect, undefined);
+
+    const reloaded = new ProjectRegistry({ configDir });
+    assert.equal(reloaded.get('beta-app')?.previewDirect, true);
+    assert.equal(reloaded.list().find((p) => p.id === 'beta-app')?.previewDirect, true);
+
+    // A patch without the field leaves it alone; a non-boolean is ignored; false clears it.
+    reloaded.update('beta-app', { previewUrl: 'https://dev.example/app' });
+    assert.equal(new ProjectRegistry({ configDir }).get('beta-app')?.previewDirect, true);
+    reloaded.update('beta-app', { previewDirect: 'no' });
+    assert.equal(new ProjectRegistry({ configDir }).get('beta-app')?.previewDirect, true);
+    reloaded.update('beta-app', { previewDirect: false });
+    assert.equal(new ProjectRegistry({ configDir }).get('beta-app')?.previewDirect, undefined);
+    reloaded.update('beta-app', { previewDirect: true });
+    assert.equal(new ProjectRegistry({ configDir }).get('beta-app')?.previewDirect, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('preview proxy injects dev SSO headers for allowed users, strips spoofed headers, and preserves Authorization', async () => {
   const { root, configDir, dataDir } = mkTempWorkspace();
   const seenHttp = [];

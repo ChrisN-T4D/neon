@@ -88,6 +88,9 @@ export function buildSystemPrompt({
     );
   }
 
+  // Presentation belongs to the reply overlay, not the model's input context.
+  sections.push(`Ask ${ownerName} only for information or decisions needed to continue; do not invent questions or request confirmation merely to close a reply.`);
+
   if (project) {
     sections.push(
       `ACTIVE PROJECT: ${project.name} (${project.id}) at canonical repo path ${project.path}.`,

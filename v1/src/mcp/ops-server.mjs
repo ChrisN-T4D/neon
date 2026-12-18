@@ -4,6 +4,8 @@
  *  - run_command: run ONE allow-listed command with a credential the broker injects (the session never holds it)
  *  - railway_api: one GraphQL call to a registered API credential (reads run; secret-returning fields are refused)
  */
+import { readBodyBuffer } from '../http-body.mjs';
+
 export function createOpsMcpHandler({ broker, approvals = null }) {
   const tools = [
     {
@@ -58,10 +60,16 @@ export function createOpsMcpHandler({ broker, approvals = null }) {
   return async function handleOpsMcp(req, res, urlObj) {
     const scope = urlObj.searchParams.get('scope') || 'main';
     const project = scope.startsWith('proj-') ? scope.slice(5) : null;
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
+    let raw;
+    try {
+      raw = await readBodyBuffer(req);
+    } catch (err) {
+      res.writeHead(err.status || 400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32600, message: err.message } }));
+      return;
+    }
     let body;
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
+    try { body = JSON.parse(raw.toString('utf8')); } catch {
       res.writeHead(400, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));
       return;

@@ -1,0 +1,646 @@
+/* Neon Ambient UI, live page (web/ui/ambient/index.html). Loaded after the mockup's own sheets, so it only has to say what is different when the
+   page runs for real: no preview chrome, the window itself is the device, and the reply cards from web/ui/reply-parts.js get ambient colours. */
+
+/* The preview studio bar, its phone sheet, the notes drawer and the bezel are for the demo page only. */
+body.ambient-live .studio-bar,
+body.ambient-live .mobile-preview-bar,
+body.ambient-live .studio-sheet-backdrop,
+body.ambient-live .notes-drawer { display: none !important; }
+
+body.ambient-live .stage-canvas { padding: 0; }
+body.ambient-live .device-frame[data-device] {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* The words a reply is made of (spoken head stays in the bubble; the rest comes from NeonReplyParts.mount). */
+.live-parts {
+  --panel: var(--surface-2, #1c2233);
+  --panel2: var(--surface, #151926);
+  --line: var(--border, rgba(255, 255, 255, 0.12));
+  --accent-soft: color-mix(in srgb, var(--accent, #7c9cff) 16%, transparent);
+  --agent: var(--accent, #7c9cff);
+  --agent-soft: color-mix(in srgb, var(--accent, #7c9cff) 16%, transparent);
+  --ok: #7be0a6; --ok-soft: color-mix(in srgb, #7be0a6 16%, transparent);
+  --bad: #ff8f9d; --bad-soft: color-mix(in srgb, #ff8f9d 16%, transparent);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: inherit;
+  --prop: #a8d86a; --prop-soft: #202e10; --prop-line: #526f2a;
+  --draft: #4fd1bd; --draft-soft: #0f2f2a; --draft-line: #2c7a6e;
+  --info: #b79bff; --info-soft: #231d47; --info-line: #4a3f92;
+  --ask: #ff8fb8; --ask-soft: #3a1426; --ask-line: #8c3459;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  min-width: 0;
+  align-self: stretch;
+  color: var(--fg);
+}
+.live-parts .neon-cards { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.live-parts .neon-cards[hidden] { display: none; }
+.live-parts .neon-card { --c: var(--muted); --c-soft: var(--panel2); --c-line: var(--line); border: 1px solid var(--c-line); border-radius: 10px; background: color-mix(in srgb, var(--c-soft) 40%, var(--panel)); overflow: hidden; min-width: 0; }
+.live-parts .neon-card-plan { --c: var(--prop); --c-soft: var(--prop-soft); --c-line: var(--prop-line); }
+.live-parts .neon-card-draft { --c: var(--draft); --c-soft: var(--draft-soft); --c-line: var(--draft-line); }
+.live-parts .neon-card-facts { --c: var(--info); --c-soft: var(--info-soft); --c-line: var(--info-line); }
+.live-parts .neon-card-h { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; background: var(--c-soft); border-bottom: 1px solid var(--c-line); }
+.live-parts .neon-card-kind { flex: none; font: 700 0.64rem var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: #0b0e16; background: var(--c); border-radius: 99px; padding: 1px 8px; }
+.live-parts .neon-card-title { flex: 1; min-width: 0; font-weight: 600; font-size: 0.84rem; overflow-wrap: anywhere; }
+.live-parts .neon-card-copy { flex: none; font: 600 0.72rem var(--sans); padding: 4px 10px; min-height: 28px; border: 1px solid var(--c-line, var(--line)); border-radius: 6px; background: var(--panel); color: var(--c, var(--accent)); cursor: pointer; }
+.live-parts .neon-card-copy:hover,
+.live-parts .neon-card-copy:focus-visible { background: var(--c-soft, var(--accent-soft)); border-color: var(--c, var(--accent)); }
+.live-parts .neon-card-note { padding: 4px 10px 0; font-size: 0.76rem; color: var(--muted); }
+.live-parts .neon-card-body { padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.88rem; line-height: 1.45; }
+.live-parts .neon-card-body.code { font: 0.8rem/1.4 var(--mono); overflow: auto; white-space: pre; overflow-wrap: normal; }
+.live-parts .neon-card-body.md { white-space: normal; }
+.live-parts .neon-card-foot { padding: 4px 10px 6px; font-size: 0.72rem; color: var(--muted); border-top: 1px dashed var(--c-line); }
+.live-parts .neon-card-facts .neon-fact { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-top: 1px solid var(--c-line); }
+.live-parts .neon-card-facts .neon-card-h + .neon-fact { border-top: 0; }
+.live-parts .neon-fact-label { flex: 0 1 38%; min-width: 0; font-size: 0.76rem; color: var(--muted); }
+.live-parts .neon-fact-value { flex: 1; min-width: 0; font: 0.84rem var(--mono); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.live-parts .neon-ph { background: var(--agent-soft); color: var(--agent); border-radius: 4px; padding: 0 3px; font-weight: 600; }
+.live-parts .neon-chip { background: var(--accent-soft); color: var(--accent); border-radius: 5px; padding: 0 4px; cursor: pointer; font-family: var(--mono); font-size: 0.94em; overflow-wrap: anywhere; }
+.live-parts .neon-chip.copied { background: var(--ok-soft); color: var(--ok); }
+.live-parts .neon-chip.failed { background: var(--bad-soft); color: var(--bad); }
+.live-parts .neon-rest { overflow-wrap: anywhere; font-size: 0.86rem; }
+.live-parts :is(.neon-text, .neon-card-body.md, .neon-rest) > * + * { margin-top: 7px; }
+.live-parts .neon-text { padding: 7px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
+.live-parts .neon-md-h { font-weight: 700; }
+.live-parts .neon-md-h:not(:first-child) { margin-top: 11px; }
+.live-parts .neon-md-p { margin: 0; white-space: pre-wrap; }
+.live-parts .neon-md-list { margin: 0; padding-left: 1.35em; }
+.live-parts .neon-md-list li { margin: 2px 0; white-space: pre-wrap; }
+.live-parts .neon-md-list li.neon-md-sub { margin-left: 1.2em; list-style-type: circle; }
+.live-parts .neon-md-scroll { max-width: 100%; overflow-x: auto; }
+.live-parts .neon-md-table { border-collapse: collapse; font-size: 0.82rem; line-height: 1.35; }
+.live-parts .neon-md-table tr th,
+.live-parts .neon-md-table tr td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.live-parts .neon-md-table th { background: var(--panel2); font-weight: 700; }
+.live-parts .neon-md-pre { margin: 0; padding: 6px 8px; background: var(--panel2); border-radius: 6px; overflow: auto; font: 0.8rem/1.4 var(--mono); }
+.live-parts .neon-md-q { margin: 0; padding-left: 9px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; }
+.live-parts .neon-md-hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0 0; }
+.live-parts .neon-ask { border: 1px solid var(--ask-line); border-left: 4px solid var(--ask); background: var(--ask-soft); border-radius: 10px; padding: 8px 10px; white-space: normal; font-size: 0.86rem; }
+.live-parts .neon-ask-h { font: 700 0.68rem var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ask); margin-bottom: 3px; }
+.live-parts .neon-ask-one { white-space: pre-wrap; }
+.live-parts .neon-ask-list { margin: 0; padding-left: 1.25em; }
+.live-parts .neon-ask-list li { margin: 2px 0; }
+.live-parts .neon-detail { border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+.live-parts .neon-detail > summary { cursor: pointer; padding: 6px 10px; font-size: 0.78rem; color: var(--muted); min-height: 32px; display: flex; align-items: center; }
+.live-parts .neon-detail-body { padding: 4px 10px 8px; }
+.live-parts .neon-cards-all { display: flex; }
+.live-parts .neon-cards-all .neon-card-copy { padding: 4px 12px; font-size: 0.76rem; }
+
+/* ---- controls that only simulate something until they are wired ---- */
+body.ambient-live .quick-replies,
+body.ambient-live .mob-quick-strip,
+body.ambient-live [data-msg-regen],
+body.ambient-live .user-actions,
+body.ambient-live [data-pk-add="record"],
+body.ambient-live .vc-cmd-chips .u-chip { display: none !important; }
+
+/* ---- pages that still show demo data say so ---- */
+body.ambient-live[data-live-sample="yes"]::after {
+  content: 'Sample data on this page';
+  position: fixed; left: 50%; top: 8px; transform: translateX(-50%);
+  z-index: 60; pointer-events: none;
+  padding: 3px 11px; border-radius: 999px;
+  font: 600 0.7rem var(--mono, ui-monospace, monospace); letter-spacing: 0.04em;
+  color: var(--muted, #8a93a6); background: var(--panel2, #1b2030); border: 1px solid var(--line, #2a3144);
+  opacity: 0.92;
+}
+
+body.ambient-live [data-sim-stall] { display: none !important; }
+
+/* the server reports no context usage yet, so the meter would be invented */
+body.ambient-live .ctx-pressure-pill { display: none !important; }
+
+/* ---- Phase 2: live Projects cards, plan editor, archive, git footer & branch job details ---- */
+body.ambient-live .live-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.76rem; }
+body.ambient-live .live-textarea { width: 100%; resize: vertical; font-family: inherit; line-height: 1.4; min-height: 54px; }
+body.ambient-live .live-plan-meta { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem; letter-spacing: 0.03em; margin-top: 2px; }
+
+body.ambient-live .live-ops-card {
+  border: 1px solid color-mix(in srgb, var(--need, #ff9966) 55%, transparent);
+  background: color-mix(in srgb, var(--need, #ff9966) 10%, var(--surface, #151926));
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+body.ambient-live .live-ops-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+body.ambient-live .live-ops-row:first-of-type { border-top: 0; padding-top: 0; }
+
+body.ambient-live .live-archive-details {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+}
+body.ambient-live .live-archive-details > summary {
+  cursor: pointer;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+body.ambient-live .live-archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 10px 10px;
+}
+body.ambient-live .live-archive-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+body.ambient-live .live-git-footer {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+body.ambient-live .live-git-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+body.ambient-live .live-git-commit {
+  flex: 1;
+  min-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body.ambient-live .live-git-files {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font: 0.74rem/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre;
+}
+
+body.ambient-live .live-job-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+body.ambient-live .live-job-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, #ff6b7a 55%, transparent);
+  background: color-mix(in srgb, #ff6b7a 12%, transparent);
+  color: #ffb3bc;
+  font-size: 0.8rem;
+}
+body.ambient-live .live-job-stream,
+body.ambient-live .live-job-summary-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font: 0.76rem/1.42 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body.ambient-live .live-job-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ---- Phase 3: live Settings (engines, devices, memory, MCPs, tokens, schedules, soul) ---- */
+body.ambient-live .live-set-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+body.ambient-live .live-set-block:first-of-type { border-top: 0; }
+body.ambient-live .live-set-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+body.ambient-live .live-set-controls.tight { gap: 4px; flex-wrap: nowrap; }
+body.ambient-live .live-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border, rgba(255, 255, 255, 0.1));
+}
+body.ambient-live .live-form .beta-input { width: 100%; box-sizing: border-box; }
+body.ambient-live .live-note {
+  margin: 2px 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+body.ambient-live .live-note.err { color: #ffb3bc; }
+body.ambient-live .live-select { max-width: 100%; min-width: 0; }
+body.ambient-live .live-wrap { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+body.ambient-live .live-rotate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #7ad7ff) 40%, transparent);
+  background: color-mix(in srgb, var(--accent, #7ad7ff) 7%, transparent);
+}
+
+/* ---- Workbench (Phase 5) ------------------------------------------------------------------------------------
+   Tool frames live in one layer beside the page (see live-workbench.js), so a page rebuild never reloads them.
+   The page only holds an empty slot; the frame is placed over it and clipped to whatever scrolls around it. */
+body.ambient-live .wb-frame-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+body.ambient-live .wb-live-frame {
+  position: absolute;
+  border: 0;
+  border-radius: 10px;
+  background: #0b0d12;
+  pointer-events: auto;
+}
+body.ambient-live .wb-live {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 0;
+  min-height: 0;
+}
+body.ambient-live .wb-live-slot {
+  flex: 1 1 0;
+  min-height: 360px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--surface, rgba(255, 255, 255, 0.03));
+}
+body.ambient-live .wb-live-slot.mob { flex: 0 0 auto; height: min(62vh, 640px); min-height: 300px; }
+body.ambient-live .wb-live-slot[data-covered='true'] .wb-live-slot-note::after { content: ' (hidden while a menu is open)'; }
+body.ambient-live .wb-live-slot-note { font-size: 0.78rem; color: var(--muted); }
+body.ambient-live .wb-live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+body.ambient-live .wb-live-bar-spacer { flex: 1 1 auto; }
+body.ambient-live .wb-live-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+body.ambient-live .wb-live-form .beta-input { flex: 1 1 200px; min-width: 0; }
+body.ambient-live .wb-live-form select.beta-input { flex: 0 1 180px; }
+body.ambient-live .wb-live-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; cursor: pointer; }
+body.ambient-live .wb-live-check input { margin: 0; }
+body.ambient-live .wb-live-hint { flex: 1 1 100%; margin: 0; font-size: 12px; opacity: 0.75; }
+
+/* Slim stage head (live Workbench): ONE row. The title and group pill sit on the left, the tool's bar (project
+   buttons, Reload, Open, the ⋯ menu) on the right. The tool's note is the title's hover tooltip. */
+body.ambient-live .wb-stage-head-slim { position: relative; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
+body.ambient-live .wb-stage-head-slim h3 { margin: 0; font-size: 0.92rem; white-space: nowrap; }
+body.ambient-live .wb-stage-head-id { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; cursor: default; }
+body.ambient-live .wb-stage-head-slim .wb-live-bar { flex: 1 1 260px; min-width: 0; flex-wrap: nowrap; }
+body.ambient-live .wb-stage-head-slim .wb-live-bar .u-btn { flex: 0 0 auto; white-space: nowrap; }
+/* The tab buttons scroll on their own, so a long list of projects never pushes Reload, Open and ⋯ off the row. */
+body.ambient-live .wb-live-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+body.ambient-live .wb-stage-head-slim .wb-live-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+body.ambient-live .wb-stage-head-slim .wb-live-tabs .u-btn { flex: 0 0 auto; }
+
+/* Phone Workbench: the same compact bar, a little tighter, so the preview frame keeps the height. */
+body.ambient-live .device-frame[data-device='mobile'] .wb-live-bar { gap: 4px; }
+/* The phone spot card sizes to its content, so the tool body must not ask to stretch: flex-basis 0 would
+   collapse it to zero height there and the bar + frame slot would overflow out of the card. Desktop and
+   tablet keep the stretch — their stage gives the body a definite height to fill. */
+body.ambient-live .device-frame[data-device='mobile'] .wb-live { flex: 0 0 auto; }
+body.ambient-live .live-dev-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+body.ambient-live button.live-dev-row { cursor: pointer; }
+body.ambient-live .live-dev-sub { font-size: 0.74rem; color: var(--muted); }
+
+/* Account menu: the classic-shell link is an anchor styled like the other items; the first-run preview is a demo item. */
+body.ambient-live a.account-pop-item { display: block; box-sizing: border-box; text-decoration: none; }
+body.ambient-live [data-preview-firstrun] { display: none !important; }
+
+/* Projects on a desktop or tablet: the project list, the project's chat and the plan card side by side.
+   The list folds into a thin rail of project dots. The two-card page and the phone are untouched. */
+.app-shell[data-scheme="ambient"] .projects-layout.three-up {
+  grid-template-columns: 250px minmax(0, 1.3fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+.app-shell[data-scheme="ambient"] .projects-layout.three-up.list-collapsed {
+  grid-template-columns: 54px minmax(0, 1.3fr) minmax(0, 1fr);
+}
+.projects-layout.three-up > .u-card { height: 100%; min-height: 0; }
+.projects-layout.three-up .proj-list-head-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+
+/* The chat card: the feed takes all the height that is left and scrolls inside the card, the message box stays at the bottom. */
+.projects-layout.three-up .proj-chat-card > .chat-controls-bar,
+.projects-layout.three-up .proj-chat-card > .live-ops-card,
+.projects-layout.three-up .proj-chat-card > .proj-chat-composer { flex: none; }
+.projects-layout.three-up .proj-chat-card > .live-ops-card { margin: 8px 12px 0; }
+.projects-layout.three-up .proj-chat-card .proj-chat-feed {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  padding: 12px 14px;
+  gap: 9px;
+}
+.projects-layout.three-up .proj-chat-card .proj-chat-feed > .u-empty-state { margin: auto; }
+
+/* The folded list: one round button per project, the first letter on it and its status dot in the corner. */
+.projects-layout.three-up .proj-rail-card {
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.projects-layout.three-up .proj-rail-card .card-action-btn { flex: none; }
+.projects-layout.three-up .proj-rail-dots {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.projects-layout.three-up .proj-rail-dot {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.projects-layout.three-up .proj-rail-dot:hover { border-color: var(--border-hi); }
+.projects-layout.three-up .proj-rail-dot.on {
+  border-color: var(--mood-1);
+  background: color-mix(in srgb, var(--mood-1) 22%, rgba(255, 255, 255, 0.06));
+}
+.projects-layout.three-up .proj-rail-initial { pointer-events: none; }
+.projects-layout.three-up .proj-rail-dot .u-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  box-shadow: 0 0 0 2px var(--surface, #151926);
+}
+
+/* A narrow pane (Neon shown, or a small window): the list becomes a strip across the top, chat and plan share the row below. */
+@container subcards (max-width: 900px) {
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up,
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up.list-collapsed {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up > .projects-sidebar-card:not(.expanded),
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up > .proj-rail-card:not(.expanded) {
+    grid-column: 1 / -1;
+    height: auto;
+    align-self: start;
+  }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .u-card-body { flex: 0 1 auto; max-height: 104px; }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .project-list { flex-direction: row; flex-wrap: wrap; overflow: visible; }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .proj-item { padding: 6px 10px; gap: 7px; }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .proj-item .u-row-sub,
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .proj-item .u-pill { display: none; }
+  .projects-layout.three-up .proj-rail-card { flex-direction: row; justify-content: flex-start; padding: 6px 10px; overflow-x: auto; overflow-y: hidden; }
+  .projects-layout.three-up .proj-rail-dots { flex-direction: row; }
+}
+@container subcards (max-width: 640px) {
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up,
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up.list-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+/* ---------- Page title in the top banner (desktop and tablet) ---------- */
+/* Projects, Workbench and Settings no longer have a title row under the banner: the title and its status line sit
+   in the banner's empty left side instead. */
+.ambient-cmd-bar { container: cmdbar / inline-size; }
+.ambient-bar-page {
+  /* The page name outranks the search box: the search shrinks to its 84px floor before the title truncates. */
+  flex: 1 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  margin-left: 4px;
+  padding: 0 6px 0 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  line-height: 1.15;
+}
+.ambient-bar-page-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ambient-bar-page-sub {
+  font-size: 0.68rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The status line is the wide half of the block: drop it before the bar gets tight, and with it the brand
+   wordmark (the orb stays) — together they free the room the page title needs. Below that the whole block
+   goes: a title truncating mid-word is worse than no title, and the page still says itself in the nav. */
+@container cmdbar (max-width: 1240px) {
+  .ambient-bar-page-sub { display: none; }
+  .ambient-bar-page { gap: 0; }
+  .ambient-brand-mark span { display: none; }
+}
+@container cmdbar (max-width: 1100px) {
+  /* The search box is giving room to the page title now: drop its shortcut chip before its label truncates. */
+  .ambient-cmd-input kbd { display: none; }
+}
+@container cmdbar (max-width: 940px) {
+  .ambient-bar-page { display: none; }
+  .ambient-brand-mark span { display: initial; }
+}
+
+/* The ⋯ options menu in the message box (desktop and tablet): attach and ⋯ share one icon-button look, and the menu opens upward
+   from the right end of the box. Phone and the sandbox never render these. */
+.composer-aux-btn.icon {
+  position: relative;
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.composer-aux-btn.icon.open {
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.1);
+  border-color: var(--border-hi);
+}
+/* A paperclip, drawn from currentColor the way the mic is (a mask, so it follows hover and theme colours). */
+.composer-clip-ico {
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--clip-mask) center / contain no-repeat;
+  mask: var(--clip-mask) center / contain no-repeat;
+  --clip-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48'/></svg>");
+}
+/* Three dots in a row. */
+.composer-dots-ico {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -6px 0 currentColor, 6px 0 currentColor;
+}
+/* Something in the menu is not at its default (Private on, a named engine, voice muted). */
+.composer-menu-flag {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mood-1, #7c9cff);
+  box-shadow: 0 0 0 1.5px rgba(12, 17, 30, 0.96);
+}
+
+.composer-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 45;
+  width: min(272px, 100%);
+  max-height: min(72vh, 520px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(12, 17, 30, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 16px 36px -12px rgba(0, 0, 0, 0.85);
+}
+.composer-menu-section { display: flex; flex-direction: column; gap: 1px; }
+.composer-menu-section + .composer-menu-section {
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.composer-menu-title {
+  padding: 2px 9px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.composer-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.composer-menu-row:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.composer-menu-row:focus-visible,
+.composer-menu-seg-btn:focus-visible { outline: 2px solid var(--mood-1, #7c9cff); outline-offset: -2px; }
+.composer-menu-row.off,
+.composer-menu-row:disabled { opacity: 0.45; cursor: not-allowed; }
+.composer-menu-row.on .composer-menu-label { font-weight: 700; }
+.composer-menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-menu-value { flex: none; color: var(--muted); font-size: 0.71rem; }
+.composer-menu-row.on .composer-menu-value { color: var(--mood-1, #7c9cff); }
+.composer-menu-row.muted .composer-menu-value { color: var(--need); }
+.composer-menu-check { flex: none; width: 12px; color: var(--mood-1, #7c9cff); font-size: 0.72rem; text-align: center; }
+.composer-menu-row.command code {
+  flex: none;
+  min-width: 52px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--mood-1, #7c9cff);
+}
+.composer-menu-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.composer-menu-seg-btn {
+  flex: 1;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.composer-menu-seg-btn:hover { color: var(--fg); }
+.composer-menu-seg-btn.on {
+  color: #fff;
+  background: color-mix(in srgb, var(--mood-2) 30%, rgba(20, 14, 34, 0.9));
+}

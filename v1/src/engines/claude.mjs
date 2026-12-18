@@ -104,7 +104,8 @@ export function createClaudeRunner(spec) {
 
       let stderr = '';
       child.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
+        // Only the tail is ever shown (the exit message), so keep a bounded tail instead of the whole run.
+        stderr = (stderr + chunk.toString('utf8')).slice(-4000);
       });
 
       const cleanup = () => {

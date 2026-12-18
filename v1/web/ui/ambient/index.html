@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Neon</title>
+  <link rel="stylesheet" href="/mockups/ui-schemes.css" />
+  <link rel="stylesheet" href="/mockups/ui-schemes-phone.css" />
+  <link rel="stylesheet" href="/ambient/live.css" />
+  <script>window.NEON_AMBIENT_LIVE = true;</script>
+  <script src="/pacer.js"></script>
+  <script src="/reply-parts.js"></script>
+  <script src="/docx.js"></script>
+  <script src="/speaker.js"></script>
+  <script src="/voice-stt.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body class="ambient-live">
+  <div class="gallery-wrap">
+    <div id="studio-sheet-backdrop" class="studio-sheet-backdrop" aria-hidden="true"></div>
+    <div class="mobile-preview-bar" aria-label="Preview controls trigger">
+      <button id="mobile-preview-toggle" class="mobile-preview-chip" type="button" aria-expanded="false">
+        <span class="studio-dot" aria-hidden="true"></span>
+        <span id="mobile-preview-label">Ambient UI</span>
+        <span class="chev" aria-hidden="true">▾</span>
+      </button>
+      <button id="mobile-portal-toggle" class="mobile-preview-next" type="button" title="Play Neon portal exit or entrance" aria-label="Play portal entrance or exit">Portal ✦</button>
+    </div>
+
+    <header id="studio-bar" class="studio-bar" aria-label="Ambient UI Preview Controls">
+      <div class="studio-sheet-head">
+        <div class="studio-brand">
+          <span class="studio-dot" aria-hidden="true"></span>
+          <span>Ambient Preview</span>
+        </div>
+        <button id="studio-sheet-close" class="studio-pill-btn" type="button">Done</button>
+      </div>
+
+      <div class="studio-brand studio-brand-desktop">
+        <span class="studio-dot" aria-hidden="true"></span>
+        <span>Neon Ambient UI</span>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="Device viewport">
+        <span class="ctrl-label">Device</span>
+        <button class="ctrl-btn on" type="button" data-set-device="desktop">Desktop</button>
+        <button class="ctrl-btn" type="button" data-set-device="tablet">Tablet</button>
+        <button class="ctrl-btn" type="button" data-set-device="mobile">Mobile</button>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="Page">
+        <span class="ctrl-label">Page</span>
+        <button class="ctrl-btn on" type="button" data-set-page="home">Home</button>
+        <button class="ctrl-btn" type="button" data-set-page="chat">Chat</button>
+        <button class="ctrl-btn" type="button" data-set-page="projects">Projects</button>
+        <button class="ctrl-btn" type="button" data-set-page="workbench">Workbench</button>
+        <button class="ctrl-btn" type="button" data-set-page="settings">Settings</button>
+      </div>
+
+      <div class="ctrl-group" role="group" aria-label="Portal entrance and exit">
+        <span class="ctrl-label">Portal</span>
+        <button id="portal-enter-btn" class="ctrl-btn" type="button">Enter</button>
+        <button id="portal-exit-btn" class="ctrl-btn" type="button">Exit</button>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">State</span>
+        <select id="neon-state-select" class="ctrl-select" aria-label="Neon state">
+          <option value="idle">Idle</option>
+          <option value="listening">Listening</option>
+          <option value="thinking">Thinking</option>
+          <option value="working">Working</option>
+          <option value="speaking">Speaking</option>
+          <option value="needs-you">Needs you</option>
+        </select>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">Avatar</span>
+        <select id="neon-model-select" class="ctrl-select" aria-label="Neon avatar model">
+          <option value="ambientPortal">3D · Neon Portal &amp; Idle</option>
+          <option value="mixamo65">3D · Mixamo65 Actions</option>
+          <option value="v72">3D · v72 Thinking</option>
+          <option value="2d">2D Fallback Sprite</option>
+        </select>
+      </div>
+
+      <span class="studio-spacer"></span>
+
+      <button id="notes-toggle" class="studio-pill-btn" type="button">Notes</button>
+    </header>
+
+    <main class="stage-canvas">
+      <div id="device-frame" class="device-frame" data-device="desktop">
+        <div id="app-shell" class="app-shell" data-scheme="ambient" data-neon-state="idle"></div>
+      </div>
+    </main>
+
+    <aside id="notes-drawer" class="notes-drawer" aria-label="Ambient UI notes">
+      <div class="notes-head">
+        <strong>Ambient UI Notes</strong>
+        <button id="notes-close" class="studio-pill-btn" type="button">Close</button>
+      </div>
+      <div id="notes-body" class="notes-body"></div>
+    </aside>
+  </div>
+
+  <script type="module" src="/mockups/ui-schemes-app.js"></script>
+</body>
+</html>

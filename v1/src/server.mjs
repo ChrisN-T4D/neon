@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { CONFIG_DIR, DATA_DIR, NEON_VERSION, ROOT_DIR, loadConfig, writeJsonAtomic } from './config.mjs';
 import { EngineRegistry, probeOpenAIEndpoint } from './engines/registry.mjs';
 import { EngineRouter } from './engines/router.mjs';
@@ -21,6 +22,9 @@ import { NodeHub } from './devices/node-hub.mjs';
 import { createDeviceMcpHandler } from './devices/node-mcp.mjs';
 import { APK_NAME, PC_INSTALLER_NAME, createDownloadStore, buildNodeBundle, streamDownloadFile } from './devices/downloads.mjs';
 import { createPhoneHandler } from './phone/routes.mjs';
+import { createVoiceControl } from './voice/voice-control.mjs';
+import { createSttProxy, STT_PATH } from './voice/stt-proxy.mjs';
+import { clean as cleanDictation, polish as polishDictation } from './voice/dictation.mjs';
 import { createServiceProxy } from './proxy/writing.mjs';
 import { createStreamProxy } from './proxy/stream.mjs';
 import { createPreviewProxy } from './proxy/preview.mjs';
@@ -30,6 +34,8 @@ import { createLegacyUiAdapter } from './compat/legacy-ui-api.mjs';
 import { TokenStore } from './tokens/store.mjs';
 import { createBroker } from './ops/broker.mjs';
 import { createQuickLane } from './voice/quick-lane.mjs';
+import { createSpeakService } from './voice/speak.mjs';
+import { createNarrationReplies } from './voice/narration.mjs';
 import { ApprovalStore } from './ops/approvals.mjs';
 import { createOpsMcpHandler } from './mcp/ops-server.mjs';
 import { ScheduleManager } from './schedules/manager.mjs';
@@ -40,6 +46,7 @@ import { SYSTEM_TZ } from './schedules/cron.mjs';
 import { SoulHomeStore } from './soul/store.mjs';
 import { TerminalManager } from './terminal/manager.mjs';
 import { resolveOidc, isLoopbackAddress, isSameOrigin } from './auth/oidc.mjs';
+import { readBodyBuffer } from './http-body.mjs';
 
 const WEB_DIR = path.join(ROOT_DIR, 'web');
 const REAL_NEON_WEB = path.join(WEB_DIR, 'ui');
@@ -58,10 +65,9 @@ const MIME = {
 };
 
 async function readJsonBody(req) {
-  const chunks = [];
-  for await (const c of req) chunks.push(c);
-  if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const buf = await readBodyBuffer(req); // capped; a body over the limit is a 413, not memory
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
 }
 
 function sendJson(res, status, data) {
@@ -69,7 +75,7 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined, quotaCollector: explicitQuotaCollector = null, quotaPollMs = 5 * 60_000 } = {}) {
+export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, downloadsDirs = null, port = null, host = null, oidc: explicitOidc = undefined, quotaCollector: explicitQuotaCollector = null, quotaPollMs = 5 * 60_000, speakRequest = undefined } = {}) {
   const cfg = loadConfig(configDir);
   const listenPort = port ?? cfg.neon.port ?? 8900;
   const listenHost = host ?? cfg.neon.host ?? '0.0.0.0';
@@ -139,6 +145,13 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     log: quickLaneLog,
   });
 
+  const speakService = createSpeakService({
+    config: cfg.neon.voice?.tts || {},
+    tokenStore,
+    ...(speakRequest ? { request: speakRequest } : {}),
+  });
+  const narrationReplies = createNarrationReplies({ configDir, dataDir });
+
   const sessionHub = new SessionHub({
     dataDir,
     quickLane,
@@ -203,11 +216,35 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     hasSession: (id) => sessionHub.hasSession(id),
   });
 
+  // Spoken commands are matched by code (src/voice/commands.mjs), never by a model.
+  const sttProxy = createSttProxy({ getConfig: () => cfg.neon.stt });
+  const voiceControl = createVoiceControl({
+    projects: projectRegistry,
+    runners: () => registry.list()
+      .filter((e) => e.enabled !== false)
+      .map((e) => {
+        const s = e.status || {};
+        let reason = '';
+        if (!s.installed) reason = 'it is not installed on this machine';
+        else if (s.auth && s.auth.loggedIn === false) reason = 'it is not signed in';
+        else if (s.endpoint && !s.endpoint.ok) reason = 'its model endpoint is not reachable';
+        return { id: e.id, label: e.label, klass: e.tier === 'local' ? 'local' : 'cloud', ok: Boolean(s.ready), reason };
+      }),
+    approvals,
+    jobs,
+    getSession: getWiredSession,
+  });
+  // Page actions from a phone command (open a tab, send, scroll) go to every open Neon page.
+  const uiCommand = (cmd) => broadcast('ui.command', cmd);
+
   const phoneHandler = createPhoneHandler({
     phoneConfig: cfg.neon.phone,
     getWiredSession,
     resolveScope: checkScope,
     approvals,
+    narrationReplies,
+    voiceControl,
+    uiCommand,
   });
 
   jobs.on('job', (job) => broadcast('job', job));
@@ -261,6 +298,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     knownDocScopes,
     validateScope: checkScope,
     getWiredSession,
+    narrationReplies,
     sendJson,
     readJsonBody,
   });
@@ -632,6 +670,63 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         }
       }
 
+      // Voice TTS API (provider-neutral: ElevenLabs -> optional self-hosted -> browser fallback)
+      if (pathname === '/api/voice/speak/config' && method === 'GET') {
+        return sendJson(res, 200, speakService.getPublicConfig());
+      }
+      if (pathname === '/api/voice/speak' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await speakService.synthesize({
+          text: body?.text,
+          replyId: body?.replyId,
+          speed: body?.speed,
+          voiceId: body?.voiceId,
+          mood: body?.mood,
+          stream: body?.stream === true,
+        });
+        if (result.ok) {
+          res.writeHead(200, {
+            'content-type': result.contentType || 'audio/mpeg',
+            'cache-control': 'no-store',
+            'x-voice-provider': result.provider,
+            ...(result.stream ? { 'x-voice-sample-rate': String(result.sampleRate) } : {}),
+            ...(result.budgetRemaining != null ? { 'x-voice-budget-remaining': String(result.budgetRemaining) } : {}),
+          });
+          // A listener who hangs up (or presses stop) closes the upstream stream too.
+          if (result.stream) pipeline(result.stream, res, () => {});
+          else res.end(result.audio);
+          return;
+        }
+        return sendJson(res, result.status || 503, {
+          ok: false,
+          fallback: result.fallback,
+          code: result.code,
+          provider: result.provider,
+          providerStatus: result.providerStatus,
+          reason: result.reason,
+          ...(result.budgetChars != null ? { budgetChars: result.budgetChars, usedChars: result.usedChars } : {}),
+        });
+      }
+
+      // Dictation cleanup and spoken commands for the web mic (the phone path runs the same code in /phone/ask)
+      if (pathname === '/api/voice/stt/status' && method === 'GET') return sendJson(res, 200, sttProxy.status());
+      if (pathname === '/api/voice/command' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const out = await voiceControl.handle(String(body?.text ?? ''), { source: 'web', scopeId: typeof body?.scopeId === 'string' ? body.scopeId : 'voice' });
+        return sendJson(res, 200, out);
+      }
+      if (pathname === '/api/voice/clean' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const raw = String(body?.text ?? '');
+        const rulesText = cleanDictation(raw, { terminal: body?.terminal !== false });
+        // The grammar pass uses only the local model (never a cloud engine), and only when the page asks for it.
+        let result = { text: rulesText, polished: false };
+        if (body?.polish === true && cfg.neon.localModel?.baseUrl) {
+          result = await polishDictation(rulesText, { localModel: cfg.neon.localModel });
+        }
+        return sendJson(res, 200, { text: result.text, rulesText, polished: Boolean(result.polished) });
+      }
+
       // Soul & Home Layout API
       if (pathname === '/api/soul' && method === 'GET') {
         return sendJson(res, 200, { soul: soulHome.getSoul(), layout: soulHome.getHomeLayout() });
@@ -652,6 +747,10 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       if (pathname === '/api/memory/approve' && method === 'POST') {
         const body = await readJsonBody(req);
         const out = await memoryClient.curator('approve', body);
+        return sendJson(res, out.ok ? 200 : 502, out);
+      }
+      if (pathname === '/api/memory/file-all' && method === 'POST') {
+        const out = await memoryClient.curator('file-all', {}, 120_000); // one commit, but the queue can be long
         return sendJson(res, out.ok ? 200 : 502, out);
       }
       if (pathname === '/api/memory/reject' && method === 'POST') {
@@ -865,21 +964,51 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         return;
       }
 
-      // Neon 1.0 surgical UI overrides on top of the shared ../app/web/ frontend
-      if ((pathname === '/' || pathname === '/index.html') && method === 'GET') {
+      // The Ambient UI (web/ui/ambient/index.html) is the default page. The classic shell (web/ui/index.html) stays
+      // at /classic as the way back, and /?bare=1 keeps serving it because the desktop tray's chat window is built on it.
+      const sendClassicShell = () => {
         const htmlPath = path.join(REAL_NEON_WEB, 'index.html');
-        if (fs.existsSync(htmlPath)) {
-          let html = fs.readFileSync(htmlPath, 'utf8');
-          html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n</body>');
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(html);
-          return;
-        }
+        if (!fs.existsSync(htmlPath)) return false;
+        let html = fs.readFileSync(htmlPath, 'utf8');
+        html = html.replace('</body>', '<script src="/v1-controls.js"></script>\n<script src="/voice-control.js"></script>\n<script src="/voice-stt.js"></script>\n</body>');
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(html);
+        return true;
+      };
+      const sendAmbientShell = () => {
+        const htmlPath = path.join(REAL_NEON_WEB, 'ambient', 'index.html');
+        if (!fs.existsSync(htmlPath)) return false;
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(htmlPath).pipe(res);
+        return true;
+      };
+      if ((pathname === '/' || pathname === '/index.html') && method === 'GET') {
+        const bare = urlObj.searchParams.get('bare') === '1';
+        if (!bare && sendAmbientShell()) return;
+        if (sendClassicShell()) return;
+      }
+      if ((pathname === '/classic' || pathname === '/classic/') && method === 'GET' && sendClassicShell()) {
+        return;
+      }
+      if ((pathname === '/ambient' || pathname === '/ambient/') && method === 'GET' && sendAmbientShell()) {
+        return;
       }
 
       if (pathname === '/settings.js' && method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
         fs.createReadStream(path.join(WEB_DIR, 'settings-v1.js')).pipe(res);
+        return;
+      }
+
+      if (pathname === '/voice-control.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'voice-control.js')).pipe(res);
+        return;
+      }
+
+      if (pathname === '/voice-stt.js' && method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        fs.createReadStream(path.join(WEB_DIR, 'voice-stt.js')).pipe(res);
         return;
       }
 
@@ -953,6 +1082,8 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     }
     if ((req.url || '').startsWith('/term')) {
       terminals.proxyUpgrade(req, socket, head);
+    } else if ((req.url || '').split('?')[0] === STT_PATH) {
+      sttProxy.proxyUpgrade(req, socket, head);
     } else if ((req.url || '').startsWith('/preview/')) {
       previewProxy.proxyUpgrade(req, socket, head, authUser);
     } else if (streamProxy.matches((req.url || '').split('?')[0])) {
@@ -986,6 +1117,8 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
     terminals,
     attachments,
     sessionHub,
+    speakService,
+    narrationReplies,
     async start() {
       await registry.scan();
       broker.sweepTunnels().catch(() => {}); // close any database tunnel a crash left open
@@ -1025,6 +1158,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
       schedules.stop();
       terminals.stopAll();
       nodeHub.closeAll();
+      speakService.close();
       for (const res of sseClients) {
         try { res.end(); } catch {}
       }

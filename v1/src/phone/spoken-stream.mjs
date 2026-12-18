@@ -3,9 +3,14 @@
 // sentence is whole. Long silent stretches (tools, a slow local model) are filled too: the app gives up on a turn after
 // 120 s with nothing to show, and the gateway after 200 s with no line at all.
 
+// pacer.js is a universal browser/Node script: use exactly the browser's pure
+// boundary rules, without a second heuristic or a model formatting request.
+import '../../web/ui/pacer.js';
 export const VOICE_TIMING = { tickMs: 1000, pingMs: 20_000, firstNoticeMs: 15_000, noticeMs: 90_000 };
-
+export const DETAIL_MARKER = '<<<DETAIL>>>';
 const MIN_PIECE = 20;
+const { speechHead, createDetailSplitter } = globalThis.NeonPacer;
+export const stripDetailForSpeech = speechHead;
 
 // Where the first sentence or line of at least MIN_PIECE characters ends, or -1 while there is none.
 function cutPoint(text) {
@@ -27,6 +32,7 @@ export function createSpokenStream(emit, timing = {}) {
   let buffer = '';
   let said = false;
   let answered = false;
+  let inDetail = false;
   let lastLine = Date.now();
   let lastSaid = Date.now();
 
@@ -39,20 +45,48 @@ export function createSpokenStream(emit, timing = {}) {
     lastSaid = Date.now();
     line('text', { text });
   };
-  const flush = () => {
+  const aside = (text) => {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    said = true;
+    lastSaid = Date.now();
+    line('aside', { text: clean });
+  };
+  let spokenChars = 0;
+  const flushBuffer = () => {
     const piece = toPiece(buffer);
     buffer = '';
-    if (piece) say(piece);
+    if (piece) { spokenChars += piece.length; say(piece); }
   };
+  const splitter = createDetailSplitter({
+    onHead(text) {
+      buffer += text;
+      let consumed = 0;
+      for (let end = cutPoint(buffer.slice(consumed)); end !== -1; end = cutPoint(buffer.slice(consumed))) {
+        const piece = toPiece(buffer.slice(consumed, consumed + end));
+        consumed += end;
+        if (piece) { spokenChars += piece.length; say(piece); }
+      }
+      if (consumed) buffer = buffer.slice(consumed);
+    },
+    onSplit() {
+      flushBuffer(); inDetail = true;
+      if (!spokenChars) say('The reply is available in chat.');
+    },
+  });
+  const flush = () => { splitter.flush(); flushBuffer(); };
 
   const timer = setInterval(() => {
     const now = Date.now();
     if (now - lastSaid >= (said ? noticeMs : firstNoticeMs)) {
+      if (inDetail) {
+        line('ping');
+        return;
+      }
       // Stalled mid-sentence: send the whole words so far, never half of one.
-      const space = buffer.search(/\s\S*$/);
-      const head = space > 0 ? toPiece(buffer.slice(0, space)) : '';
+      const head = toPiece(buffer); // the shared splitter already holds the unfinished word
       if (head) {
-        buffer = buffer.slice(space);
+        buffer = '';
         say(head);
       } else {
         say(said ? 'Still working on it.' : 'Working on it.');
@@ -65,23 +99,23 @@ export function createSpokenStream(emit, timing = {}) {
   return {
     line,
     say,
+    aside,
     flush,
     /** True once the engine itself has written something. */
     get answered() {
       return answered;
     },
+    get inDetail() {
+      return inDetail;
+    },
     add(chunk) {
-      if (!chunk) return;
+      if (!chunk || inDetail) return;
       if (chunk.trim()) answered = true;
-      buffer += chunk;
-      for (let end = cutPoint(buffer); end !== -1; end = cutPoint(buffer)) {
-        const piece = toPiece(buffer.slice(0, end));
-        buffer = buffer.slice(end);
-        if (piece) say(piece);
-      }
+      splitter.push(chunk);
     },
     // What was written before a tool call goes out now, and what follows it starts a new paragraph.
     toolBreak() {
+      if (inDetail) return;
       flush();
       if (answered) buffer = '\n\n';
     },

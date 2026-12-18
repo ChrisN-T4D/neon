@@ -227,7 +227,8 @@ export function createAgyRunner(spec) {
           mcpSlot.markBooted();
         });
         child.stderr.on('data', (chunk) => {
-          stderr += chunk.toString('utf8');
+          // Only the tail is ever shown (the exit message), so keep a bounded tail instead of the whole run.
+          stderr = (stderr + chunk.toString('utf8')).slice(-4000);
         });
         sendUserText(fullPrompt);
         for (const extra of queuedSteers.splice(0)) sendUserText(extra);

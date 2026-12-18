@@ -41,7 +41,7 @@ export class ProjectRegistry {
     return this.projects.find((p) => p.id === id) || null;
   }
 
-  add({ id, name, path: repoPath, previewUrl = '', previewSsoToken = '', mcps = [], env = {}, localOnly = false, description = '' }) {
+  add({ id, name, path: repoPath, previewUrl = '', previewSsoToken = '', previewDirect = false, mcps = [], env = {}, localOnly = false, description = '' }) {
     const cleanId = (id || name || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '');
     if (!cleanId) throw new Error('Project id or name is required');
     if (!repoPath) throw new Error('Canonical repo path is required');
@@ -53,6 +53,7 @@ export class ProjectRegistry {
       path: path.resolve(repoPath),
       previewUrl: previewUrl || '',
       ...(cleanSsoToken ? { previewSsoToken: cleanSsoToken } : {}),
+      ...(previewDirect === true ? { previewDirect: true } : {}),
       mcps: Array.isArray(mcps) ? [...new Set(mcps)] : [],
       env: cleanEnvMap(env),
       localOnly: Boolean(localOnly),
@@ -72,6 +73,11 @@ export class ProjectRegistry {
       const cleanSsoToken = patch.previewSsoToken.trim().toLowerCase();
       if (cleanSsoToken) proj.previewSsoToken = cleanSsoToken;
       else delete proj.previewSsoToken;
+    }
+    // true = the Previews frame loads previewUrl itself instead of going through /preview/<id>/.
+    if (typeof patch.previewDirect === 'boolean') {
+      if (patch.previewDirect) proj.previewDirect = true;
+      else delete proj.previewDirect;
     }
     if (typeof patch.localOnly === 'boolean') proj.localOnly = patch.localOnly;
     if (typeof patch.description === 'string') proj.description = patch.description;

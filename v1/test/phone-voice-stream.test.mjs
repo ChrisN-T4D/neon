@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createPhoneHandler } from '../src/phone/routes.mjs';
 
 // One question through /phone/ask with a made-up session: `run` plays the engine's events and returns what send() would.
-async function ask(run, voiceTiming) {
+async function ask(run, voiceTiming, logged = []) {
   const lines = [];
   const res = {
     writableEnded: false,
@@ -14,6 +14,7 @@ async function ask(run, voiceTiming) {
   const handler = createPhoneHandler({
     getWiredSession: () => ({ send: (_text, { onEvent }) => run(onEvent) }),
     voiceTiming,
+    log: (line) => logged.push(line),
   });
   await handler.handleAsk({ socket: { remoteAddress: '127.0.0.1' }, headers: {} }, res, { text: 'hello' });
   return { lines, said: lines.filter((l) => l.type === 'text').map((l) => l.text) };
@@ -21,6 +22,15 @@ async function ask(run, voiceTiming) {
 
 const reply = (text, error = null) => ({ assistantEvent: { text, error } });
 const deltas = (onEvent, parts) => { for (const text of parts) onEvent({ type: 'text', text }); };
+
+test('markerless details stay in chat, including a code-first answer', async () => {
+  const text = 'Ready.\n\n## Options\n- First\n- Second';
+  const { said } = await ask(async (onEvent) => { deltas(onEvent, [...text]); return reply(text); });
+  assert.deepEqual(said, ['Ready.']);
+  const code = '```js\nconst x = 1;\n```';
+  assert.deepEqual((await ask(async () => reply(code))).said, ['The reply is available in chat.']);
+  assert.deepEqual((await ask(async (onEvent) => { deltas(onEvent, [...code]); return reply(code); })).said, ['The reply is available in chat.']);
+});
 
 test('word fragments reach the phone as whole sentences', async () => {
   const parts = ['The', ' front', ' door', ' is', ' lock', 'ed', '.', ' The', ' temper', 'ature', ' is', ' 70', '.5', ' degrees', ' in', 'side', '.'];
@@ -89,4 +99,49 @@ test('a steered message and a busy session answer in words', async () => {
   const { lines, said } = await ask(async () => { throw Object.assign(new Error('Still starting. Send it again.'), { code: 'busy' }); });
   assert.deepEqual(said, ['Still starting. Send it again.']);
   assert.ok(!lines.some((l) => l.type === 'error'));
+});
+
+test('each turn logs where its time went on this side, from the first engine event to the first sentence out', async () => {
+  const logged = [];
+  await ask(async (onEvent) => {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    onEvent({ type: 'status' });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    onEvent({ type: 'tool', name: 'GetLiveContext' });
+    deltas(onEvent, ['It is', ' locked', '.', ' Anything else?']);
+    return reply('It is locked. Anything else?');
+  }, undefined, logged);
+  assert.equal(logged.length, 1);
+  const fields = Object.fromEntries(logged[0].replace('phone-timing ', '').split(' ').map((kv) => kv.split('=')));
+  assert.ok(logged[0].startsWith('phone-timing '));
+  assert.ok(Number(fields.first_event_ms) >= 10, 'the engine took a moment to start');
+  assert.ok(Number(fields.first_tool_ms) >= Number(fields.first_event_ms));
+  assert.equal(fields.tools, '1');
+  assert.ok(Number(fields.first_text_ms) >= Number(fields.first_tool_ms));
+  assert.ok(Number(fields.first_piece_ms) >= Number(fields.first_text_ms), 'a sentence cannot leave before its first words arrive');
+  assert.ok(Number(fields.done_ms) >= Number(fields.first_piece_ms));
+});
+
+test('a filler sent before the engine spoke is not counted as its first spoken sentence', async () => {
+  const logged = [];
+  const { said } = await ask(
+    async (onEvent) => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      deltas(onEvent, ['Finished the job.']);
+      return reply('Finished the job.');
+    },
+    { tickMs: 5, pingMs: 20, firstNoticeMs: 40, noticeMs: 100 },
+    logged,
+  );
+  assert.equal(said[0], 'Working on it.');
+  const fields = Object.fromEntries(logged[0].replace('phone-timing ', '').split(' ').map((kv) => kv.split('=')));
+  assert.ok(Number(fields.first_text_ms) >= 100, 'the engine spoke after the filler');
+  assert.ok(Number(fields.first_piece_ms) >= Number(fields.first_text_ms), 'the filler did not set first_piece_ms');
+});
+
+test('a turn that fails before the engine says anything still logs, without the hops it never reached', async () => {
+  const logged = [];
+  await ask(async () => { throw new Error('engine would not start'); }, undefined, logged);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /^phone-timing done_ms=\d+$/);
 });

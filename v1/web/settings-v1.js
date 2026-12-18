@@ -14,6 +14,7 @@
   ];
 
   let activeTab = 'engines';
+  let memoryNote = ''; // what the last "Keep all" did, shown once
   let overlay = null;
 
   async function api(url, opts = {}) {
@@ -326,15 +327,34 @@
             <span class="chip ${health.qmd?.ok ? 'ok' : 'bad'}">${health.qmd?.ok ? 'Connected' : 'Offline'}</span>
           </div>
           <div class="n1s-h">Pending Proposals (${items.length})</div>
+          ${items.length ? `<div class="n1s-actions"><button type="button" class="btn pri" id="n1s-mem-all">Keep all ${items.length}</button></div>` : ''}
+          <p class="sub" id="n1s-mem-note" role="status">${esc(memoryNote)}</p>
           ${items.length ? items.map((p) => `
             <div class="n1s-row">
-              <div><strong>${esc(p.title || p.id)}</strong><div class="sub">${esc(p.scope || '')}</div></div>
+              <div><strong>${esc(p.title || p.id)}</strong><div class="sub">${esc([p.scope || '', [p.wing, p.room].filter(Boolean).join('/')].filter(Boolean).join(' · '))}</div></div>
               <div class="n1s-actions">
                 <button type="button" class="btn pri" data-mok="${esc(p.id)}">Keep</button>
                 <button type="button" class="btn" data-mno="${esc(p.id)}">Drop</button>
               </div>
             </div>`).join('') : '<p class="sub">No pending memory proposals.</p>'}`;
 
+        memoryNote = '';
+        const all = bodyEl.querySelector('#n1s-mem-all');
+        if (all) {
+          all.onclick = async () => {
+            if (!confirm(`Keep all ${items.length} waiting notes? They go into memory without reading them one by one.`)) return;
+            all.disabled = true;
+            all.textContent = 'Keeping…';
+            try {
+              const { data } = await api('/api/memory/file-all', { method: 'POST' });
+              const left = data.left || [];
+              memoryNote = `Kept ${data.kept} note(s).${left.length ? ` ${left.length} could not be kept: ${left.slice(0, 3).map((x) => `${x.title} (${x.reason})`).join('; ')}` : ''}`;
+            } catch (err) {
+              memoryNote = `Keep all failed: ${err.message}`;
+            }
+            renderTab('memory');
+          };
+        }
         bodyEl.querySelectorAll('[data-mok]').forEach((b) => {
           b.onclick = async () => { await api('/api/memory/approve', { method: 'POST', body: { id: b.dataset.mok } }); renderTab('memory'); };
         });

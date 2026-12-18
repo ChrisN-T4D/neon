@@ -346,3 +346,119 @@ test('createQuotaCollector deduplicates concurrent refreshes and exposes cached 
   assert.equal(collector.getCached('agy').windows[0].percent, 30);
   assert.equal(collector.isFresh('agy'), true);
 });
+
+test('EngineRouter honors a manual pick but says when that engine is cooling down, nearly out or used up', () => {
+  const { dir, cfg } = mkTempConfig();
+  const now = Date.parse('2026-12-10T04:24:00Z');
+  const future = '2026-12-11T09:00:00Z';
+  const mk = (windowsByEngine) => new EngineRouter({
+    registry: new EngineRegistry({ configDir: cfg }),
+    defaults: { frontierPreference: ['claude', 'agy'], localEngine: 'opencode' },
+    nowFn: () => now,
+    quotaCollector: fakeQuotaCollector(windowsByEngine),
+  });
+
+  try {
+    // Healthy plan: no notice at all.
+    const healthy = mk({ agy: [{ kind: 'weekly', label: 'week', percent: 40, resetsAt: future }] });
+    const ok = healthy.pick({ requested: 'agy', page: 'projects', prompt: 'implement it' });
+    assert.deepEqual([ok.engineId, ok.reason, ok.notice], ['agy', 'manual', undefined]);
+
+    // Close to the limit: still agy, with a heads-up.
+    const hot = mk({ agy: [{ kind: 'weekly', label: 'week', percent: 95, resetsAt: future }] })
+      .pick({ requested: 'agy', page: 'projects', prompt: 'implement it' });
+    assert.equal(hot.engineId, 'agy');
+    assert.match(hot.notice, /Antigravity week at 95%: close to its limit/);
+
+    // Used up: still honored, and the notice says the turn switches if the limit stops it.
+    const spent = mk({ agy: [{ kind: 'weekly', label: 'week', percent: 100, resetsAt: future }] })
+      .pick({ requested: 'agy', page: 'projects', prompt: 'implement it' });
+    assert.equal(spent.engineId, 'agy');
+    assert.match(spent.notice, /week at 100%.*used up.*switches to another engine/);
+
+    // Cooling down after a limit.
+    const cooling = mk({});
+    cooling.markRateLimited('agy', 'Individual quota reached. Resets in 2h.');
+    const paused = cooling.pick({ requested: 'agy', page: 'projects', prompt: 'implement it' });
+    assert.equal(paused.engineId, 'agy');
+    assert.match(paused.notice, /paused for about \d+ min/);
+
+    // A local engine never gets one, and private turns still go local.
+    assert.equal(mk({}).pick({ requested: 'opencode', page: 'projects', prompt: 'x' }).notice, undefined);
+    assert.equal(mk({ agy: [{ kind: 'weekly', label: 'week', percent: 100, resetsAt: future }] })
+      .pick({ requested: 'agy', page: 'projects', prompt: 'x', localOnly: true }).engineId, 'opencode');
+
+    // Auto with only a hot engine left says so instead of choosing it silently.
+    const onlyHot = mk({
+      claude: [{ kind: 'weekly', label: 'week', percent: 100, resetsAt: future }],
+      agy: [{ kind: 'weekly', label: 'week', percent: 97, resetsAt: future }],
+    }).pick({ page: 'projects', prompt: 'architect the new router' });
+    assert.equal(onlyHot.engineId, 'agy');
+    assert.match(onlyHot.notice, /Claude Code week at 100%.*using Antigravity/);
+    const hotAlone = mk({
+      claude: [{ kind: 'weekly', label: 'week', percent: 95, resetsAt: future }],
+      agy: [{ kind: 'weekly', label: 'week', percent: 100, resetsAt: future }],
+    }).pick({ page: 'projects', prompt: 'architect the new router' });
+    assert.match(hotAlone.notice || '', /close to its limit/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('SessionManager fails over from a hand-picked cloud engine, tells the next engine, records the route, and never leaves a private turn', async () => {
+  const { dir, cfg, data } = mkTempConfig();
+
+  try {
+    const reg = new EngineRegistry({ configDir: cfg });
+    const mcpResolver = new McpResolver({ configDir: cfg });
+    const prompts = [];
+    const called = [];
+    reg.createRunner = (id) => ({
+      id,
+      label: id,
+      tier: id === 'opencode' ? 'local' : 'frontier',
+      supportsSteer: false,
+      start({ prompt }) {
+        called.push(id);
+        prompts.push({ id, prompt });
+        async function* events() {
+          if (id === 'agy') {
+            yield { type: 'error', message: 'Individual quota reached. Resets in 31h59m24s.', rateLimited: true };
+            yield { type: 'done', threadId: 'a1', text: '', contextTokens: 0 };
+          } else {
+            yield { type: 'text_delta', text: `Answered by ${id}` };
+            yield { type: 'done', threadId: `${id}-1`, text: `Answered by ${id}`, contextTokens: 100 };
+          }
+        }
+        return { events: events(), steer: () => false, cancel: () => {} };
+      },
+    });
+    const router = new EngineRouter({ registry: reg, defaults: { frontierPreference: ['claude', 'agy'], localEngine: 'opencode' } });
+    const sess = new SessionManager({ scopeId: 'main', dir: path.join(data, 'manual'), registry: reg, router, mcpResolver });
+    const seen = [];
+    sess.on('stream', (ev) => seen.push(ev));
+
+    const res = await sess.send('Please implement the banner change in the ambient UI.', { engine: 'agy' });
+    assert.deepEqual(called, ['agy', 'claude'], 'the hand-picked engine ran out, so Claude took over');
+    assert.equal(res.assistantEvent.engine, 'claude');
+    assert.deepEqual(
+      { requested: res.assistantEvent.route.requested, engineId: res.assistantEvent.route.engineId, reason: res.assistantEvent.route.reason, from: res.assistantEvent.route.failedOverFrom },
+      { requested: 'agy', engineId: 'claude', reason: 'auto_failover', from: 'agy' },
+    );
+    assert.match(res.assistantEvent.route.notice, /Antigravity hit its usage limit, so Claude Code is taking over/);
+    assert.match(prompts.find((p) => p.id === 'claude').prompt, /\[Handoff\] Antigravity ran out of usage partway.*git status/s);
+    assert.doesNotMatch(prompts.find((p) => p.id === 'agy').prompt, /\[Handoff\]/);
+    assert.ok(seen.some((ev) => ev.type === 'run_start' && ev.engineId === 'claude' && ev.reason === 'auto_failover' && /taking over/.test(ev.notice)));
+
+    // A private (local-only) turn is never handed to a cloud engine, even when a cloud engine was asked for.
+    called.length = 0;
+    const priv = new SessionManager({ scopeId: 'main', dir: path.join(data, 'private'), registry: reg, router: new EngineRouter({ registry: reg, defaults: { frontierPreference: ['claude', 'agy'], localEngine: 'opencode' } }), mcpResolver });
+    priv.state.localOnly = true;
+    const res2 = await priv.send('Summarize the private notes.', { engine: 'agy' });
+    assert.deepEqual(called, ['opencode']);
+    assert.equal(res2.assistantEvent.engine, 'opencode');
+    assert.equal(res2.assistantEvent.route.reason, 'local_only');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

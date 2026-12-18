@@ -5,6 +5,7 @@ import { createQuotaCollector } from '../lab/quotas.mjs';
 import { LIMITS as attachmentLimits } from '../sessions/attachments.mjs';
 import { suggestTopic } from '../sessions/topics.mjs';
 import { documentSessionId, validateScope as defaultValidateScope } from '../sessions/scopes.mjs';
+import { createToolNarrator, createNarrationReplies, NARRATION_DEFAULTS } from '../voice/narration.mjs';
 
 function partOfDay() {
   const h = new Date().getHours();
@@ -38,8 +39,11 @@ function mapStoredEvent(ev, ownerUser = 'owner') {
       data: {
         role: 'assistant',
         text: ev.text || '',
+        runId: ev.runId,
+        error: ev.error || null,
         ...(Array.isArray(ev.blocks) && ev.blocks.length ? { blocks: ev.blocks } : {}),
         ...(Array.isArray(ev.tools) && ev.tools.length ? { tools: ev.tools } : {}),
+        ...(ev.route && typeof ev.route === 'object' ? { route: ev.route } : {}),
       },
     };
   }
@@ -105,9 +109,11 @@ export function createLegacyUiAdapter({
   knownDocScopes = new Set(),
   validateScope = null,
   getWiredSession,
+  narrationReplies = null,
   sendJson,
   readJsonBody,
 }) {
+  const sharedNarrationReplies = narrationReplies || createNarrationReplies();
   const ownerUser = cfg.neon.owner?.user || os.userInfo().username || 'owner';
   const ownerName = cfg.neon.owner?.name || ownerUser;
   const hostName = os.hostname();
@@ -120,6 +126,18 @@ export function createLegacyUiAdapter({
   const hookedScopes = new Set();
   const readCursors = new Map(); // scopeId -> seq
   const jobLastState = new Map(); // jobId -> { status, step }
+  const JOB_STATE_CAP = 200;
+  const JOB_TERMINAL = ['completed', 'failed', 'merged', 'discarded', 'cancelled'];
+  // Remember a job's last state, and once there are more than JOB_STATE_CAP entries drop the oldest finished ones.
+  // A job that is still running is never dropped: losing it would post a second "Started branch job" message.
+  function rememberJobState(jobId, next) {
+    jobLastState.delete(jobId);
+    jobLastState.set(jobId, next);
+    for (const [id, st] of jobLastState) {
+      if (jobLastState.size <= JOB_STATE_CAP) break;
+      if (id !== jobId && JOB_TERMINAL.includes(st.status)) jobLastState.delete(id);
+    }
+  }
   const streamSeqState = new Map(); // scopeId -> { base, sub }
   const toolNamesByScope = new Map(); // scopeId -> Map<toolUseId, toolName>
   const explicitPickByScope = new Map(); // scopeId -> boolean
@@ -141,7 +159,7 @@ export function createLegacyUiAdapter({
     const scopeId = `proj-${job.projectId}`;
     const prev = jobLastState.get(job.id);
     const next = { status: job.status, step: job.currentStep };
-    jobLastState.set(job.id, next);
+    rememberJobState(job.id, next);
 
     const mgr = ensureHooked(scopeId);
     const now = new Date().toISOString();
@@ -171,7 +189,7 @@ export function createLegacyUiAdapter({
       return;
     }
 
-    if (prev?.status !== job.status && ['completed', 'failed', 'merged', 'discarded', 'cancelled'].includes(job.status)) {
+    if (prev?.status !== job.status && JOB_TERMINAL.includes(job.status)) {
       const icon = job.status === 'completed' || job.status === 'merged' ? '✓' : job.status === 'failed' ? '✗' : '•';
       const files = Array.isArray(job.filesChanged) && job.filesChanged.length
         ? `\nChanged files (${job.filesChanged.length}): ${job.filesChanged.slice(0, 8).join(', ')}`
@@ -207,6 +225,15 @@ export function createLegacyUiAdapter({
       emitSse(scopeId, mapped.type, mapped);
     });
 
+    const narrator = createToolNarrator({ replies: sharedNarrationReplies });
+    let pauseTimer = null;
+    const clearPause = () => {
+      if (pauseTimer) {
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
+      }
+    };
+
     mgr.on('stream', (ev) => {
       const now = new Date().toISOString();
       const actor = { id: ev.engineId || 'neon' };
@@ -216,6 +243,22 @@ export function createLegacyUiAdapter({
 
       if (ev.type === 'run_start') {
         toolMap.clear();
+        narrator.reset();
+        clearPause();
+        pauseTimer = setTimeout(() => {
+          pauseTimer = null;
+          const aside = narrator.onPause();
+          if (aside) {
+            emitSse(scopeId, 'voice.aside', {
+              seq: nextStreamSeq(scopeId, mgr.store.seq),
+              at: new Date().toISOString(),
+              actor,
+              type: 'voice.aside',
+              data: { text: aside.text, category: aside.category, tool: '' },
+            });
+          }
+        }, NARRATION_DEFAULTS.pauseMs);
+        pauseTimer.unref?.();
         const spec = registry.getSpec(ev.engineId);
         const klass = spec?.tier === 'local' ? 'local' : 'cloud';
         emitSse(scopeId, 'run.started', {
@@ -225,29 +268,52 @@ export function createLegacyUiAdapter({
           type: 'run.started',
           data: {
             runner: ev.engineId,
+            runId: ev.runId,
+            capabilities: ev.capabilities,
             role: ev.mode || 'plan_first',
             engine: spec?.label || ev.engineId,
             model: spec?.model || ev.engineId,
             class: klass,
             klass,
             notice: ev.notice || (ev.reason ? `${ev.engineId} (${ev.reason})` : ''),
+            // The same facts, separate and in words, for UIs that show why an engine was chosen.
+            reason: ev.reason || '',
+            routeNotice: ev.notice || '',
           },
         });
       } else if (ev.type === 'text_delta') {
-        emitSse(scopeId, 'message.delta', { seq, at: now, actor, type: 'message.delta', data: { text: ev.text } });
+        if (String(ev.text || '').trim()) {
+          clearPause();
+          narrator.noteText(ev.text);
+        }
+        emitSse(scopeId, 'message.delta', { seq, at: now, actor, type: 'message.delta', data: { text: ev.text, runId: ev.runId, blockId: ev.blockId, start: ev.start } });
       } else if (ev.type === 'thinking_delta') {
-        emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text } });
+        emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text, runId: ev.runId, blockId: ev.blockId, start: ev.start } });
       } else if (ev.type === 'tool_use') {
         if (ev.id && ev.name) toolMap.set(ev.id, ev.name);
-        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool' } });
+        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool', id: ev.id, runId: ev.runId, parentId: ev.parentId } });
+        const aside = narrator.onTool(ev.name || 'tool');
+        if (aside) {
+          clearPause();
+          emitSse(scopeId, 'voice.aside', {
+            seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq),
+            at: now,
+            actor,
+            type: 'voice.aside',
+            data: { text: aside.text, category: aside.category, tool: aside.tool },
+          });
+        }
       } else if (ev.type === 'tool_result') {
         const toolName = (ev.id && toolMap.get(ev.id)) || ev.name || 'tool';
-        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, ok: !ev.isError } });
+        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, id: ev.id, runId: ev.runId, ok: ev.status === 'incomplete' ? null : !ev.isError, status: ev.status } });
       } else if (ev.type === 'run_end') {
-        if (ev.error) {
+        clearPause();
+        toolMap.clear(); // the run is over; its tool-use names are not needed until the next run
+        const cancelled = ev.error === 'Stopped.';
+        if (ev.error && !cancelled) {
           emitSse(scopeId, 'run.error', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.error', data: { message: ev.error } });
         }
-        emitSse(scopeId, 'run.finished', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.finished', data: {} });
+        emitSse(scopeId, 'run.finished', { seq: nextStreamSeq(scopeId, ev.seq || mgr.store.seq), at: now, actor, type: 'run.finished', data: { runId: ev.runId, reason: cancelled ? 'cancelled' : ev.error ? 'error' : 'completed' } });
       }
     });
 
@@ -656,6 +722,7 @@ export function createLegacyUiAdapter({
             ok: Boolean(s.ready),
             reason,
             note: s.version || '',
+            capabilities: e.capabilities,
           };
         });
       const autoId = router.pick({ requested: 'auto', page: mgr.page, localOnly: st.localOnly, prompt: '' }).engineId;
@@ -673,12 +740,14 @@ export function createLegacyUiAdapter({
           engine: curSpec?.label || curId,
           model: curSpec?.model || curId,
           class: curSpec?.tier === 'local' ? 'local' : 'cloud',
+          capabilities: runners.find((r) => r.id === curId)?.capabilities,
         },
         lastRun: {
           runner: curId,
           role: st.mode,
           model: curSpec?.model || curId,
           class: curSpec?.tier === 'local' ? 'local' : 'cloud',
+          capabilities: runners.find((r) => r.id === curId)?.capabilities,
         },
         runners,
         pick: pickForScope(scopeId),

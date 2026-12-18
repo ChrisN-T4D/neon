@@ -1,3 +1,4 @@
+import { createOpenCodeTools } from './opencode-tools.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -17,6 +18,9 @@ const MCP_QUIET_MS = 400;
 const BEGIN_TIMEOUT_MS = 60000;
 const PICKUP_GRACE_MS = 15000;
 const CALL_TIMEOUT_MS = 30000;
+// OpenCode's own web search. Built-in providers (exa, firecrawl, parallel, tavily, tinyfish) all work without an API key;
+// the query goes to the provider named here, so spec.webSearchProvider in the engine config can change it.
+const DEFAULT_WEB_SEARCH_PROVIDER = 'exa';
 
 function eventQueue() {
   const items = [];
@@ -166,8 +170,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
   const inflight = new Set(); // added messages still being posted
   const pending = new Set(); // added messages the server accepted but has not given to the model yet
   const delivered = new Set();
-  const toolNames = new Map();
-  const calledTools = new Set();
+  const toolEvent = createOpenCodeTools((event) => out.push(event));
   let markReady;
   const ready = new Promise((resolve) => { markReady = resolve; });
 
@@ -250,7 +253,7 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     const chunk = !textStreamed && reply && !text.startsWith('\n') ? `\n\n${text}` : text;
     textStreamed = true;
     reply += chunk;
-    out.push({ type: 'text_delta', text: chunk });
+    out.push({ type: 'text_delta', blockId: textKey, text: chunk });
   };
 
   const appendText = (key, text) => {
@@ -303,17 +306,6 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
     }
     reconnecting = false;
     if (!closed && !stopping) finish('Could not reconnect to OpenCode after five attempts. The turn could not be monitored.');
-  };
-
-  const toolUse = (id, input) => {
-    if (calledTools.has(id)) return;
-    calledTools.add(id);
-    out.push({ type: 'tool_use', id, name: toolNames.get(id) || 'tool', input });
-  };
-
-  const toolResult = (id, isError, output) => {
-    toolUse(id);
-    out.push({ type: 'tool_result', id, isError, output: String(output || '').slice(0, 1200) });
   };
 
   const onEvent = (ev) => {
@@ -401,17 +393,11 @@ function runTurn({ child, password, workdir, resume, systemPrompt, prompt, files
         think(`OpenCode is retrying${lastError ? `: ${lastError}` : '.'}`);
         break;
       case 'session.tool.input.started':
-        toolNames.set(d.id, d.name);
-        calledTools.delete(d.id);
-        break;
       case 'session.tool.called':
-        toolUse(d.id, d.input);
-        break;
+      case 'session.tool.progress':
       case 'session.tool.success':
-        toolResult(d.id, false, (d.content || []).map((c) => c.text || '').join('\n'));
-        break;
       case 'session.tool.failed':
-        toolResult(d.id, true, d.error?.message);
+        toolEvent(ev.type, d);
         break;
       case 'session.step.ended':
         if (d.tokens) contextTokens = (d.tokens.input || 0) + (d.tokens.cache?.read || 0);
@@ -556,7 +542,10 @@ export function createOpenCodeRunner(spec) {
     contextCap: spec.contextCap || 48000,
     supportsSteer: true,
 
-    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true, lease: leaseOption }) {
+    // webSearch: true only when the caller says the turn is not private. Without a provider pinned in the config,
+    // OpenCode's first search opens a provider-choice dialog that Neon cannot answer, and it expires as "Web search
+    // cancelled". Pinning the provider makes the dialog never appear; every built-in provider works without a key.
+    start({ prompt, cwd, systemPrompt, resume, mcpConfig, model, env = {}, attachments = [], nativeTools = true, webSearch = false, lease: leaseOption }) {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon1-opencode-'));
       const configDir = path.join(tmpDir, 'opencode');
       fs.mkdirSync(configDir, { recursive: true });
@@ -569,7 +558,7 @@ export function createOpenCodeRunner(spec) {
       // worker takes it first so it can say "busy" without starting anything); otherwise the run waits for its turn.
       const lease = leaseOption === false || spec.lease === false
         ? null
-        : leaseOption || createLease({ baseUrl, holder: 'neon-opencode', job: `Neon · ${spec.label || 'OpenCode'}` });
+        : leaseOption || createLease({ baseUrl, holder: 'neon-opencode', job: `Neon - ${spec.label || 'OpenCode'}` });
 
       const mcp = {};
       for (const [name, cfg] of Object.entries(mcpConfig || {})) {
@@ -613,6 +602,8 @@ export function createOpenCodeRunner(spec) {
           },
         },
         model: `local/${modelId}`,
+        // Private turns get no web search at all (a query would carry their text off the machine).
+        websearch: webSearch ? { provider: spec.webSearchProvider || DEFAULT_WEB_SEARCH_PROVIDER } : false,
         mcp,
         agents: {
           // Neon never shows OpenCode's session title, and writing one is a model call that goes ahead of the answer
@@ -632,6 +623,7 @@ export function createOpenCodeRunner(spec) {
         policies: [
           'question',
           ...(nativeTools === false ? ['shell', 'bash', 'read', 'edit', 'write', 'glob', 'grep', 'webfetch', 'subagent'] : []),
+          ...(webSearch ? [] : ['websearch']),
         ].map((resource) => ({ action: 'tool.use', resource, effect: 'deny' })),
       };
       const ocConfigPath = path.join(configDir, 'opencode.json');

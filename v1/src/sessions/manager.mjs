@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { interactionEvents } from '../engines/interaction.mjs';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -414,7 +416,9 @@ export class SessionManager extends EventEmitter {
       'auto_local_grunt',
       'auto_local_quick',
     ]);
-    if (requestedEngine === 'auto' && !effectiveLocalOnly && !localAutoReasons.has(pick.reason)) {
+    const manualCloud = requestedEngine !== 'auto' && !effectiveLocalOnly && pick.reason === 'manual'
+      && this.registry.getSpec(pick.engineId)?.tier !== 'local';
+    if ((requestedEngine === 'auto' && !effectiveLocalOnly && !localAutoReasons.has(pick.reason)) || manualCloud) {
       await this.router.refreshQuotas?.().catch(() => {});
       pick = this.router.pick({
         requested: requestedEngine,
@@ -424,6 +428,8 @@ export class SessionManager extends EventEmitter {
         lastEngine: this.#lastFrontierEngine(),
       });
     }
+    // How this turn got its engine, kept on the reply so the chat can always say why.
+    const route = { requested: requestedEngine, engineId: pick.engineId, reason: pick.reason, ...(pick.notice ? { notice: pick.notice } : {}) };
 
     const spec = this.registry.getSpec(pick.engineId);
     const rolloverReason = this.#shouldRollover(spec?.contextCap || 125000);
@@ -517,6 +523,9 @@ export class SessionManager extends EventEmitter {
       if (catchUpText) promptParts.push(`[Earlier messages from other engine in this segment]\n${catchUpText}`);
       const attCtx = atts.length ? await this.#buildAttachmentContext(atts, runner) : { promptBlock: '', deliver: [] };
       if (attCtx.promptBlock) promptParts.push(attCtx.promptBlock);
+      if (opts.failedFrom) {
+        promptParts.push(`[Handoff] ${opts.failedFrom} ran out of usage partway through this request, so you are taking over. It may already have changed files or run commands: check the working tree (for example git status and git diff) before redoing anything, then finish the request.`);
+      }
       promptParts.push(trimmed || 'Please examine the attached file(s).');
       const composedPrompt = promptParts.join('\n\n');
 
@@ -538,15 +547,19 @@ export class SessionManager extends EventEmitter {
           resume: resumeId,
           mcpConfig,
           nativeTools: Boolean(this.project) || activePage === 'projects',
+          webSearch: !effectiveLocalOnly && !this.project?.localOnly,
           env: runEnv,
           attachments: attCtx.deliver,
         });
 
+      const runId = randomUUID();
       this.activeRun = { engineId, tier: runner.tier, cancel: handle.cancel, steer: handle.steer, privacy };
       this.state.active = { engineId, startedAt: Date.now(), userSeq: userEv.seq };
       this.#saveState();
       this.emit('stream', {
         type: 'run_start',
+        runId,
+        capabilities: runner.capabilities || null,
         scopeId: this.scopeId,
         engineId,
         reason: pickReason,
@@ -569,7 +582,7 @@ export class SessionManager extends EventEmitter {
       let sawToolSinceText = false;
 
       try {
-        for await (const ev of handle.events) {
+        for await (const ev of interactionEvents(handle.events, runId)) {
           if (ev.type === 'session' && ev.threadId) {
             finalThreadId = ev.threadId;
           } else if (ev.type === 'text_delta') {
@@ -581,26 +594,28 @@ export class SessionManager extends EventEmitter {
               sawToolSinceText = false;
               finalText += chunk;
               const prevBlock = blocks[blocks.length - 1];
-              if (prevBlock && prevBlock.type === 'text') prevBlock.text += chunk;
-              else blocks.push({ type: 'text', text: chunk });
+              if (prevBlock && prevBlock.type === 'text' && prevBlock.id === ev.blockId) prevBlock.text += chunk;
+              else blocks.push({ type: 'text', id: ev.blockId, runId, text: chunk });
             }
-            this.emit('stream', { type: 'text_delta', scopeId: this.scopeId, engineId, text: chunk });
+            this.emit('stream', { type: 'text_delta', scopeId: this.scopeId, engineId, runId, blockId: ev.blockId, text: chunk });
             if (onEvent) onEvent({ type: 'text', text: chunk });
           } else if (ev.type === 'thinking_delta') {
-            this.emit('stream', { type: 'thinking_delta', scopeId: this.scopeId, engineId, text: ev.text });
+            const prev = blocks.at(-1);
+            if (prev?.type === 'thinking' && prev.id === ev.blockId) prev.text += ev.text || '';
+            else blocks.push({ type: 'thinking', id: ev.blockId, runId, text: ev.text || '' });
+            this.emit('stream', { type: 'thinking_delta', scopeId: this.scopeId, engineId, runId, blockId: ev.blockId, text: ev.text, start: ev.start });
           } else if (ev.type === 'tool_use') {
             toolLog.push(ev.name);
             sawToolSinceText = true;
-            const tb = { type: 'tool', id: ev.id || null, name: ev.name, ok: null };
+            const tb = { type: 'tool', id: ev.id, runId, parentId: ev.parentId || null, name: ev.name, ok: null, status: 'running' };
             blocks.push(tb);
             if (ev.id) toolBlockById.set(ev.id, tb);
-            this.emit('stream', { type: 'tool_use', scopeId: this.scopeId, engineId, id: ev.id, name: ev.name, input: ev.input });
+            this.emit('stream', { type: 'tool_use', scopeId: this.scopeId, engineId, runId, parentId: ev.parentId || null, id: ev.id, name: ev.name, input: ev.input });
             if (onEvent) onEvent({ type: 'tool', name: ev.name });
           } else if (ev.type === 'tool_result') {
-            const tb = (ev.id && toolBlockById.get(ev.id))
-              || [...blocks].reverse().find((b) => b.type === 'tool' && b.ok === null);
-            if (tb) tb.ok = !ev.isError;
-            this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, id: ev.id, isError: ev.isError, output: ev.output });
+            const tb = toolBlockById.get(ev.id);
+            if (tb) { tb.ok = ev.status === 'incomplete' ? null : !ev.isError; tb.status = ev.status || (ev.isError ? 'failed' : 'completed'); }
+            this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, runId, id: ev.id, name: ev.name, status: ev.status, isError: ev.isError, output: ev.output });
           } else if (ev.type === 'handoff') {
             handoff = ev.reason || 'needs the agent';
           } else if (ev.type === 'error') {
@@ -620,13 +635,13 @@ export class SessionManager extends EventEmitter {
         this.state.active = null;
       }
 
-      const cleanBlocks = blocks
-        .map((b) => (b.type === 'text' ? { type: 'text', text: b.text.trim() } : { type: 'tool', name: b.name, ok: b.ok !== false }))
-        .filter((b) => b.type !== 'text' || b.text.length > 0);
+      const cleanBlocks = blocks.map((b) => b.type === 'tool'
+        ? { ...b, status: b.status === 'running' ? 'incomplete' : b.status }
+        : { ...b }).filter((b) => b.type === 'tool' || b.text?.trim());
 
       return {
         engineId, finalText, finalThreadId, contextTokens, rateLimited, errorMsg, toolLog, blocks: cleanBlocks,
-        quick: Boolean(quick), handoff,
+        quick: Boolean(quick), handoff, runId,
       };
     };
 
@@ -637,24 +652,32 @@ export class SessionManager extends EventEmitter {
       result = await runAttempt(pick.engineId, 'voice_handoff', null, { skipQuick: true });
     }
 
-    // Record cooldown whenever any engine hits a quota/rate limit, and auto-failover if auto-routed
+    // Record cooldown whenever any engine hits a quota/rate limit, and fail over to another cloud engine unless the turn is private
     if (result.rateLimited) {
       this.router.markRateLimited(result.engineId, result.errorMsg || undefined);
-      if (requestedEngine === 'auto' && !effectiveLocalOnly) {
+      // A private turn never leaves the local model, and a local engine has no plan to run out of; anything else may switch,
+      // including an engine picked by hand (the person is told, and the handoff note tells the next engine what happened).
+      const label = (id) => this.registry.getSpec(id)?.label || id;
+      if (!effectiveLocalOnly && this.registry.getSpec(result.engineId)?.tier !== 'local') {
         const nextPick = this.router.pick({
           requested: 'auto',
           page: activePage,
           localOnly: effectiveLocalOnly,
           prompt: trimmed,
+          escalate: true,
         });
         if (nextPick.engineId !== result.engineId) {
-          const failoverNotice = `${result.engineId} hit quota/rate-limit — automatically switching to ${nextPick.engineId}.`;
+          const failoverNotice = `${label(result.engineId)} hit its usage limit, so ${label(nextPick.engineId)} is taking over${nextPick.reason === 'fallback_local_quota_exhausted' ? ' (the other cloud plans are used up too)' : ''}.`;
           this.emit('stream', {
             type: 'notice',
             scopeId: this.scopeId,
             text: failoverNotice,
           });
-          result = await runAttempt(nextPick.engineId, 'auto_failover', failoverNotice);
+          route.failedOverFrom = result.engineId;
+          route.engineId = nextPick.engineId;
+          route.reason = 'auto_failover';
+          route.notice = failoverNotice;
+          result = await runAttempt(nextPick.engineId, 'auto_failover', failoverNotice, { failedFrom: label(result.engineId) });
         }
       }
     }
@@ -667,7 +690,9 @@ export class SessionManager extends EventEmitter {
       text: assistantText,
       blocks: Array.isArray(result.blocks) && result.blocks.length ? result.blocks : null,
       tools: result.toolLog,
+      runId: result.runId,
       error: result.errorMsg || null,
+      route,
       ...(result.quick ? { lane: 'quick' } : {}),
       ...privacy,
     });
@@ -686,7 +711,7 @@ export class SessionManager extends EventEmitter {
 
     this.turnOpen = false; // so the state sent with the finished turn says idle
     this.emit('event', assistantEv);
-    this.emit('stream', { type: 'run_end', scopeId: this.scopeId, engineId: result.engineId, seq: assistantEv.seq, error: result.errorMsg });
+    this.emit('stream', { type: 'run_end', scopeId: this.scopeId, engineId: result.engineId, runId: result.runId, seq: assistantEv.seq, error: result.errorMsg });
     this.emit('state', this.getState());
     if (onEvent) onEvent({ type: 'done' });
 

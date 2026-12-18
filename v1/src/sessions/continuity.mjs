@@ -70,7 +70,7 @@ export async function buildContinuityContext({
   summarizeTimeoutMs = 3000,
 } = {}) {
   const cleanPrompt = String(prompt || '').trim();
-  if (!memoryClient || typeof memoryClient.search !== 'function') return '';
+  if (!memoryClient || typeof memoryClient.recall !== 'function') return '';
   if (cleanPrompt.length < 8 || cleanPrompt.startsWith('/')) return '';
   // Document chats are scoped strictly to the open Writing document.
   if (kind === 'document') return '';
@@ -79,7 +79,7 @@ export async function buildContinuityContext({
     ? `${project.name} ${cleanPrompt}`
     : cleanPrompt;
 
-  const hit = await memoryClient.search(searchQuery, { limit: 5, timeoutMs: searchTimeoutMs });
+  const hit = await memoryClient.recall(searchQuery, { limit: 5, timeoutMs: searchTimeoutMs });
   if (!hit.ok || !hit.text) return '';
 
   const trimmedRaw = fallbackExcerpt(hit.text, MAX_RAW_CHARS);

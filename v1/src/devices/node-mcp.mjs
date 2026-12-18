@@ -1,3 +1,5 @@
+import { readBodyBuffer } from '../http-body.mjs';
+
 const DEFAULT_CAD_CONFIG = {
   device: 'my-pc',
   dir: 'C:\\Users\\me\\cad',
@@ -41,13 +43,7 @@ function sendNoContent(res) {
 }
 
 async function readJsonBody(req) {
-  const chunks = [];
-
-  for await (const chunk of req) {
-    chunks.push(chunk);
-  }
-
-  const raw = Buffer.concat(chunks).toString('utf8');
+  const raw = (await readBodyBuffer(req)).toString('utf8'); // capped: a body over the limit throws with status 413
 
   if (!raw) {
     return {};
@@ -301,7 +297,7 @@ export function createDeviceMcpHandler({ nodeHub, cadConfig = {} } = {}) {
     try {
       body = await readJsonBody(req);
     } catch (err) {
-      return sendJson(res, 400, jsonRpcError(null, -32700, err.message));
+      return sendJson(res, err.status || 400, jsonRpcError(null, err.status ? -32600 : -32700, err.message));
     }
 
     const { id = null, method, params = {} } = body;

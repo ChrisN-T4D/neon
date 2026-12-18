@@ -1,0 +1,21 @@
+# The Strata job broker: the one door to the local model (see README.md). Run it with the settings in .env (copy .env.example):
+#   docker compose --env-file /path/to/.env -p 27b-job-broker up -d --build
+# The queue database lives in BROKER_DATA_DIR (default ./data), outside the repo's tracked files.
+services:
+  job-broker:
+    build: .
+    container_name: 27b-job-broker
+    restart: unless-stopped
+    environment:
+      BROKER_DB: /var/lib/broker/queue.sqlite3
+      BROKER_UPSTREAM: ${BROKER_UPSTREAM:-http://host.docker.internal:11400}
+      BROKER_MAX_JOB_SECONDS: "1800"
+      # The optional GPU-sharing proxy (image, music, whisper). Unset means those routes answer 503 "not configured".
+      GPU_AGENT_URL: ${GPU_AGENT_URL:-}
+      GPU_AGENT_TOKEN: ${GPU_AGENT_TOKEN:-}
+      GPU_IMAGE_UPSTREAM: ${GPU_IMAGE_UPSTREAM:-}
+      GPU_MUSIC_UPSTREAM: ${GPU_MUSIC_UPSTREAM:-}
+      GPU_WHISPER_UPSTREAM: ${GPU_WHISPER_UPSTREAM:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["${BROKER_BIND:-127.0.0.1}:11402:11402"]
+    volumes: ["${BROKER_DATA_DIR:-./data}:/var/lib/broker"]
