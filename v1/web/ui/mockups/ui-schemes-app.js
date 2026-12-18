@@ -382,6 +382,7 @@ function getBetaCtx() {
     copyMessageText,
     transitionPresenceTo,
     getPresenceMode,
+    buildProjectChatCard,
   };
 }
 
@@ -1890,8 +1891,55 @@ function buildChatPage({ singleColumn = false } = {}) {
     : h('div', { class: 'chat-layout side-right' }, chatCard, threadsCard);
 }
 
+// True when the Projects page shows the chat as a card of its own (live, desktop or tablet, with a project selected).
+function projectsHasChatCard() {
+  if (!live || appState.page !== 'projects' || appState.device === 'mobile') return false;
+  return Boolean(appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0]);
+}
+
 function buildProjectsPage() {
   return Beta.buildFullProjectsPage(getBetaCtx());
+}
+
+// The live Projects page on a desktop or tablet shows the project's chat in a card of its own,
+// with the same Plan-First/Build, engine and voice controls and the same message box as the Chat page.
+function buildProjectChatCard(current) {
+  const betaCtx = getBetaCtx();
+  // This card is the project's chat, so its message box always talks to the project.
+  if (appState.scopeOverride === 'main') appState.scopeOverride = null;
+  const msgs = current.chatMessages || [];
+  const projBusy = Boolean(live && live.projects.isChatRunning(current.id));
+  const ops = Beta.buildLiveOpsApprovals(betaCtx, current);
+  return h('section', { ...cardAttrs('proj-chat', 'var(--mood-2)', 'proj-chat-card'), 'data-project-chat': current.id },
+    makeCardHead({
+      cardId: 'proj-chat',
+      dotKind: projBusy ? 'need' : 'run',
+      title: `Chat · ${current.name}`,
+      extraRight: h('button', {
+        class: `u-pill ${appState.voiceMode === 'Muted' ? 'paused' : 'accent'}`.trim(),
+        type: 'button',
+        style: { marginLeft: 'auto', cursor: 'pointer' },
+        text: `Voice: ${appState.voiceMode}`,
+        onclick: (e) => cycleVoiceRoute(e.currentTarget),
+      }),
+    }),
+    Beta.buildChatControlsBar(betaCtx, { mobile: false }),
+    ops,
+    h('div', { class: 'proj-chat-feed' },
+      msgs.length === 0
+        ? h('div', { class: 'u-empty-state' }, h('p', { text: `No scoped messages in ${current.name} yet.` }))
+        : msgs.map((m) => buildMessageBubble(m)),
+    ),
+    h('div', { class: 'chat-composer unified proj-chat-composer', 'data-world-surface': 'chat-composer', 'data-world-radius': '16' },
+      buildNeonToggle(),
+      buildComposerField({
+        placeholder: projBusy ? 'Steer Neon…' : 'Message Neon…',
+        sendLabel: 'Send',
+        compact: false,
+        showScope: false,
+      }),
+    ),
+  );
 }
 
 function buildSettingsPage() {
@@ -3284,6 +3332,19 @@ function addSampleAttachment({ simulateError = false } = {}) {
   });
 }
 
+// Files on the clipboard. Some browsers list a pasted screenshot only under items, not under files.
+function clipboardFiles(clipboard) {
+  if (!clipboard) return [];
+  if (clipboard.files && clipboard.files.length) return Array.from(clipboard.files);
+  const out = [];
+  for (const item of Array.from(clipboard.items || [])) {
+    if (item.kind !== 'file') continue;
+    const f = item.getAsFile?.();
+    if (f) out.push(f);
+  }
+  return out;
+}
+
 function removeAttachment(id) {
   if (live) { live.removeAttachment(id); return; }
   appState.attachments = appState.attachments.filter((a) => a.id !== id);
@@ -3751,7 +3812,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
   };
 
   ta.addEventListener('paste', (e) => {
-    const items = e.clipboardData?.files;
+    const items = live ? clipboardFiles(e.clipboardData) : e.clipboardData?.files;
     if (items && items.length) {
       e.preventDefault();
       handleFilesDropOrPaste(items);
@@ -4238,7 +4299,8 @@ function renderAmbientDesktop() {
             buildLivingRoomPanel({ includeDock: false, compact: true }),
           )
         : h('div', { class: 'ambient-sub-cards' }, pageView),
-      buildAmbientWhisperDock({ isSubPage: true, presenceMode }),
+      // The live Projects page has its own chat card with a message box, so the bottom dock would be a second one.
+      projectsHasChatCard() ? null : buildAmbientWhisperDock({ isSubPage: true, presenceMode }),
     );
   }
 
@@ -4269,10 +4331,15 @@ function renderAmbientDesktop() {
 function makeStageHost({ framing = 'directorHero' } = {}) {
   const info = STATE_INFO[appState.neonState] || STATE_INFO.idle;
   const host = h('div', { class: 'neon-stage-host', 'data-framing': framing });
-  const fallback = h('div', { class: 'neon-2d-fallback' },
+  // Build the overlays in the state syncHabitatOverlays() would give them. Created visible,
+  // the 2D sprite showed for a moment on every re-render even with the 3D model ready.
+  const show2d = appState.model === '2d' || appState.loadPhase !== 'ready';
+  const loading = appState.model !== '2d' && appState.loadPhase === 'loading';
+  const fallback = h('div', { class: `neon-2d-fallback${show2d ? '' : ' hidden'}` },
     h('div', { class: 'neon-2d-sprite', style: { backgroundImage: `url(/neon/${info.sprite}.png)` } }),
   );
-  const loadBar = h('div', { class: 'neon-load-bar' }, h('i'));
+  const loadBar = h('div', { class: 'neon-load-bar', style: { display: loading ? 'block' : 'none' } },
+    h('i', { style: { width: `${Math.round((appState.loadProgress || 0) * 100)}%` } }));
   host.append(fallback, loadBar);
   return { host, framing };
 }
@@ -5207,7 +5274,7 @@ function restoreLiveView(view) {
   }
   const projFeed = document.querySelector('.proj-chat-feed');
   if (projFeed) {
-    const key = `${appState.activeProject}:${appState.projectTab}`;
+    const key = appState.device === 'mobile' ? `${appState.activeProject}:${appState.projectTab}` : `${appState.activeProject}`;
     const fresh = !view.projFeed || liveProjFeedKey !== key;
     projFeed.scrollTop = fresh || view.projFeed.nearBottom ? projFeed.scrollHeight : view.projFeed.top;
     liveProjFeedKey = key;
@@ -5603,6 +5670,18 @@ function init() {
     window.addEventListener('resize', () => {
       const want = window.innerWidth <= 640 ? 'mobile' : window.innerWidth <= 1080 ? 'tablet' : 'desktop';
       if (want !== appState.device) setDevice(want);
+    });
+    // A screenshot pasted with the page focused but no text box (after clicking a card, say) is attached to the
+    // chat the message box is talking to. Text boxes keep their own paste, and the message box handles its own files.
+    document.addEventListener('paste', (e) => {
+      if (e.defaultPrevented) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input:not([type="file"]), textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
+      if (!document.querySelector('.composer-input')) return;
+      const files = clipboardFiles(e.clipboardData);
+      if (!files.length) return;
+      e.preventDefault();
+      live.uploadFiles(files);
     });
   }
 

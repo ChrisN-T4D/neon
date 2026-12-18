@@ -498,7 +498,7 @@ export function createProjectsAdapter(deps) {
         });
         applyPlanToProject(proj, res.plan);
       }
-      appState.projectTab = 'chat';
+      if (appState.device === 'mobile') appState.projectTab = 'chat';
       await openProjectConv(pid);
       await sendProjectConv(pid, clean);
       pushToast({ text: `Sent answer to ${proj.name} chat.`, kind: 'run', durationMs: 2800 });
@@ -527,7 +527,7 @@ export function createProjectsAdapter(deps) {
         renderApp();
         return;
       }
-      appState.projectTab = 'chat';
+      if (appState.device === 'mobile') appState.projectTab = 'chat';
       await openProjectConv(pid);
       const prompt = res.chatPrompt || `Plan approved! Please implement: ${proj.plan.title}`;
       pushToast({ text: `Approved plan — sent to ${proj.name} chat.`, kind: 'run', durationMs: 3200 });
@@ -822,11 +822,11 @@ export function createProjectsAdapter(deps) {
   }
 
   // ---------------------------------------------------------------- per-project chat
-  async function sendChat(pid, text) {
+  async function sendChat(pid, text, files) {
     const proj = getProj(pid);
     if (!proj) return;
     await openProjectConv(pid);
-    await sendProjectConv(pid, text);
+    await sendProjectConv(pid, text, files);
   }
 
   async function cancelChat(pid) {
@@ -915,7 +915,8 @@ export function createProjectsAdapter(deps) {
       state.lastActiveProj = pid;
       loadProject(pid);
     }
-    if (pid && tab === 'chat') {
+    // The phone shows the chat as a tab; a desktop or tablet has it on screen all the time.
+    if (pid && (tab === 'chat' || appState.device !== 'mobile')) {
       openProjectConv(pid);
     }
     if (pid && tab === 'branch' && state.lastTab !== 'branch') {

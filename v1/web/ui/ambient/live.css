@@ -338,3 +338,104 @@ body.ambient-live .live-dev-sub { font-size: 0.74rem; color: var(--muted); }
 /* Account menu: the classic-shell link is an anchor styled like the other items; the first-run preview is a demo item. */
 body.ambient-live a.account-pop-item { display: block; box-sizing: border-box; text-decoration: none; }
 body.ambient-live [data-preview-firstrun] { display: none !important; }
+
+/* Projects on a desktop or tablet: the project list, the project's chat and the plan card side by side.
+   The list folds into a thin rail of project dots. The two-card page and the phone are untouched. */
+.app-shell[data-scheme="ambient"] .projects-layout.three-up {
+  grid-template-columns: 250px minmax(0, 1.3fr) minmax(0, 1fr);
+  align-items: stretch;
+}
+.app-shell[data-scheme="ambient"] .projects-layout.three-up.list-collapsed {
+  grid-template-columns: 54px minmax(0, 1.3fr) minmax(0, 1fr);
+}
+.projects-layout.three-up > .u-card { height: 100%; min-height: 0; }
+.projects-layout.three-up .proj-list-head-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+
+/* The chat card: the feed takes all the height that is left and scrolls inside the card, the message box stays at the bottom. */
+.projects-layout.three-up .proj-chat-card > .chat-controls-bar,
+.projects-layout.three-up .proj-chat-card > .live-ops-card,
+.projects-layout.three-up .proj-chat-card > .proj-chat-composer { flex: none; }
+.projects-layout.three-up .proj-chat-card > .live-ops-card { margin: 8px 12px 0; }
+.projects-layout.three-up .proj-chat-card .proj-chat-feed {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  padding: 12px 14px;
+  gap: 9px;
+}
+.projects-layout.three-up .proj-chat-card .proj-chat-feed > .u-empty-state { margin: auto; }
+
+/* The folded list: one round button per project, the first letter on it and its status dot in the corner. */
+.projects-layout.three-up .proj-rail-card {
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.projects-layout.three-up .proj-rail-card .card-action-btn { flex: none; }
+.projects-layout.three-up .proj-rail-dots {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+.projects-layout.three-up .proj-rail-dot {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.projects-layout.three-up .proj-rail-dot:hover { border-color: var(--border-hi); }
+.projects-layout.three-up .proj-rail-dot.on {
+  border-color: var(--mood-1);
+  background: color-mix(in srgb, var(--mood-1) 22%, rgba(255, 255, 255, 0.06));
+}
+.projects-layout.three-up .proj-rail-initial { pointer-events: none; }
+.projects-layout.three-up .proj-rail-dot .u-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  box-shadow: 0 0 0 2px var(--surface, #151926);
+}
+
+/* A narrow pane (Neon shown, or a small window): the list becomes a strip across the top, chat and plan share the row below. */
+@container subcards (max-width: 900px) {
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up,
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up.list-collapsed {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up > .projects-sidebar-card:not(.expanded),
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up > .proj-rail-card:not(.expanded) {
+    grid-column: 1 / -1;
+    height: auto;
+    align-self: start;
+  }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .u-card-body { flex: 0 1 auto; max-height: 104px; }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .project-list { flex-direction: row; flex-wrap: wrap; overflow: visible; }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .proj-item { padding: 6px 10px; gap: 7px; }
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .proj-item .u-row-sub,
+  .projects-layout.three-up > .projects-sidebar-card:not(.expanded) .proj-item .u-pill { display: none; }
+  .projects-layout.three-up .proj-rail-card { flex-direction: row; justify-content: flex-start; padding: 6px 10px; overflow-x: auto; overflow-y: hidden; }
+  .projects-layout.three-up .proj-rail-dots { flex-direction: row; }
+}
+@container subcards (max-width: 640px) {
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up,
+  .app-shell[data-scheme="ambient"] .projects-layout.three-up.list-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

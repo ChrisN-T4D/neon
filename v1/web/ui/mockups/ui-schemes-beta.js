@@ -1675,7 +1675,7 @@ export function buildNewProjectModal(ctx) {
   );
 }
 
-function buildLiveOpsApprovals(ctx, current) {
+export function buildLiveOpsApprovals(ctx, current) {
   const { h, live } = ctx;
   if (!live || !current?.opsApprovals?.length) return null;
   return h('div', { class: 'live-ops-card', 'data-proj-ops-approvals': current.id },
@@ -1832,9 +1832,9 @@ function buildLiveGitFooter(ctx, current) {
   );
 }
 
-function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
+function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride = null } = {}) {
   const { h, appState, renderApp, pushToast, setPage, nextMsgId, buildMessageBubble, live } = ctx;
-  const tab = appState.projectTab || 'plan';
+  const tab = tabOverride || appState.projectTab || 'plan';
   const opsCard = buildLiveOpsApprovals(ctx, current);
 
   if (tab === 'plan') {
@@ -2529,8 +2529,32 @@ function buildProjectTabContent(ctx, current, { mobile = false } = {}) {
   );
 }
 
+// The three-card Projects page folds the project list into a thin rail. The choice is kept in this browser;
+// until it is made, a tablet starts folded and a desktop starts open.
+const PROJECTS_RAIL_KEY = 'neon.ambient.projects-list';
+
+function projectsListCollapsed(appState) {
+  if (typeof appState.projectsListCollapsed === 'boolean') return appState.projectsListCollapsed;
+  let saved = null;
+  try { saved = localStorage.getItem(PROJECTS_RAIL_KEY); } catch { /* storage blocked */ }
+  if (saved === 'collapsed') return true;
+  if (saved === 'open') return false;
+  return appState.device === 'tablet';
+}
+
+function setProjectsListCollapsed(appState, collapsed) {
+  appState.projectsListCollapsed = collapsed;
+  try { localStorage.setItem(PROJECTS_RAIL_KEY, collapsed ? 'collapsed' : 'open'); } catch { /* storage blocked */ }
+}
+
 export function buildFullProjectsPage(ctx) {
   const { h, appState, cardAttrs, makeCardHead, reactTo, renderApp, setPage } = ctx;
+  // Live desktop and tablet: list, chat and detail side by side. The phone and the sandbox keep the two-card page.
+  const threeUp = Boolean(ctx.live && ctx.buildProjectChatCard && appState.device !== 'mobile');
+  const collapsed = threeUp && projectsListCollapsed(appState);
+  const detailTabs = threeUp ? PROJECT_TABS.filter((t) => t.id !== 'chat') : PROJECT_TABS;
+  // The chat has its own card in the three-card page, so a leftover 'chat' tab from the phone shows the plan.
+  const detailTab = threeUp && appState.projectTab === 'chat' ? 'plan' : (appState.projectTab || 'plan');
   const filters = [
     { id: 'all', label: `All (${appState.projects.length})` },
     { id: 'needs', label: 'Needs you' },
@@ -2542,18 +2566,34 @@ export function buildFullProjectsPage(ctx) {
   const filtered = appState.projects.filter((p) => appState.projectFilter === 'all' || p.status === appState.projectFilter);
   const current = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
 
+  const newProjectBtn = h('button', {
+    class: 'card-action-btn',
+    type: 'button',
+    'data-new-project-btn': 'true',
+    text: '+ New',
+    onclick: () => { appState.newProjectOpen = true; renderApp(); },
+  });
+
   const leftCard = h('section', cardAttrs('proj-list', 'var(--plan)', 'projects-sidebar-card'),
     makeCardHead({
       cardId: 'proj-list',
       title: 'Projects',
       pillText: `${filtered.length}`,
-      extraRight: h('button', {
-        class: 'card-action-btn',
-        type: 'button',
-        'data-new-project-btn': 'true',
-        text: '+ New',
-        onclick: () => { appState.newProjectOpen = true; renderApp(); },
-      }),
+      extraRight: threeUp
+        ? h('span', { class: 'proj-list-head-actions' }, newProjectBtn, h('button', {
+            class: 'card-action-btn',
+            type: 'button',
+            'data-projects-list-toggle': 'collapse',
+            title: 'Fold the project list into a thin rail',
+            'aria-label': 'Collapse the project list',
+            text: '«',
+            onclick: () => {
+              if (appState.expandedCard === 'proj-list') appState.expandedCard = null;
+              setProjectsListCollapsed(appState, true);
+              renderApp();
+            },
+          }))
+        : newProjectBtn,
     }),
     h('div', { class: 'kanban-filter' },
       filters.map((f) =>
@@ -2634,12 +2674,12 @@ export function buildFullProjectsPage(ctx) {
             }),
           }),
           h('div', { class: 'proj-subtabs', role: 'tablist', 'aria-label': 'Project views' },
-            PROJECT_TABS.map((t) =>
+            detailTabs.map((t) =>
               h('button', {
-                class: `proj-subtab-btn ${appState.projectTab === t.id ? 'on' : ''}`.trim(),
+                class: `proj-subtab-btn ${detailTab === t.id ? 'on' : ''}`.trim(),
                 type: 'button',
                 role: 'tab',
-                'aria-selected': appState.projectTab === t.id ? 'true' : 'false',
+                'aria-selected': detailTab === t.id ? 'true' : 'false',
                 'data-project-tab': t.id,
                 onclick: () => { appState.projectTab = t.id; renderApp(); },
               },
@@ -2651,10 +2691,58 @@ export function buildFullProjectsPage(ctx) {
             ),
           ),
           h('div', { class: 'u-card-body' },
-            buildProjectTabContent(ctx, current, { mobile: false }),
+            buildProjectTabContent(ctx, current, { mobile: false, tab: detailTab }),
           ),
         );
       })();
+
+  if (threeUp && current) {
+    const railCard = h('section', cardAttrs('proj-list', 'var(--plan)', 'proj-rail-card'),
+      h('button', {
+        class: 'card-action-btn proj-rail-expand',
+        type: 'button',
+        'data-projects-list-toggle': 'expand',
+        title: 'Show the project list',
+        'aria-label': 'Expand the project list',
+        text: '»',
+        onclick: () => { setProjectsListCollapsed(appState, false); renderApp(); },
+      }),
+      h('button', {
+        class: 'card-action-btn proj-rail-new',
+        type: 'button',
+        'data-new-project-btn': 'true',
+        title: 'New project',
+        'aria-label': 'New project',
+        text: '+',
+        onclick: () => { appState.newProjectOpen = true; renderApp(); },
+      }),
+      h('div', { class: 'proj-rail-dots' },
+        filtered.map((p) => {
+          const pillKind = p.status === 'needs' ? 'need' : (p.status === 'building' ? 'run' : p.status);
+          return h('button', {
+            class: `proj-rail-dot ${current.id === p.id ? 'on' : ''}`.trim(),
+            type: 'button',
+            'data-rail-project': p.id,
+            title: `${p.name} (${p.statusLabel})`,
+            'aria-label': `${p.name}, ${p.statusLabel}`,
+            onclick: (e) => {
+              appState.activeProject = p.id;
+              reactTo(e.currentTarget, p.status === 'needs' ? 'alert' : 'inspect', `Switched to ${p.name} (${p.statusLabel}).`);
+              renderApp();
+            },
+          },
+            h('span', { class: 'proj-rail-initial', text: (p.name || '?').trim().charAt(0).toUpperCase() }),
+            h('span', { class: `u-dot ${pillKind}` }),
+          );
+        }),
+      ),
+    );
+    return h('div', { class: `projects-layout three-up ${collapsed ? 'list-collapsed' : ''}`.trim(), 'data-projects-layout': 'three-up' },
+      collapsed ? railCard : leftCard,
+      ctx.buildProjectChatCard(current),
+      detailCard,
+    );
+  }
 
   const wantLeft = appState.ambientSide === 'left';
   return wantLeft

@@ -25,6 +25,10 @@ const OFFSCREEN_MESSAGES = 300; // a conversation that is not on screen keeps it
 const RENDER_EVERY_MS = 120; // streaming redraws are batched to this
 const MAX_STEPS = 5;
 const MAX_ATTACHMENTS = 6;
+// The server refuses images over 5 MiB. A screenshot above this is shrunk in the browser first.
+const IMAGE_SHRINK_ABOVE = Math.floor(4.6 * 1024 * 1024);
+// Scale and JPEG quality tried in turn until the picture fits.
+const IMAGE_SHRINK_STEPS = [[1, 0.92], [1, 0.8], [0.75, 0.8], [0.5, 0.8], [0.35, 0.75]];
 const VOICE_MODE_TO_UI = { off: 'Muted', headphones: 'Headphones', always: 'Speakers' };
 const VOICE_UI_TO_MODE = { Muted: 'off', Headphones: 'headphones', Speakers: 'always' };
 const VOICE_WORD_COUNT = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
@@ -690,11 +694,54 @@ export function attach(ctx) {
     S.fileInput.click();
   }
 
+  // The project whose chat the message box is talking to right now, or null when it is the main chat.
+  function projectChatTarget() {
+    if (appState.page === 'projects' && appState.scopeOverride !== 'main' && appState.activeProject) return appState.activeProject;
+    return null;
+  }
+
+  // PNG and JPEG screenshots over the server's limit are redrawn as a JPEG that fits. Anything else is returned as it is.
+  async function shrinkImage(file) {
+    if (!file || !/^image\/(png|jpeg|webp)$/i.test(file.type || '') || file.size <= IMAGE_SHRINK_ABOVE) return file;
+    if (typeof createImageBitmap !== 'function') return file;
+    let bitmap = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      for (const [scale, quality] of IMAGE_SHRINK_STEPS) {
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const g = canvas.getContext('2d');
+        g.fillStyle = '#ffffff'; // JPEG has no transparency
+        g.fillRect(0, 0, w, h);
+        g.drawImage(bitmap, 0, 0, w, h);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (blob && blob.size <= IMAGE_SHRINK_ABOVE) {
+          const base = String(file.name || 'image').replace(/\.[^./\\]+$/, '') || 'image';
+          return new File([blob], `${base}.jpg`, { type: 'image/jpeg' });
+        }
+      }
+    } catch { /* the picture could not be decoded; the server then gives its own clear error */ } finally {
+      try { bitmap?.close?.(); } catch { /* already closed */ }
+    }
+    return file;
+  }
+
   async function uploadOne(item) {
     const convId = item.conversationId || S.active || 'main';
+    const target = item.projectId ? `project=${encodeURIComponent(item.projectId)}` : `conversation=${encodeURIComponent(convId)}`;
     try {
+      const smaller = await shrinkImage(item.file);
+      if (smaller !== item.file) {
+        item.file = smaller;
+        item.name = smaller.name;
+        if (item.previewUrl) { revokePreview(item); item.previewUrl = URL.createObjectURL(smaller); }
+        renderApp();
+      }
       const res = await fetch(
-        `/chat/upload?name=${encodeURIComponent(item.name)}&conversation=${encodeURIComponent(convId)}`,
+        `/chat/upload?name=${encodeURIComponent(item.name)}&${target}`,
         {
           method: 'POST',
           headers: { 'content-type': item.file.type || 'application/octet-stream' },
@@ -742,6 +789,7 @@ export function attach(ctx) {
         file: f,
         serverId: null,
         conversationId: S.active || 'main',
+        projectId: projectChatTarget(),
       };
       appState.attachments.push(item);
       uploadOne(item);
@@ -1218,8 +1266,9 @@ export function attach(ctx) {
 
   // ---------------------------------------------------------------- what the UI asks for
   function activeConv() {
-    if (appState.page === 'projects' && appState.scopeOverride !== 'main' && appState.activeProject) {
-      const pc = convs.get(`proj-${appState.activeProject}`);
+    const pid = projectChatTarget();
+    if (pid) {
+      const pc = convs.get(`proj-${pid}`);
       if (pc) return pc;
     }
     return convs.get(S.active);
@@ -1266,28 +1315,44 @@ export function attach(ctx) {
     }
   }
 
+  // Hands over the ready attachments that belong to this chat and leaves the rest in the tray.
+  // Returns null when a file is still uploading, so the caller waits.
+  function takeAttachments(belongs) {
+    const pendingAtts = appState.attachments || [];
+    if (pendingAtts.some((a) => a.status === 'uploading' && belongs(a))) {
+      pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
+      return null;
+    }
+    const mine = pendingAtts.filter(belongs);
+    const ready = mine.filter((a) => a.status !== 'error' && a.serverId);
+    const elsewhere = pendingAtts.filter((a) => !belongs(a) && a.status !== 'error' && a.serverId);
+    for (const a of mine) revokePreview(a);
+    appState.attachments = pendingAtts.filter((a) => !belongs(a));
+    if (elsewhere.length) {
+      pushToast({ text: `${elsewhere.length} attached file${elsewhere.length === 1 ? ' belongs' : 's belong'} to another chat and stay in the tray.`, kind: 'info', durationMs: 4200 });
+    }
+    return { attachments: ready.map((a) => a.serverId), names: ready.map((a) => a.name) };
+  }
+
   async function send(text, { fromVoiceControl = false } = {}) {
-    if (appState.page === 'projects' && appState.scopeOverride !== 'main' && appState.activeProject) {
-      const pid = appState.activeProject;
-      if (appState.projectTab !== 'chat') appState.projectTab = 'chat';
-      await projects.sendChat(pid, text);
+    const pid = projectChatTarget();
+    if (pid) {
+      // The phone shows the project chat as a tab; a desktop or tablet has it in a card of its own.
+      if (appState.device === 'mobile' && appState.projectTab !== 'chat') appState.projectTab = 'chat';
+      const taken = takeAttachments((a) => a.projectId === pid);
+      if (!taken) return;
+      const cleanProjectText = String(text || '').trim();
+      if (!cleanProjectText && !taken.attachments.length) return;
+      await projects.sendChat(pid, cleanProjectText, taken);
       return;
     }
     const c = convs.get(S.active);
     if (!c) return;
-    const pendingAtts = appState.attachments || [];
-    if (pendingAtts.some((a) => a.status === 'uploading')) {
-      pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
-      return;
-    }
-    const ready = pendingAtts.filter((a) => a.status !== 'error' && a.serverId);
-    const attachments = ready.map((a) => a.serverId);
-    const names = ready.map((a) => a.name);
+    const taken = takeAttachments((a) => !a.projectId);
+    if (!taken) return;
     const cleanText = String(text || '').trim();
-    if (!cleanText && !attachments.length) return;
-    for (const a of pendingAtts) revokePreview(a);
-    appState.attachments = [];
-    await sendToConv(c, cleanText, { attachments, names });
+    if (!cleanText && !taken.attachments.length) return;
+    await sendToConv(c, cleanText, taken);
   }
 
   async function cancelConv(c) {
@@ -1318,10 +1383,10 @@ export function attach(ctx) {
       await openConv(c);
       return c;
     },
-    sendProjectConv: async (pid, text) => {
+    sendProjectConv: async (pid, text, files = {}) => {
       const proj = (appState.projects || []).find((p) => p.id === pid);
       const c = ensureProjectConv(pid, proj?.name || pid);
-      await sendToConv(c, text, { localOnly: Boolean(proj?.localOnly) });
+      await sendToConv(c, text, { localOnly: Boolean(proj?.localOnly), attachments: files.attachments || [], names: files.names || [] });
     },
     cancelProjectConv: async (pid) => {
       const c = convs.get(`proj-${pid}`);
