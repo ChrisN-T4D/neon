@@ -3716,10 +3716,19 @@ export class NeonSpatialStage {
     const h = Math.floor(rect.height);
     if (w < 1 || h < 1) return;
     const maxDpr = (this.worldMode && w <= 640) ? 1.5 : 2;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+    // Assigning a canvas its width or height wipes the picture even when the number is the same, and the page is
+    // rebuilt around this canvas on every redraw (a reply streaming in, a poll). Resizing it each time left the
+    // avatar blank until the next frame was drawn, which read as a flicker. Only touch it when the size changed.
+    if (w !== this._sizedW || h !== this._sizedH || dpr !== this._sizedDpr) {
+      this._sizedW = w;
+      this._sizedH = h;
+      this._sizedDpr = dpr;
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(w, h, false);
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+    }
     if (this.worldMode && this.portalPhase === 'gone' && !this.portalPendingEnter) {
       this.renderer.clear();
       this._goneCleared = true;

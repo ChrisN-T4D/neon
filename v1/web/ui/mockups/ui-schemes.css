@@ -1113,6 +1113,8 @@ button, input, select {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  /* The search box shows this magnifier when the banner is too tight for its label. */
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='m15.5 15.5 5 5'/%3E%3C/svg%3E");
 }
 
 .ambient-brand-mark {
@@ -5704,6 +5706,187 @@ button, input, select {
 @keyframes neon-dot-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.84); }
+}
+
+/* Run chip in the top banner (live mode, desktop and tablet): the strip above collapses to a pill that sits beside
+   the page title. The phone has no banner and keeps the strip; so does the sandbox. The banner is the container
+   named cmdbar (ambient/live.css), so the chip collapses on the same breakpoints. */
+.run-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  font-size: 0.74rem;
+  /* Never shrinks below its own content (a squeezed chip lets its buttons spill out of the border): the search box
+     gives way instead, and below 1100px it is an icon. */
+  flex: none;
+}
+
+.run-chip-step {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.run-chip-clock {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.run-chip-stop {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0.6rem;
+  line-height: 1;
+  background: color-mix(in srgb, var(--need) 28%, rgba(36, 16, 14, 0.95));
+  border-color: color-mix(in srgb, var(--need) 68%, rgba(255, 255, 255, 0.18));
+  color: #fff;
+}
+
+/* The whole line the strip used to carry, on hover or keyboard focus. */
+.run-chip-tip {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 60;
+  /* The chip can be narrower than the line it explains: size the panel to its own text, not to the chip. */
+  width: max-content;
+  max-width: 360px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  white-space: normal;
+  text-align: left;
+  font-weight: 400;
+}
+
+.run-chip:hover .run-chip-tip,
+.run-chip:focus-within .run-chip-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.run-chip-tip-eng { font-weight: 700; color: var(--fg); }
+.run-chip-tip-step { color: var(--fg); }
+.run-chip-tip-meta {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+/* Stalled: amber chip, the word Stalled always visible, recovery actions in a small menu under the chip. */
+.run-chip.stalled {
+  border-color: color-mix(in srgb, var(--need) 68%, rgba(255, 255, 255, 0.18));
+  background: color-mix(in srgb, var(--need) 14%, rgba(15, 23, 42, 0.88));
+}
+
+.run-chip-stall-label {
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.run-chip-menu-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0.7rem;
+  line-height: 1;
+}
+
+.run-chip-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: max-content;
+  padding: 6px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid color-mix(in srgb, var(--need) 55%, rgba(255, 255, 255, 0.18));
+}
+
+/* Tablet and narrower: the chip is dot + elapsed + Stop, and the popover carries the wording. */
+@container cmdbar (max-width: 1240px) {
+  .run-chip-step { display: none; }
+  /* Stalled keeps the amber dot and the menu button; the wording moves to the popover. */
+  .run-chip-stall-label { display: none; }
+}
+
+/* Projects, Workbench and Settings put a title and a status line in the banner as well, and together the three do not
+   fit beside the brand and the search box: measured at a 1360 viewport the step label gets 59px of its 110px on
+   Projects and nothing at all on Settings. So on those pages it drops out well before the bar gets tight, and the
+   popover keeps the wording. Home and Chat have the whole left side to themselves and keep the label. */
+@container cmdbar (max-width: 1460px) {
+  .ambient-bar-left:has(.ambient-bar-page) .run-chip-step { display: none; }
+  /* Same for Stalled: at 1360 the Workbench and Settings title blocks leave 73px, the word plus the menu needs 98. */
+  .ambient-bar-left:has(.ambient-bar-page) .run-chip-stall-label { display: none; }
+}
+
+/* The search box is the one thing in the banner's left group that can give. At 1100px and under, with a page title beside
+   it, it is an icon (with or without a run, so the title does not jump when a run starts): at 1024 the Workbench banner
+   leaves 41px for a chip that needs 69. At 860px and under there is no title, but the whole left group is only about
+   170px wide, so it is an icon on every page. */
+@container cmdbar (max-width: 1100px) {
+  .ambient-bar-left:has(.ambient-bar-page) .ambient-cmd-input {
+    flex: none;
+    min-width: 0;
+    width: 32px;
+    padding: 5px 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .ambient-bar-left:has(.ambient-bar-page) .ambient-cmd-input > span,
+  .ambient-bar-left:has(.ambient-bar-page) .ambient-cmd-input kbd { display: none; }
+  .ambient-bar-left:has(.ambient-bar-page) .ambient-cmd-input::before {
+    content: '';
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    -webkit-mask: var(--search-icon) center / contain no-repeat;
+    mask: var(--search-icon) center / contain no-repeat;
+  }
+}
+@container cmdbar (max-width: 860px) {
+  .ambient-bar-left .ambient-cmd-input {
+    flex: none;
+    min-width: 0;
+    width: 32px;
+    padding: 5px 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .ambient-bar-left .ambient-cmd-input > span,
+  .ambient-bar-left .ambient-cmd-input kbd { display: none; }
+  .ambient-bar-left .ambient-cmd-input::before {
+    content: '';
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    -webkit-mask: var(--search-icon) center / contain no-repeat;
+    mask: var(--search-icon) center / contain no-repeat;
+  }
 }
 
 /* Step 2: Need inline buttons & diff/command inspector */

@@ -361,6 +361,7 @@ function getBetaCtx() {
     approveNeedItem,
     syncRunTimerForState,
     getRunProgressLabel,
+    formatElapsed,
     bargeInStop,
     nextMsgId,
     cardAttrs,
@@ -2693,6 +2694,9 @@ function syncRunTimerForState(state, activity = null) {
         }
         const txt = `${appState.runActivity}… ${formatElapsed(elapsedMs)}`;
         document.querySelectorAll('[data-run-elapsed]').forEach((el) => { el.textContent = txt; });
+        // The banner chip shows the elapsed time on its own, without the activity sentence.
+        const clock = formatElapsed(elapsedMs);
+        document.querySelectorAll('[data-run-clock]').forEach((el) => { el.textContent = clock; });
         const hbSec = appState.runHeartbeatAt ? Math.max(0, Math.floor((Date.now() - appState.runHeartbeatAt) / 1000)) : 0;
         document.querySelectorAll('[data-run-heartbeat]').forEach((el) => { el.textContent = `heartbeat ${hbSec}s ago`; });
       }, 1000);
@@ -4335,6 +4339,9 @@ function renderAmbientDesktop() {
       )
     : null;
 
+  // Live mode runs the indicator inside the banner as a chip; the sandbox keeps its strip under the banner.
+  const runChip = live ? Beta.buildRunChip(getBetaCtx()) : null;
+
   // Unified 3-part frosted floating navigation & command bar (clear wayfinding + presence toggle)
   const cmdBar = h('header', { class: 'ambient-cmd-bar' },
     h('div', { class: 'ambient-bar-left' },
@@ -4345,12 +4352,14 @@ function renderAmbientDesktop() {
       h('button', {
         class: 'ambient-cmd-input',
         type: 'button',
+        'aria-label': 'Search or ask',
         onclick: () => openCommandPalette(),
       },
         h('span', { text: 'Search or ask…' }),
         h('kbd', { text: getShortcutLabel() }),
       ),
       bannerPage,
+      runChip,
     ),
     h('nav', { class: 'ambient-nav-pills', 'aria-label': 'Ambient navigation' },
       PAGES.map((p) => {
@@ -4381,7 +4390,8 @@ function renderAmbientDesktop() {
   );
 
   const voiceControlBar = buildVoiceControlBar({ mobile: false });
-  const liveRunBar = Beta.buildLiveRunBar(getBetaCtx(), { mobile: false });
+  // A chip in the banner already says what the run is doing: a second strip row under it would only repeat it.
+  const liveRunBar = runChip ? null : Beta.buildLiveRunBar(getBetaCtx(), { mobile: false });
   const degradedBar = buildDegradedNoticeBar();
 
   const homeCustomizeBtn = h('button', {
@@ -5415,7 +5425,12 @@ function renderApp() {
   if (mobThreadSheet) extras.push(mobThreadSheet);
   const mobTermCapture = Beta.buildMobileTerminalCaptureSheet(getBetaCtx());
   if (mobTermCapture) extras.push(mobTermCapture);
-  shell.replaceChildren(rendered.root, ...extras);
+  const keptLoops = live ? captureLoopingAnimations(shell) : null;
+  // Chrome fires "change" on a focused field that is removed from the page, as if the person had clicked away. Flag the
+  // swap so a field that saves on change can tell a redraw from leaving the field.
+  appState.redrawing = true;
+  try { shell.replaceChildren(rendered.root, ...extras); } finally { appState.redrawing = false; }
+  if (keptLoops?.size) restoreLoopingAnimations(shell, keptLoops);
   // The box is rebuilt at one line on every render, so a multi-line draft would show as a single
   // clipped line (pasting a screenshot, a reply arriving) until the next keystroke. Grow it back
   // before the feed is pinned: a taller box shrinks the feed, and pinning first left the newest
@@ -5464,6 +5479,41 @@ document.addEventListener('scroll', (e) => {
   if (gap <= PINNED_WITHIN_PX) feedPin[key] = true;
   else if (prev !== undefined && el.scrollTop < prev) feedPin[key] = false;
 }, true);
+
+// Every redraw builds new elements, and a new element starts its looping animations from zero: the pulsing run dot and
+// the glowing portal seams jumped back to their first frame several times a second while a reply streamed in, which
+// read as flicker. Each running loop is found by what it animates (name, and where the element sits in the page) so
+// the rebuilt element can pick up at the same point in the cycle.
+function loopKey(anim, root) {
+  const target = anim.effect?.target;
+  if (!target || !root.contains(target)) return null;
+  const path = [];
+  for (let n = target; n && n !== root; n = n.parentElement) {
+    const parent = n.parentElement;
+    if (!parent) return null;
+    path.push(Array.prototype.indexOf.call(parent.children, n));
+  }
+  return `${path.join('.')}|${anim.animationName}|${anim.effect.pseudoElement || ''}`;
+}
+
+function captureLoopingAnimations(root) {
+  const kept = new Map();
+  for (const anim of document.getAnimations()) {
+    if (!anim.animationName || anim.playState !== 'running') continue;
+    if (anim.effect.getComputedTiming().iterations !== Infinity) continue;
+    const key = loopKey(anim, root);
+    if (key && typeof anim.currentTime === 'number') kept.set(key, anim.currentTime);
+  }
+  return kept;
+}
+
+function restoreLoopingAnimations(root, kept) {
+  for (const anim of document.getAnimations()) {
+    if (!anim.animationName || anim.effect.getComputedTiming().iterations !== Infinity) continue;
+    const key = loopKey(anim, root);
+    if (key && kept.has(key)) anim.currentTime = kept.get(key);
+  }
+}
 
 function captureLiveView() {
   const view = { thread: appState.activeThread, project: appState.activeProject };
@@ -5938,15 +5988,21 @@ function init() {
 
   renderApp();
   stage.setState(appState.neonState);
-  // Queue Portal Entrance right as the model finishes loading so Neon arrives through her portal!
-  const initSeq = ++appState.tabTransitionSeq;
-  stage.playPortalEntrance({
-    onDone: () => {
-      if (initSeq !== appState.tabTransitionSeq) return;
-      appState.portalStatus = 'present';
-      syncStudioControls();
-    },
-  });
+  if (live && getPresenceMode() === 'voice') {
+    // A refresh on a page without the avatar (Projects, Workbench, Settings): Neon never walks in, so she does not
+    // walk back out either. Going through the normal hand-off leaves her hidden until a page that shows her opens.
+    transitionPresenceTo('voice', { reason: 'Neon hidden — tap Show Neon to bring me back.' });
+  } else {
+    // Queue Portal Entrance right as the model finishes loading so Neon arrives through her portal!
+    const initSeq = ++appState.tabTransitionSeq;
+    stage.playPortalEntrance({
+      onDone: () => {
+        if (initSeq !== appState.tabTransitionSeq) return;
+        appState.portalStatus = 'present';
+        syncStudioControls();
+      },
+    });
+  }
   stage.loadModel(appState.model);
 
   // Clean diagnostic hook for live verification and studio automation

@@ -869,7 +869,7 @@ export function createProjectsAdapter(deps) {
     if (typeof payload.archiveCount === 'number' && payload.archiveCount !== proj.planArchive.length && proj.detailLoaded) {
       loadProject(proj.id, { force: true, silent: true });
     }
-    scheduleRender();
+    quietRender(); // the same: a plan changing on the server must not rebuild the page under a typing cursor
   }
 
   function onJobEvent(job) {
@@ -905,7 +905,7 @@ export function createProjectsAdapter(deps) {
       refreshDiff(proj.id, job.id, { silent: true });
       loadProject(proj.id, { force: true, silent: true });
     }
-    scheduleRender();
+    quietRender(); // a job moved on: draw it, but not while someone is part-way through a sentence
   }
 
   function onJobDelta(delta) {
@@ -914,7 +914,9 @@ export function createProjectsAdapter(deps) {
     const job = proj?.jobs?.find((j) => j.id === delta.jobId);
     if (!job) return;
     job.streamText = `${job.streamText || ''}${delta.text}`.slice(-4000);
-    scheduleRender();
+    // The streamed text shows only in that project's Branch tab. Redrawing the whole page for every piece, wherever the
+    // person is and whatever they are typing, wiped half-written text and flickered the page while a build ran.
+    if (appState.page === 'projects' && appState.activeProject === delta.projectId && appState.projectTab === 'branch') quietRender();
   }
 
   function onOpsApprovalEvent() {

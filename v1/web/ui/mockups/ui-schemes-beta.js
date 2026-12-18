@@ -473,6 +473,7 @@ export function triggerSimulatedStall(ctx, reason = 'No tool heartbeat for 32s w
 export function recoverStalledRun(ctx, action) {
   const { appState, stage, syncRunTimerForState, setPersonaLine, pushToast, renderApp } = ctx;
   appState.runStalled = false;
+  appState.runStallMenuOpen = false;
   appState.runStallReason = '';
   if (action === 'retry') {
     appState.runHeartbeatAt = Date.now();
@@ -569,6 +570,101 @@ export function buildLiveRunBar(ctx, { mobile = false } = {}) {
         text: '■ Stop',
         onclick: () => bargeInStop(),
       }),
+    ),
+  );
+}
+
+// The run indicator as a chip inside the top banner (live mode, desktop and tablet) instead of the full-width strip
+// under it. The phone has no banner and keeps the strip; the sandbox keeps its strip and its Simulate button too.
+// Null when there is nothing to say: idle, or stalled — the stalled strip still owns Retry / Switch / Reset.
+// The recovery menu closes on a click outside the chip or Escape. One pair of document listeners, wired the first time a
+// stalled chip is drawn; they read the latest ctx because the chip is rebuilt on every redraw.
+let stallMenuWired = false;
+let stallMenuCtx = null;
+function wireStallMenuDismiss() {
+  if (stallMenuWired || typeof document === 'undefined') return;
+  stallMenuWired = true;
+  const close = () => {
+    const c = stallMenuCtx;
+    if (!c || !c.appState.runStallMenuOpen) return;
+    c.appState.runStallMenuOpen = false;
+    c.renderApp();
+  };
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.run-chip')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+}
+
+export function buildRunChip(ctx) {
+  const { h, appState, getRunProgressLabel, formatElapsed, bargeInStop, renderApp } = ctx;
+  const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking';
+  if (!isBusy && !appState.runStalled) return null;
+
+  const activeStep = appState.runSteps[appState.runStepIdx] || appState.runSteps[0] || { label: appState.runActivity || 'Working' };
+  const eng = getEngineMeta(appState.selectedEngine);
+  const stepLabel = activeStep.label || eng.short;
+  const hbSec = appState.runHeartbeatAt ? Math.max(0, Math.floor((Date.now() - appState.runHeartbeatAt) / 1000)) : 1;
+  const elapsedMs = appState.runStartedAt ? Date.now() - appState.runStartedAt : 0;
+
+  if (appState.runStalled) {
+    stallMenuCtx = ctx;
+    wireStallMenuDismiss();
+    const menuOpen = Boolean(appState.runStallMenuOpen);
+    const recover = (action) => () => recoverStalledRun(ctx, action);
+    return h('div', {
+      class: 'run-chip stalled',
+      role: 'alert',
+      'aria-label': `Run stalled on ${eng.short}`,
+      'data-run-chip': 'stalled',
+      tabindex: '0',
+    },
+      h('span', { class: 'u-dot need' }),
+      h('span', { class: 'run-chip-stall-label' }, 'Stalled', h('span', { class: 'run-chip-stall-eng', text: ` · ${eng.short}` })),
+      h('button', {
+        class: 'u-btn run-chip-menu-btn',
+        type: 'button',
+        'data-stall-menu': 'true',
+        'aria-haspopup': 'menu',
+        'aria-expanded': String(menuOpen),
+        'aria-label': 'Recovery options',
+        text: '▾',
+        onclick: () => { appState.runStallMenuOpen = !appState.runStallMenuOpen; renderApp(); },
+      }),
+      menuOpen
+        ? h('div', { class: 'run-chip-menu', role: 'menu', 'data-stall-menu-panel': 'true' },
+            h('button', { class: 'u-btn sm pri', type: 'button', role: 'menuitem', 'data-stall-retry': 'true', text: 'Retry', onclick: recover('retry') }),
+            h('button', { class: 'u-btn sm', type: 'button', role: 'menuitem', 'data-stall-switch': 'true', text: 'Switch engine', onclick: recover('switch') }),
+            h('button', { class: 'u-btn sm need', type: 'button', role: 'menuitem', 'data-stall-reset': 'true', text: 'Reset', onclick: recover('reset') }),
+          )
+        : // The why, on hover or focus; hidden while the menu is open so the two never overlap. The 1s updater leaves it alone.
+          h('div', { class: 'run-chip-tip' },
+            h('span', { class: 'run-chip-tip-eng', text: `Stalled · ${eng.short}` }),
+            h('span', { class: 'run-chip-tip-meta', text: appState.runStallReason || `No heartbeat for ${Math.max(30, hbSec)}s on "${stepLabel}"` }),
+          ),
+    );
+  }
+
+  return h('div', {
+    class: 'run-chip',
+    role: 'status',
+    'data-run-chip': 'active',
+    tabindex: '0',
+  },
+    h('span', { class: 'u-dot run pulse' }),
+    h('span', { class: 'run-chip-step', 'data-run-step-label': 'true', text: stepLabel }),
+    h('span', { class: 'run-chip-clock', 'data-run-clock': 'true', text: formatElapsed(elapsedMs) }),
+    h('button', {
+      class: 'u-btn run-chip-stop',
+      type: 'button',
+      'aria-label': 'Stop',
+      text: '■',
+      onclick: () => bargeInStop(),
+    }),
+    // Hover or keyboard focus opens the whole line the strip used to carry. The 1s updater keeps these current.
+    h('div', { class: 'run-chip-tip' },
+      h('span', { class: 'run-chip-tip-eng', text: eng.short }),
+      h('span', { class: 'run-chip-tip-step', 'data-run-step-label': 'true', text: stepLabel }),
+      h('span', { class: 'run-chip-tip-meta', 'data-run-elapsed': 'true', text: getRunProgressLabel() || 'Working… 1s' }),
+      h('span', { class: 'run-chip-tip-meta', 'data-run-heartbeat': 'true', text: `heartbeat ${hbSec}s ago` }),
     ),
   );
 }
@@ -2113,10 +2209,17 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
 
   if (tab === 'checklist') {
     const items = live ? (current.checklist || []) : (current.steps || []);
+    // Both kinds of field keep what is typed in a draft store: the page is rebuilt whenever anything changes, and a field
+    // that holds its text only in the DOM comes back empty. Focus and cursor are restored through data-keep.
+    const cDrafts = appState.checklistDrafts || (appState.checklistDrafts = {});
+    const newKey = `new:${current.id}`;
     const newStepInput = h('input', {
       type: 'text',
       class: 'beta-input sm',
       placeholder: 'Add a checklist step…',
+      value: cDrafts[newKey] || '',
+      'data-keep': `checklist:${newKey}`,
+      oninput: (e) => { cDrafts[newKey] = e.target.value; },
       onkeydown: (e) => {
         if (e.key === 'Enter' && newStepInput.value.trim()) {
           e.preventDefault();
@@ -2128,6 +2231,7 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
       const txt = newStepInput.value.trim();
       if (!txt) return;
       newStepInput.value = '';
+      delete cDrafts[newKey];
       if (live) {
         live.projects.addChecklistItem(current.id, txt);
         return;
@@ -2155,11 +2259,27 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
               h('input', {
                 type: 'text',
                 class: 'step-edit-input',
-                value: step.text,
+                value: cDrafts[`edit:${current.id}:${step.id}`] !== undefined ? cDrafts[`edit:${current.id}:${step.id}`] : step.text,
+                'data-keep': `checklist:edit:${current.id}:${step.id}`,
                 'aria-label': 'Edit checklist step',
-                onchange: (e) => {
+                oninput: (e) => { cDrafts[`edit:${current.id}:${step.id}`] = e.target.value; },
+                onkeydown: (e) => {
+                  if (e.key === 'Escape') {
+                    delete cDrafts[`edit:${current.id}:${step.id}`];
+                    e.target.value = step.text;
+                    e.target.blur();
+                  } else if (e.key === 'Enter') {
+                    e.target.blur();
+                  }
+                },
+                // Save when the person leaves the field. Not "change": a redraw hands the new field its text from the draft,
+                // so the browser sees no change since focus and never fires it. A redraw that removes the field is not leaving.
+                onblur: (e) => {
+                  if (appState.redrawing) return;
                   const val = e.target.value.trim();
-                  if (!val) return;
+                  delete cDrafts[`edit:${current.id}:${step.id}`];
+                  if (!val) { e.target.value = step.text; return; }
+                  if (val === step.text) return;
                   if (live) { live.projects.editChecklistItem(current.id, step, val); return; }
                   step.text = val;
                   renderApp();

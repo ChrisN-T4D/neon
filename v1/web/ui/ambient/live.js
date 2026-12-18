@@ -23,6 +23,7 @@ const SESSION_EVENTS = [
   'run.started', 'run.finished', 'run.error', 'session.segment', 'read.cursor', 'ask.question', 'ask.answer',
   'workspace.open', 'diagram.set',
 ];
+const QUIET_WHEN_OFFSCREEN = new Set(['message.delta', 'tool.call', 'tool.result', 'thought.delta', 'thought.summary', 'read.cursor', 'plan.set', 'diagram.set', 'workspace.open']);
 const DETAIL_MARKER = '<<<DETAIL>>>';
 const SEEN_KEEP = 4000;
 const OFFSCREEN_MESSAGES = 300; // a conversation that is not on screen keeps its stream but not an unbounded log
@@ -108,6 +109,12 @@ export function attach(ctx) {
   const storage = resumeStorage();
   const savedResume = readResume(storage);
   let resumeArmed = false;
+  // Where this load starts: the saved spot, unless a classic link names the page. Pages that need data stay valid
+  // because the project is trusted here and checked once the project list arrives.
+  function startSpot() {
+    if (classicHashTarget(location.hash) !== null) return { page: 'chat', project: '', tool: '' };
+    return resolveResume(savedResume, { projectIds: savedResume?.project ? [savedResume.project] : [], tools: RESUME_TOOLS });
+  }
 
   // Per conversation: the thread the UI draws, plus what the stream needs to stay in step.
   const convs = new Map();
@@ -557,7 +564,10 @@ export function attach(ctx) {
         break;
     }
     if (!isActive(c)) trimOffscreen(c);
-    if (!replay) scheduleRender();
+    // A conversation that is not on screen keeps its data current, but its streaming (text pieces, tool calls,
+    // thinking) changes nothing the person can see. Redrawing the whole page for each piece made the page flicker
+    // while a build ran in another chat or project; only the events that move a badge or a status are drawn.
+    if (!replay && (face || !QUIET_WHEN_OFFSCREEN.has(ev.type))) scheduleRender();
   }
 
   // ---------------------------------------------------------------- Neon's face and the run bar
@@ -1587,7 +1597,12 @@ export function attach(ctx) {
 
   // ---------------------------------------------------------------- boot
   async function boot() {
-    appState.page = 'chat';
+    // A refresh starts on the page the person was on (see live-resume.js), so Chat is not drawn first and then swapped
+    // out a second later. The project is only a guess until the list loads: syncAppStateProjects drops an unknown one.
+    const start = startSpot();
+    appState.page = start.page;
+    if (start.page === 'projects' && start.project) appState.activeProject = start.project;
+    else if (start.page === 'workbench') appState.activeWorkbench = start.tool;
     const placeholder = { id: 'live-loading', title: 'Loading…', scopeLabel: 'Main chat', preview: '', time: '', badge: '', kind: 'run', unread: 0, messages: [{ id: nextMsgId(), role: 'system-compact', text: 'Loading your chats…' }] };
     appState.threads = [placeholder];
     appState.activeThread = placeholder.id;
@@ -1672,19 +1687,6 @@ export function attach(ctx) {
   setInterval(() => { if (!document.hidden && S.ready) refreshEngineInfo({ force: true }); }, 3 * 60_000);
   Promise.allSettled([projects.boot(), boot()]).then(() => {
     refreshEngineInfo({ force: true });
-    // Refresh resume: bring the person back to the spot they were on, unless a classic link or their own
-    // navigation during loading says otherwise. boot() stays on 'chat', so the restore runs through setPage
-    // and the presence transition plays exactly as it does when the page is clicked after load.
-    if (classicHashTarget(location.hash) === null && appState.page === 'chat') {
-      const spot = resolveResume(savedResume, { projectIds: (appState.projects || []).map((p) => p.id), tools: RESUME_TOOLS });
-      if (spot.page === 'projects' && spot.project) {
-        appState.activeProject = spot.project;
-        projects.loadProject(spot.project, { silent: true });
-      } else if (spot.page === 'workbench') {
-        appState.activeWorkbench = spot.tool; // resolveResume already falls back to 'previews' for an unknown tool
-      }
-      if (spot.page !== 'chat') setPage(spot.page);
-    }
     // Armed even when nothing was restored, and even when boot() or projects.boot() rejected: allSettled
     // always reaches here, and from this point on every render keeps the saved spot up to date.
     resumeArmed = true;
