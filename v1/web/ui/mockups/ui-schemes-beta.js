@@ -513,7 +513,8 @@ export function buildLiveRunBar(ctx, { mobile = false } = {}) {
   const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking';
   if (!isBusy && !appState.runStalled) return null;
 
-  const activeStep = appState.runSteps[appState.runStepIdx] || appState.runSteps[0];
+  // A real run may not have reported a tool yet, so there can be no steps at all.
+  const activeStep = appState.runSteps[appState.runStepIdx] || appState.runSteps[0] || { label: appState.runActivity || 'Working' };
   const stepNum = Math.min(appState.runStepIdx + 1, appState.runSteps.length);
   const eng = getEngineMeta(appState.selectedEngine);
   const hbSec = appState.runHeartbeatAt ? Math.max(0, Math.floor((Date.now() - appState.runHeartbeatAt) / 1000)) : 1;
@@ -544,7 +545,7 @@ export function buildLiveRunBar(ctx, { mobile = false } = {}) {
   },
     h('div', { class: 'live-run-main' },
       h('span', { class: 'u-dot run pulse' }),
-      h('strong', { text: `Step ${stepNum}/${appState.runSteps.length}` }),
+      h('strong', { text: appState.runSteps.length ? `Step ${stepNum}/${appState.runSteps.length}` : eng.short }),
       h('span', { class: 'live-run-step', 'data-run-step-label': 'true', text: activeStep.label }),
       h('span', { class: 'live-run-meta', 'data-run-elapsed': 'true', text: getRunProgressLabel() || 'Working… 1s' }),
       h('span', { class: 'live-run-hb', 'data-run-heartbeat': 'true', text: `heartbeat ${hbSec}s ago` }),

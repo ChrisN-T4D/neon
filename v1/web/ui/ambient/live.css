@@ -1,0 +1,118 @@
+/* Neon Ambient UI, live page (web/ui/ambient/index.html). Loaded after the mockup's own sheets, so it only has to say what is different when the
+   page runs for real: no preview chrome, the window itself is the device, and the reply cards from web/ui/reply-parts.js get ambient colours. */
+
+/* The preview studio bar, its phone sheet, the notes drawer and the bezel are for the demo page only. */
+body.ambient-live .studio-bar,
+body.ambient-live .mobile-preview-bar,
+body.ambient-live .studio-sheet-backdrop,
+body.ambient-live .notes-drawer { display: none !important; }
+
+body.ambient-live .stage-canvas { padding: 0; }
+body.ambient-live .device-frame[data-device] {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* The words a reply is made of (spoken head stays in the bubble; the rest comes from NeonReplyParts.mount). */
+.live-parts {
+  --panel: var(--surface-2, #1c2233);
+  --panel2: var(--surface, #151926);
+  --line: var(--border, rgba(255, 255, 255, 0.12));
+  --accent-soft: color-mix(in srgb, var(--accent, #7c9cff) 16%, transparent);
+  --agent: var(--accent, #7c9cff);
+  --agent-soft: color-mix(in srgb, var(--accent, #7c9cff) 16%, transparent);
+  --ok: #7be0a6; --ok-soft: color-mix(in srgb, #7be0a6 16%, transparent);
+  --bad: #ff8f9d; --bad-soft: color-mix(in srgb, #ff8f9d 16%, transparent);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: inherit;
+  --prop: #a8d86a; --prop-soft: #202e10; --prop-line: #526f2a;
+  --draft: #4fd1bd; --draft-soft: #0f2f2a; --draft-line: #2c7a6e;
+  --info: #b79bff; --info-soft: #231d47; --info-line: #4a3f92;
+  --ask: #ff8fb8; --ask-soft: #3a1426; --ask-line: #8c3459;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  min-width: 0;
+  align-self: stretch;
+  color: var(--fg);
+}
+.live-parts .neon-cards { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.live-parts .neon-cards[hidden] { display: none; }
+.live-parts .neon-card { --c: var(--muted); --c-soft: var(--panel2); --c-line: var(--line); border: 1px solid var(--c-line); border-radius: 10px; background: color-mix(in srgb, var(--c-soft) 40%, var(--panel)); overflow: hidden; min-width: 0; }
+.live-parts .neon-card-plan { --c: var(--prop); --c-soft: var(--prop-soft); --c-line: var(--prop-line); }
+.live-parts .neon-card-draft { --c: var(--draft); --c-soft: var(--draft-soft); --c-line: var(--draft-line); }
+.live-parts .neon-card-facts { --c: var(--info); --c-soft: var(--info-soft); --c-line: var(--info-line); }
+.live-parts .neon-card-h { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; background: var(--c-soft); border-bottom: 1px solid var(--c-line); }
+.live-parts .neon-card-kind { flex: none; font: 700 0.64rem var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: #0b0e16; background: var(--c); border-radius: 99px; padding: 1px 8px; }
+.live-parts .neon-card-title { flex: 1; min-width: 0; font-weight: 600; font-size: 0.84rem; overflow-wrap: anywhere; }
+.live-parts .neon-card-copy { flex: none; font: 600 0.72rem var(--sans); padding: 4px 10px; min-height: 28px; border: 1px solid var(--c-line, var(--line)); border-radius: 6px; background: var(--panel); color: var(--c, var(--accent)); cursor: pointer; }
+.live-parts .neon-card-copy:hover,
+.live-parts .neon-card-copy:focus-visible { background: var(--c-soft, var(--accent-soft)); border-color: var(--c, var(--accent)); }
+.live-parts .neon-card-note { padding: 4px 10px 0; font-size: 0.76rem; color: var(--muted); }
+.live-parts .neon-card-body { padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.88rem; line-height: 1.45; }
+.live-parts .neon-card-body.code { font: 0.8rem/1.4 var(--mono); overflow: auto; white-space: pre; overflow-wrap: normal; }
+.live-parts .neon-card-body.md { white-space: normal; }
+.live-parts .neon-card-foot { padding: 4px 10px 6px; font-size: 0.72rem; color: var(--muted); border-top: 1px dashed var(--c-line); }
+.live-parts .neon-card-facts .neon-fact { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-top: 1px solid var(--c-line); }
+.live-parts .neon-card-facts .neon-card-h + .neon-fact { border-top: 0; }
+.live-parts .neon-fact-label { flex: 0 1 38%; min-width: 0; font-size: 0.76rem; color: var(--muted); }
+.live-parts .neon-fact-value { flex: 1; min-width: 0; font: 0.84rem var(--mono); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.live-parts .neon-ph { background: var(--agent-soft); color: var(--agent); border-radius: 4px; padding: 0 3px; font-weight: 600; }
+.live-parts .neon-chip { background: var(--accent-soft); color: var(--accent); border-radius: 5px; padding: 0 4px; cursor: pointer; font-family: var(--mono); font-size: 0.94em; overflow-wrap: anywhere; }
+.live-parts .neon-chip.copied { background: var(--ok-soft); color: var(--ok); }
+.live-parts .neon-chip.failed { background: var(--bad-soft); color: var(--bad); }
+.live-parts .neon-rest { overflow-wrap: anywhere; font-size: 0.86rem; }
+.live-parts :is(.neon-text, .neon-card-body.md, .neon-rest) > * + * { margin-top: 7px; }
+.live-parts .neon-text { padding: 7px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
+.live-parts .neon-md-h { font-weight: 700; }
+.live-parts .neon-md-h:not(:first-child) { margin-top: 11px; }
+.live-parts .neon-md-p { margin: 0; white-space: pre-wrap; }
+.live-parts .neon-md-list { margin: 0; padding-left: 1.35em; }
+.live-parts .neon-md-list li { margin: 2px 0; white-space: pre-wrap; }
+.live-parts .neon-md-list li.neon-md-sub { margin-left: 1.2em; list-style-type: circle; }
+.live-parts .neon-md-scroll { max-width: 100%; overflow-x: auto; }
+.live-parts .neon-md-table { border-collapse: collapse; font-size: 0.82rem; line-height: 1.35; }
+.live-parts .neon-md-table tr th,
+.live-parts .neon-md-table tr td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.live-parts .neon-md-table th { background: var(--panel2); font-weight: 700; }
+.live-parts .neon-md-pre { margin: 0; padding: 6px 8px; background: var(--panel2); border-radius: 6px; overflow: auto; font: 0.8rem/1.4 var(--mono); }
+.live-parts .neon-md-q { margin: 0; padding-left: 9px; border-left: 3px solid var(--line); color: var(--muted); white-space: pre-wrap; }
+.live-parts .neon-md-hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0 0; }
+.live-parts .neon-ask { border: 1px solid var(--ask-line); border-left: 4px solid var(--ask); background: var(--ask-soft); border-radius: 10px; padding: 8px 10px; white-space: normal; font-size: 0.86rem; }
+.live-parts .neon-ask-h { font: 700 0.68rem var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--ask); margin-bottom: 3px; }
+.live-parts .neon-ask-one { white-space: pre-wrap; }
+.live-parts .neon-ask-list { margin: 0; padding-left: 1.25em; }
+.live-parts .neon-ask-list li { margin: 2px 0; }
+.live-parts .neon-detail { border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+.live-parts .neon-detail > summary { cursor: pointer; padding: 6px 10px; font-size: 0.78rem; color: var(--muted); min-height: 32px; display: flex; align-items: center; }
+.live-parts .neon-detail-body { padding: 4px 10px 8px; }
+.live-parts .neon-cards-all { display: flex; }
+.live-parts .neon-cards-all .neon-card-copy { padding: 4px 12px; font-size: 0.76rem; }
+
+/* ---- controls that only simulate something until they are wired ---- */
+body.ambient-live .quick-replies,
+body.ambient-live .mob-quick-strip,
+body.ambient-live [data-msg-regen],
+body.ambient-live .user-actions,
+body.ambient-live [data-pk-add="record"],
+body.ambient-live .vc-cmd-chips .u-chip { display: none !important; }
+
+/* ---- pages that still show demo data say so ---- */
+body.ambient-live[data-live-sample="yes"]::after {
+  content: 'Sample data on this page';
+  position: fixed; left: 50%; top: 8px; transform: translateX(-50%);
+  z-index: 60; pointer-events: none;
+  padding: 3px 11px; border-radius: 999px;
+  font: 600 0.7rem var(--mono, ui-monospace, monospace); letter-spacing: 0.04em;
+  color: var(--muted, #8a93a6); background: var(--panel2, #1b2030); border: 1px solid var(--line, #2a3144);
+  opacity: 0.92;
+}
+
+body.ambient-live [data-sim-stall] { display: none !important; }
+
+/* the server reports no context usage yet, so the meter would be invented */
+body.ambient-live .ctx-pressure-pill { display: none !important; }

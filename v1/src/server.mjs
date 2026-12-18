@@ -976,6 +976,16 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
         }
       }
 
+      // Opt-in Ambient UI route (/ambient and /ambient/ serve web/ui/ambient/index.html; / stays untouched)
+      if ((pathname === '/ambient' || pathname === '/ambient/') && method === 'GET') {
+        const htmlPath = path.join(REAL_NEON_WEB, 'ambient', 'index.html');
+        if (fs.existsSync(htmlPath)) {
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+          fs.createReadStream(htmlPath).pipe(res);
+          return;
+        }
+      }
+
       if (pathname === '/settings.js' && method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
         fs.createReadStream(path.join(WEB_DIR, 'settings-v1.js')).pipe(res);

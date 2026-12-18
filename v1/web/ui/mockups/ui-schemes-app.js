@@ -7,6 +7,11 @@ import { NeonSpatialStage } from '/mockups/ui-schemes-stage.js';
 import * as Beta from '/mockups/ui-schemes-beta.js';
 import * as Phone from '/mockups/ui-schemes-phone.js';
 
+// /ambient/index.html sets this flag. The same screens then run on Neon's real server through ambient/live.js;
+// the plain mockup page leaves it unset and keeps its sample data.
+const liveMod = window.NEON_AMBIENT_LIVE ? await import('/ambient/live.js').catch((err) => { console.error('Ambient live adapter failed to load', err); return null; }) : null;
+let live = null;
+
 const PAGES = [
   { id: 'home',      ico: '⌂', label: 'Home' },
   { id: 'chat',      ico: '◉', label: 'Chat' },
@@ -1554,6 +1559,13 @@ function buildEnabledHomeCards() {
 }
 
 // Shared structured message renderer (Desktop, Tablet, and Mobile Chat parity!)
+// Real replies carry their time in `at`. The phone prints it by itself at the right edge; the desktop bubble gets it here.
+function liveMetaText(m) {
+  if (!live || m.role !== 'neon' || !m.at || appState.device === 'mobile') return m.meta;
+  const time = new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return [time, m.meta].filter(Boolean).join(' · ');
+}
+
 function buildMessageBubble(m) {
   if (m.role === 'system-compact') {
     return h('div', { class: 'msg-compact-divider', 'data-compact-divider': m.id || 'true' },
@@ -1608,7 +1620,7 @@ function buildMessageBubble(m) {
 
   return h('div', { class: `msg ${isMe ? 'me' : ''} ${m.privateOnly ? 'is-private' : ''} ${isHighlighted ? 'is-highlighted' : ''}`.trim(), 'data-msg-id': m.id || '' },
     h('div', { class: 'msg-head-row' },
-      m.meta ? h('span', { class: 'msg-meta', text: m.meta }) : null,
+      liveMetaText(m) ? h('span', { class: 'msg-meta', text: liveMetaText(m) }) : null,
       m.edited ? h('span', { class: 'msg-meta', text: 'edited' }) : null,
       !isMe && m.engine
         ? h('span', { class: `msg-engine-chip ${m.privateOnly ? 'private' : ''}`.trim(), text: m.engine })
@@ -1640,6 +1652,7 @@ function buildMessageBubble(m) {
     m.codeBlocks && m.codeBlocks.length
       ? m.codeBlocks.map((cb) => Beta.buildSyntaxCodeBlock(getBetaCtx(), cb))
       : null,
+    m.live && live ? live.parts(m) : null,
     cards && cards.plan
       ? h('div', { class: 'msg-card msg-card-plan', 'data-reply-card': 'plan' },
           h('div', { class: 'msg-card-title', text: cards.plan.title || 'Plan' }),
@@ -2606,9 +2619,9 @@ function syncRunTimerForState(state, activity = null) {
       runElapsedTimer = setInterval(() => {
         if (!appState.runStartedAt) return;
         const elapsedMs = Date.now() - appState.runStartedAt;
-        if (!appState.runStalled) {
-          // Advance simulated heartbeat & tool step gently every 4s
-          if (Math.floor(elapsedMs / 1000) % 4 === 0) {
+        if (!appState.runStalled && !live) {
+          // Advance simulated heartbeat & tool step gently every 4s (live mode shows the real steps instead)
+          if (Math.floor(elapsedMs / 1000) % 4 === 0 && appState.runSteps.length) {
             appState.runHeartbeatAt = Date.now();
             appState.runStepIdx = (appState.runStepIdx + 1) % appState.runSteps.length;
             const step = appState.runSteps[appState.runStepIdx];
@@ -2643,7 +2656,7 @@ function getActiveScope() {
   }
   if (appState.page === 'projects') {
     const cur = appState.projects.find((p) => p.id === appState.activeProject) || appState.projects[0];
-    return { id: `proj:${cur.id}`, label: `Project · ${cur.name}`, kind: 'project', canToggle: true };
+    if (cur) return { id: `proj:${cur.id}`, label: `Project · ${cur.name}`, kind: 'project', canToggle: true };
   }
   if (appState.page === 'workbench') {
     if (appState.activeWorkbench === 'genoffice') {
@@ -2785,6 +2798,7 @@ function approveNeedItem(item, sourceEl = null) {
 }
 
 function startFreshThread() {
+  if (live) { live.newChat(); if (appState.page !== 'chat') setPage('chat'); return; }
   const idx = appState.threads.length + 1;
   const id = `t-new-${idx}`;
   const fresh = {
@@ -2820,6 +2834,7 @@ function jumpToVoiceCatchup() {
 
 function replayMessageAloud(msg) {
   if (!msg) return;
+  if (live) { live.replayMessage(msg); return; }
   if (appState.speakingMsgId === msg.id) {
     bargeInStop();
     return;
@@ -2858,6 +2873,10 @@ function copyMessageText(msg, overrideText = null) {
 }
 
 function bargeInStop() {
+  if (live) {
+    live.stopVoice();
+    if (live.running()) live.cancel();
+  }
   const wasActive = appState.liveTalk || appState.dictating || appState.neonState === 'working' || appState.neonState === 'thinking' || appState.neonState === 'speaking' || Boolean(appState.speakingMsgId);
   if (dictationTimer) { clearInterval(dictationTimer); dictationTimer = null; }
   if (speakClearTimer) { clearTimeout(speakClearTimer); speakClearTimer = null; }
@@ -2952,11 +2971,13 @@ function stopDictation({ silent = false, autoClean = true } = {}) {
 }
 
 function toggleDictation(fromEl) {
+  if (live) { live.toggleMic({ liveTalk: false }); return; }
   if (appState.dictating) stopDictation();
   else startDictation(fromEl);
 }
 
 function polishDraft(fromEl) {
+  if (live) { live.polishDraft(); return; }
   const inp = document.querySelector('.composer-input');
   const raw = inp ? inp.value : appState.dictationDraft;
   const polished = cleanDictationText(raw)
@@ -2970,6 +2991,7 @@ function polishDraft(fromEl) {
 }
 
 function toggleLiveTalk() {
+  if (live) { live.toggleMic({ liveTalk: true }); return; }
   appState.liveTalk = !appState.liveTalk;
   appState.pendingConfirm = null;
   appState.voiceHint = '';
@@ -3197,6 +3219,7 @@ function buildVoiceControlBar({ mobile = false } = {}) {
 }
 
 function cycleVoiceRoute(fromEl) {
+  if (live) { live.cycleVoiceRoute(); return; }
   const modes = ['Headphones', 'Speakers', 'Muted'];
   const idx = modes.indexOf(appState.voiceMode);
   appState.voiceMode = modes[(idx + 1) % modes.length];
@@ -3225,6 +3248,7 @@ function togglePrivateMode(fromEl = null) {
 }
 
 function addSampleAttachment({ simulateError = false } = {}) {
+  if (live) { live.pickDesktopFiles(); return; }
   if (simulateError) {
     Beta.queueAttachmentWithProgress(getBetaCtx(), {
       name: 'screen-recording-4k.mov',
@@ -3247,6 +3271,7 @@ function addSampleAttachment({ simulateError = false } = {}) {
 }
 
 function removeAttachment(id) {
+  if (live) { live.removeAttachment(id); return; }
   appState.attachments = appState.attachments.filter((a) => a.id !== id);
   renderApp();
 }
@@ -3314,10 +3339,18 @@ function buildShortcutSheet() {
 // Unified message submission (handles slash commands, Queue/Steer while busy, attachments, private mode, scope)
 function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = false } = {}) {
   const text = String(rawText || '').trim();
-  if (!text) return;
+  const hasLiveAttachment = Boolean(live && (appState.attachments || []).some((a) => a.status !== 'error' && a.serverId));
+  if (!text && !hasLiveAttachment) return;
 
   if (text.startsWith('/')) {
-    const match = SLASH_COMMANDS.find((c) => text.toLowerCase().startsWith(c.cmd));
+    if (live && /^\/(new|local)\b/i.test(text)) {
+      appState.slashMenuOpen = false;
+      appState.slashQuery = '';
+      appState.dictationDraft = '';
+      live.send(text, { fromVoiceControl });
+      return;
+    }
+    const match = SLASH_COMMANDS.find((c) => text.toLowerCase().startsWith(c.cmd) && (!live || c.cmd !== '/compact'));
     appState.slashMenuOpen = false;
     appState.slashQuery = '';
     if (match) {
@@ -3326,13 +3359,20 @@ function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = fal
     }
   }
 
+  if (live && (appState.attachments || []).some((a) => a.status === 'uploading')) {
+    pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
+    return;
+  }
+
   if (dictationTimer) { clearInterval(dictationTimer); dictationTimer = null; }
   appState.dictating = false;
   appState.dictationDraft = '';
   appState.dictationCleaned = false;
   appState.slashMenuOpen = false;
 
-  const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking';
+  if (live) { live.send(text, { fromVoiceControl }); return; }
+
+  const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking' || Boolean(live?.running());
   if (isBusy && appState.deliveryMode === 'queue' && !fromVoiceControl) {
     appState.queuedPrompts.push({ id: `q-${Date.now()}`, text });
     pushToast({ text: `Queued next (${appState.queuedPrompts.length}): "${text.slice(0, 44)}"`, kind: 'info', durationMs: 3200 });
@@ -3436,7 +3476,7 @@ function submitComposerPrompt(rawText, { sourceEl = null, fromVoiceControl = fal
 // - Scope chip, Attachments, Queue/Steer while busy, Attach, Private, Voice route/Mute, and Send/Stop barge-in
 function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, showScope = true, onFocusInput = null, leadingAction = null, phone = false } = {}) {
   const scope = getActiveScope();
-  const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking';
+  const isBusy = appState.neonState === 'working' || appState.neonState === 'thinking' || Boolean(live?.running());
   const isInterruptible = isBusy || appState.neonState === 'speaking' || appState.liveTalk;
 
   const ta = h('textarea', {
@@ -3450,6 +3490,12 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       autoResizeTextarea(e.target);
       const val = e.target.value;
       appState.dictationDraft = val;
+      if (typeof wantsStop === 'function' && sendBtn) {
+        const stopNow = wantsStop();
+        sendBtn.textContent = labelFor(stopNow);
+        sendBtn.classList.toggle('stop', stopNow);
+        sendBtn.classList.toggle('pri', !stopNow);
+      }
       const shouldOpenSlash = val.startsWith('/') && !val.includes(' ');
       if (shouldOpenSlash !== appState.slashMenuOpen || (shouldOpenSlash && appState.slashQuery !== val)) {
         appState.slashMenuOpen = shouldOpenSlash;
@@ -3492,23 +3538,30 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
     h('span', { class: 'composer-mic-ico', 'aria-hidden': 'true' }),
   );
 
-  const hasDraft = Boolean((appState.dictationDraft || '').trim());
-  const showStop = isInterruptible && !(isBusy && hasDraft);
-  const effectiveSendLabel = showStop
+  // The button follows what is typed right now: with text in the box a busy run is
+  // steered (or queued), with an empty box the same button stops it.
+  const wantsStop = () => isInterruptible && !(isBusy && Boolean(ta.value.trim()));
+  const labelFor = (stop) => (stop
     ? '■ Stop'
-    : (isBusy && appState.deliveryMode === 'queue' ? 'Queue' : (isBusy ? 'Steer' : sendLabel));
+    : (isBusy && appState.deliveryMode === 'queue' ? 'Queue' : (isBusy ? 'Steer' : sendLabel)));
+  const showStop = wantsStop();
 
   const sendBtn = h('button', {
     class: `u-btn sm ${showStop ? 'stop' : 'pri'} composer-send`.trim(),
     type: 'button',
     'data-composer-send': 'true',
-    text: effectiveSendLabel,
+    text: labelFor(showStop),
     onclick: () => {
-      if (showStop) {
+      if (wantsStop()) {
         bargeInStop();
         return;
       }
-      const val = ta.value.trim() || 'What needs my attention next?';
+      const val = live ? ta.value.trim() : (ta.value.trim() || 'What needs my attention next?');
+      if (live && (appState.attachments || []).some((a) => a.status === 'uploading')) {
+        pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
+        return;
+      }
+      if (!val && !(live && (appState.attachments || []).some((a) => a.status !== 'error' && a.serverId))) return;
       ta.value = '';
       submitComposerPrompt(val, { sourceEl: ta });
     },
@@ -3610,7 +3663,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
               class: 'attach-retry-btn',
               type: 'button',
               text: 'Retry',
-              onclick: () => Beta.retryFailedAttachment(getBetaCtx(), att),
+              onclick: () => (live ? live.retryAttachment(att) : Beta.retryFailedAttachment(getBetaCtx(), att)),
             })
           : null,
         h('button', {
@@ -3668,6 +3721,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
 
   const handleFilesDropOrPaste = (files) => {
     if (!files || !files.length) return;
+    if (live) { live.uploadFiles(files); return; }
     Array.from(files).slice(0, 4).forEach((file) => {
       const isImg = (file.type || '').startsWith('image/');
       const tooBig = file.size > 25 * 1024 * 1024;
@@ -3701,7 +3755,12 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       autoResize: autoResizeTextarea,
       onStop: () => bargeInStop(),
       onSend: () => {
-        const val = ta.value.trim() || 'What needs my attention next?';
+        const val = live ? ta.value.trim() : (ta.value.trim() || 'What needs my attention next?');
+        if (live && (appState.attachments || []).some((a) => a.status === 'uploading')) {
+          pushToast({ text: 'Wait for the upload to finish before sending.', kind: 'info', durationMs: 2600 });
+          return;
+        }
+        if (!val && !(live && (appState.attachments || []).some((a) => a.status !== 'error' && a.serverId))) return;
         ta.value = '';
         submitComposerPrompt(val, { sourceEl: ta });
       },
@@ -3728,7 +3787,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       appState.chatDragOver = false;
       e.currentTarget.classList.remove('drag-over');
       if (e.dataTransfer?.files?.length) handleFilesDropOrPaste(e.dataTransfer.files);
-      else addSampleAttachment();
+      else if (!live) addSampleAttachment();
     },
   },
     h('div', { class: 'composer-drop-hint', 'aria-hidden': 'true', text: 'Drop images, logs, or docs to attach' }),
@@ -4263,6 +4322,7 @@ function getMobileDirectorCue() {
   }
 
   if (appState.page === 'chat') {
+    if (live) return { text: appState.personaLine || STATE_INFO.idle.line };
     return {
       text: 'I am right here — tap a suggested move or tell me what you want steered.',
       actionLabel: 'Check lab',
@@ -4927,7 +4987,7 @@ function renderAmbientMobile() {
     onChats: openChats,
   });
   const plusSheet = Phone.buildPhonePlusSheet(getBetaCtx(), {
-    addFiles: (files) => Array.from(files || []).slice(0, 4).forEach((file) => {
+    addFiles: (files) => (live ? live.uploadFiles(files) : Array.from(files || []).slice(0, 4).forEach((file) => {
       const isImg = (file.type || '').startsWith('image/');
       Beta.queueAttachmentWithProgress(getBetaCtx(), {
         name: file.name || 'picture.jpg',
@@ -4936,7 +4996,7 @@ function renderAmbientMobile() {
         previewUrl: isImg ? URL.createObjectURL(file) : null,
         simulateError: file.size > 25 * 1024 * 1024,
       });
-    }),
+    })),
     addClip: (secs) => Beta.queueAttachmentWithProgress(getBetaCtx(), {
       name: `audio-clip-${secs}s.m4a`,
       kind: 'doc',
@@ -5018,7 +5078,9 @@ function renderApp() {
   if (mobThreadSheet) extras.push(mobThreadSheet);
   const mobTermCapture = Beta.buildMobileTerminalCaptureSheet(getBetaCtx());
   if (mobTermCapture) extras.push(mobTermCapture);
+  const keptView = live ? captureLiveView() : null;
   shell.replaceChildren(rendered.root, ...extras);
+  if (keptView) restoreLiveView(keptView);
 
   // Mount the single shared 3D WebGL canvas into the active Ambient world layer
   if (rendered.mountInfo) {
@@ -5031,6 +5093,35 @@ function renderApp() {
   syncHabitatOverlays();
   syncStudioControls();
   renderNotes();
+  live?.onRender();
+}
+
+// Live mode re-renders while a reply streams in, so the parts of the page the person is using must survive it:
+// the cursor in the compose box and the place in the conversation.
+let liveFeedThread = null;
+function captureLiveView() {
+  const view = { thread: appState.activeThread };
+  const ae = document.activeElement;
+  if (ae && ae.classList?.contains('composer-input')) view.composer = { start: ae.selectionStart, end: ae.selectionEnd };
+  const feed = document.querySelector('.chat-feed, .mob-chat-feed');
+  if (feed) view.feed = { top: feed.scrollTop, nearBottom: feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 };
+  return view;
+}
+
+function restoreLiveView(view) {
+  if (view.composer) {
+    const ta = document.querySelector('.composer-input');
+    if (ta && document.activeElement !== ta) {
+      ta.focus({ preventScroll: true });
+      try { ta.setSelectionRange(view.composer.start, view.composer.end); } catch { /* not a text field */ }
+    }
+  }
+  const feed = document.querySelector('.chat-feed, .mob-chat-feed');
+  if (feed) {
+    const fresh = !view.feed || liveFeedThread !== appState.activeThread;
+    feed.scrollTop = fresh || view.feed.nearBottom ? feed.scrollHeight : view.feed.top;
+    liveFeedThread = appState.activeThread;
+  }
 }
 
 function syncStudioControls() {
@@ -5410,6 +5501,18 @@ function init() {
     appState.device = 'mobile';
   } else if (window.innerWidth <= 1080) {
     appState.device = 'tablet';
+  }
+
+  if (liveMod) {
+    // Nothing on the real page may claim work that does not exist: no made-up approvals, no fixed page badges.
+    appState.needs = [];
+    PAGES.forEach((p) => { delete p.badge; });
+    live = liveMod.attach({ appState, Beta, renderApp, pushToast, setNeonState, setPersonaLine, syncRunTimerForState, nextMsgId, stage, setPage, paintDictation });
+    // On the real page the window decides the layout; there is no studio bar to pick a device.
+    window.addEventListener('resize', () => {
+      const want = window.innerWidth <= 640 ? 'mobile' : window.innerWidth <= 1080 ? 'tablet' : 'desktop';
+      if (want !== appState.device) setDevice(want);
+    });
   }
 
   renderApp();

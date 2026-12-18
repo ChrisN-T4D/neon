@@ -599,7 +599,8 @@ function buildTimedBubble(ctx, m) {
 
 function appendToFeed(ctx, feed, m) {
   if (m.role === 'system-compact') {
-    feed.append(ctx.buildMessageBubble(m));
+    const group = feed.lastElementChild;
+    (group?.dataset?.day ? group : feed).append(ctx.buildMessageBubble(m));
     return;
   }
   const at = stampOf(m);
