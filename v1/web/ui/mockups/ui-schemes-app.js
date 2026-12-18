@@ -5237,6 +5237,9 @@ function renderApp() {
   const keptView = live ? captureLiveView() : null;
   shell.replaceChildren(rendered.root, ...extras);
   if (keptView) restoreLiveView(keptView);
+  // The box is rebuilt at one line on every render, so a multi-line draft would show as a single
+  // clipped line (pasting a screenshot, a reply arriving) until the next keystroke. Grow it back.
+  document.querySelectorAll('.composer-input').forEach((el) => { if (el.value) autoResizeTextarea(el); });
 
   // Mount the single shared 3D WebGL canvas into the active Ambient world layer
   if (rendered.mountInfo) {
