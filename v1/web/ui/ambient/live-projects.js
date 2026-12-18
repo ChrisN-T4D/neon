@@ -4,6 +4,8 @@
 // /api/projects/:id/checklist, /api/projects/:id/jobs (+ cancel, diff, merge, discard),
 // /api/ops/pending (+ approve, deny), and per-project chats (proj-<id> via /chat/* and /sessions/proj-<id>/*).
 
+import { dataFingerprint, sameData } from './live-quiet.js';
+
 const POLL_VISIBLE_MS = 30_000;
 const POLL_HIDDEN_MS = 90_000;
 
@@ -133,6 +135,7 @@ export function createProjectsAdapter(deps) {
     pushToast,
     renderApp,
     scheduleRender,
+    quietRender = scheduleRender,
     setPersonaLine,
     ensureProjectConv,
     openProjectConv,
@@ -152,6 +155,8 @@ export function createProjectsAdapter(deps) {
     pollTimer: null,
     lastActiveProj: null,
     lastTab: null,
+    lastListSig: null,
+    lastDetailSig: new Map(),
   };
 
   function getProj(pid) {
@@ -335,6 +340,11 @@ export function createProjectsAdapter(deps) {
         api('/api/ops/pending').catch(() => ({ pending: [] })),
       ]);
       const items = Array.isArray(projRes.projects) ? projRes.projects : [];
+      const pending = Array.isArray(opsRes.pending) ? opsRes.pending : [];
+      // A background poll only redraws when the data actually changed; a change waits for a pause in typing.
+      const sig = dataFingerprint({ projects: items, ops: pending });
+      const changed = !sameData(sig, state.lastListSig);
+      state.lastListSig = sig;
       const seenIds = [];
       for (const raw of items) {
         applyProjectSummary(raw);
@@ -343,12 +353,13 @@ export function createProjectsAdapter(deps) {
       for (const id of [...state.byId.keys()]) {
         if (!seenIds.includes(id)) state.byId.delete(id);
       }
-      state.pendingOps = Array.isArray(opsRes.pending) ? opsRes.pending : [];
+      state.pendingOps = pending;
       syncApprovalsToProjects();
       syncAppStateProjects(seenIds);
       state.loadedList = true;
       appState.projectsLoaded = true;
-      renderApp();
+      if (silent) { if (changed) quietRender(); }
+      else renderApp();
     } catch (err) {
       if (!silent) handleError(err, 'Could not load projects');
     } finally {
@@ -375,6 +386,10 @@ export function createProjectsAdapter(deps) {
         api(`/api/projects/${encodeURIComponent(pid)}/state`),
         api(`/api/projects/${encodeURIComponent(pid)}/plan`),
       ]);
+      // A background poll only redraws when the detail actually changed; a change waits for a pause in typing.
+      const sig = dataFingerprint({ st: stRes, plan: planRes });
+      const changed = !sameData(sig, state.lastDetailSig.get(pid));
+      state.lastDetailSig.set(pid, sig);
       const proj = applyProjectSummary({
         ...(stRes.project || planRes.project || { id: pid }),
         git: stRes.git || planRes.git,
@@ -387,7 +402,8 @@ export function createProjectsAdapter(deps) {
       proj.detailLoaded = true;
       state.loadedDetail.add(pid);
       syncApprovalsToProjects();
-      renderApp();
+      if (silent) { if (changed) quietRender(); }
+      else renderApp();
 
       // Fetch real diff for the active job if it has branch changes to inspect
       const curJob = proj.branchJob;

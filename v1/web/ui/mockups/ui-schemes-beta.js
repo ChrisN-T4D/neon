@@ -4050,6 +4050,34 @@ export function buildPersistentWorkbenchPage(ctx) {
     );
   };
 
+  const groupLabel = WORKBENCH_GROUPS.find((g) => g.items.some((i) => i.id === active.id))?.label || 'Workbench';
+
+  // Live mode keeps the head to ONE row: the title and group pill on the left (the tool's note is their hover tooltip), and
+  // the tool's own bar (project buttons, Reload, Open, the ⋯ menu) on the right, so the frame below starts higher.
+  // The adapter hands the bar over through headSlot. The sandbox keeps the full two-line head.
+  const noteText = wb ? wb.noteFor(active) : active.note;
+  const headSlot = wb ? { bar: null } : null;
+  // Built before the head so the bar exists when the head is put together.
+  const toolBody = wb ? wb.render(ctx, active.id, { headSlot }) : renderToolStage();
+  const stageHead = wb
+    ? h('div', { class: 'wb-stage-head wb-stage-head-slim' },
+        // The note is the browser's own tooltip: a drawn one would be covered by the preview frame, which sits over the page.
+        h('div', { class: 'wb-stage-head-id', title: noteText || null },
+          h('h3', { text: active.label }),
+          h('span', { class: 'u-pill plan wb-stage-head-slim-pill', text: groupLabel }),
+        ),
+        headSlot.bar,
+      )
+    : h('div', { class: 'wb-stage-head' },
+        h('div', null,
+          h('h3', { text: active.label }),
+          h('p', { text: noteText }),
+        ),
+        h('div', { class: 'wb-stage-actions' },
+          h('span', { class: 'u-pill plan', text: groupLabel }),
+        ),
+      );
+
   const canvasEl = h('div', {
     class: 'wb-doc-canvas',
     'data-wb-canvas': active.id,
@@ -4057,16 +4085,8 @@ export function buildPersistentWorkbenchPage(ctx) {
       appState.workbenchScrollTop[active.id] = e.currentTarget.scrollTop;
     },
   },
-    h('div', { class: 'wb-stage-head' },
-      h('div', null,
-        h('h3', { text: active.label }),
-        h('p', { text: wb ? wb.noteFor(active) : active.note }),
-      ),
-      h('div', { class: 'wb-stage-actions' },
-        h('span', { class: 'u-pill plan', text: WORKBENCH_GROUPS.find((g) => g.items.some((i) => i.id === active.id))?.label || 'Workbench' }),
-      ),
-    ),
-    wb ? wb.render(ctx, active.id) : renderToolStage(),
+    stageHead,
+    toolBody,
   );
 
   // Restore saved scroll position across tab switches

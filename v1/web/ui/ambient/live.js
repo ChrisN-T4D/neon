@@ -9,10 +9,12 @@
 // Remaining pages keep their sample data and say so (see markSample).
 
 import { createProjectsAdapter } from './live-projects.js';
-import { createSettingsAdapter } from './live-settings.js';
+import { createSettingsAdapter, engineQuotaLine } from './live-settings.js';
 import { createHomeAdapter } from './live-home.js';
 import { createWorkbenchAdapter } from './live-workbench.js';
+import { createQuietRender } from './live-quiet.js';
 import { classicHashTarget } from './live-links.js';
+import { routeLineText } from './live-route.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -104,6 +106,8 @@ export function attach(ctx) {
     signedOut: false,
     ready: false,
     uiToRunner: new Map(), // 'local' | runner id | 'auto' -> server runner id
+    engineInfo: { tiers: new Map(), router: new Map() }, // /api/engines: tier and Auto-routing quota reading per engine
+    engineInfoAt: 0,
     fileInput: null,
     stt: null,
     rec: null,
@@ -408,6 +412,8 @@ export function attach(ctx) {
           if (last) setPreview(c, last.text);
           if (face) rememberSpoken(last?.text);
         } else {
+          // A reply opened from history has no run start before it, so its route is told here instead.
+          if (!c.routeLined) pushRouteLine(c, routeLineText({ routeNotice: d.route?.notice }), at);
           addFinishedReply(c, ev, d.text, d.blocks);
           const last = c.thread.messages.filter((m) => m.role === 'neon').at(-1);
           if (face) {
@@ -415,6 +421,7 @@ export function attach(ctx) {
             if (last?.text) { c.spokenHeadLen = 0; c.spokenHeadClosed = false; feedSpokenHead(c, last.text, true); }
           }
         }
+        if (d.role !== 'user') c.routeLined = false;
         if (!isActive(c)) c.thread.unread = (c.thread.unread || 0) + 1;
         break;
       }
@@ -480,8 +487,14 @@ export function attach(ctx) {
           appState.runSteps = [];
           appState.runStartedAt = appState.runStartedAt || Date.now();
           setBusyState(c, 'thinking', `Starting ${labelOf(d.runner)}`);
-          if (d.notice) pushToast({ text: d.notice, kind: 'info', durationMs: 3500 });
         }
+        // Why this engine, kept in the chat (a toast alone is gone in seconds). Raw reason codes are never shown.
+        {
+          const line = routeLineText(d);
+          pushRouteLine(c, line, at);
+          if (face && line) pushToast({ text: line, kind: 'info', durationMs: 6000 });
+        }
+        c.routeLined = true;
         break;
       }
       case 'run.finished': {
@@ -489,6 +502,7 @@ export function attach(ctx) {
         c.streamedTurn = false; c.streamedAnyText = false;
         setBusy(c, false);
         if (face) finishRun(c.stopping || c.failed);
+        refreshEngineInfo();
         break;
       }
       case 'run.error': {
@@ -633,6 +647,33 @@ export function attach(ctx) {
     S.synced = { thread: c.id, engine: appState.selectedEngine, mode: appState.chatMode, private: appState.privateMode };
   }
 
+  // One quiet line in the transcript, skipped when it repeats the line just above it.
+  function pushRouteLine(c, text, at) {
+    if (!text || c.lastRouteText === text) return;
+    c.lastRouteText = text;
+    push(c, { id: nextMsgId(), role: 'system-compact', text, at });
+  }
+
+  // "Cloud engine", plus what Auto routing currently knows about its plan when the server has told us.
+  function cloudSub(runnerId) {
+    const line = engineQuotaLine({ tier: S.engineInfo.tiers.get(runnerId) || 'frontier' }, S.engineInfo.router.get(runnerId));
+    return line?.short ? `Cloud engine · ${line.short}` : 'Cloud engine';
+  }
+
+  // The picker's quota hints come from /api/engines. Asked at start, every few minutes, and after a run ends.
+  async function refreshEngineInfo({ force = false } = {}) {
+    if (!force && Date.now() - S.engineInfoAt < 5000) return;
+    S.engineInfoAt = Date.now();
+    try {
+      const data = await api('/api/engines');
+      S.engineInfo = {
+        tiers: new Map((data.engines || []).map((e) => [e.id, e.tier])),
+        router: new Map((data.router || []).map((r) => [r.id, r])),
+      };
+      if (S.runners.length) { rebuildEngines(); quietRender(); }
+    } catch { /* the picker keeps its plain "Cloud engine" text */ }
+  }
+
   // The engine menu is the real list of engines the server can run, with the first local one standing in for "Private".
   function rebuildEngines() {
     S.uiToRunner = new Map([['auto', 'auto']]);
@@ -644,7 +685,7 @@ export function attach(ctx) {
       S.uiToRunner.set(id, r.id);
       options.push({
         id, label: r.label || r.id, short: (r.label || r.id).split(/\s+/)[0],
-        sub: r.ok === false ? (r.reason || 'unavailable') : (r.klass === 'local' ? 'Runs on this lab — private' : 'Cloud engine'),
+        sub: r.ok === false ? (r.reason || 'unavailable') : (r.klass === 'local' ? 'Runs on this lab — private' : cloudSub(r.id)),
         kind: r.klass === 'local' ? 'need' : 'accent', disabled: r.ok === false,
       });
     }
@@ -1368,6 +1409,9 @@ export function attach(ctx) {
     await cancelConv(activeConv());
   }
 
+  // Background refreshes redraw through this, so they wait for a pause in typing instead of rebuilding the page mid-sentence.
+  const { quietRender } = createQuietRender(scheduleRender);
+
   const projects = createProjectsAdapter({
     appState,
     api,
@@ -1375,6 +1419,7 @@ export function attach(ctx) {
     pushToast,
     renderApp,
     scheduleRender,
+    quietRender,
     setPersonaLine,
     ensureProjectConv,
     openProjectConv: async (pid) => {
@@ -1422,6 +1467,7 @@ export function attach(ctx) {
     pushToast,
     renderApp,
     scheduleRender,
+    quietRender,
     startLocalChat,
   });
 
@@ -1443,6 +1489,7 @@ export function attach(ctx) {
     pushToast,
     renderApp,
     scheduleRender,
+    quietRender,
     setPage,
     setPersonaLine,
     onOpsChanged: () => projects.refreshOps(),
@@ -1556,7 +1603,7 @@ export function attach(ctx) {
           openConv(c);
           added = true;
         }
-        if (added) renderApp();
+        if (added) quietRender(); // a real change, but a background one: not while a key is being pressed
       } catch { /* the next tick tries again */ }
     }, 30_000);
   }
@@ -1598,7 +1645,9 @@ export function attach(ctx) {
   home.boot();
   workbench.boot();
   loadIdentity();
+  setInterval(() => { if (!document.hidden && S.ready) refreshEngineInfo({ force: true }); }, 3 * 60_000);
   Promise.allSettled([projects.boot(), boot()]).then(() => {
+    refreshEngineInfo({ force: true });
     applyClassicHash();
     window.addEventListener('hashchange', applyClassicHash);
   });

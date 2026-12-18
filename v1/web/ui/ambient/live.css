@@ -319,6 +319,25 @@ body.ambient-live .wb-live-bar-spacer { flex: 1 1 auto; }
 body.ambient-live .wb-live-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 body.ambient-live .wb-live-form .beta-input { flex: 1 1 200px; min-width: 0; }
 body.ambient-live .wb-live-form select.beta-input { flex: 0 1 180px; }
+
+/* Slim stage head (live Workbench): ONE row. The title and group pill sit on the left, the tool's bar (project
+   buttons, Reload, Open, the ⋯ menu) on the right. The tool's note is the title's hover tooltip. */
+body.ambient-live .wb-stage-head-slim { position: relative; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 6px 12px; padding-bottom: 8px; }
+body.ambient-live .wb-stage-head-slim h3 { margin: 0; font-size: 0.92rem; white-space: nowrap; }
+body.ambient-live .wb-stage-head-id { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; cursor: default; }
+body.ambient-live .wb-stage-head-slim .wb-live-bar { flex: 1 1 260px; min-width: 0; flex-wrap: nowrap; }
+body.ambient-live .wb-stage-head-slim .wb-live-bar .u-btn { flex: 0 0 auto; white-space: nowrap; }
+/* The tab buttons scroll on their own, so a long list of projects never pushes Reload, Open and ⋯ off the row. */
+body.ambient-live .wb-live-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+body.ambient-live .wb-stage-head-slim .wb-live-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+body.ambient-live .wb-stage-head-slim .wb-live-tabs .u-btn { flex: 0 0 auto; }
+
+/* Phone Workbench: the same compact bar, a little tighter, so the preview frame keeps the height. */
+body.ambient-live .device-frame[data-device='mobile'] .wb-live-bar { gap: 4px; }
+/* The phone spot card sizes to its content, so the tool body must not ask to stretch: flex-basis 0 would
+   collapse it to zero height there and the bar + frame slot would overflow out of the card. Desktop and
+   tablet keep the stretch — their stage gives the body a definite height to fill. */
+body.ambient-live .device-frame[data-device='mobile'] .wb-live { flex: 0 0 auto; }
 body.ambient-live .live-dev-row {
   display: flex;
   align-items: center;
@@ -438,4 +457,54 @@ body.ambient-live [data-preview-firstrun] { display: none !important; }
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
   }
+}
+
+/* ---------- Page title in the top banner (desktop and tablet) ---------- */
+/* Projects, Workbench and Settings no longer have a title row under the banner: the title and its status line sit
+   in the banner's empty left side instead. */
+.ambient-cmd-bar { container: cmdbar / inline-size; }
+.ambient-bar-page {
+  /* The page name outranks the search box: the search shrinks to its 84px floor before the title truncates. */
+  flex: 1 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  margin-left: 4px;
+  padding: 0 6px 0 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  line-height: 1.15;
+}
+.ambient-bar-page-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ambient-bar-page-sub {
+  font-size: 0.68rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The status line is the wide half of the block: drop it before the bar gets tight, and with it the brand
+   wordmark (the orb stays) — together they free the room the page title needs. Below that the whole block
+   goes: a title truncating mid-word is worse than no title, and the page still says itself in the nav. */
+@container cmdbar (max-width: 1240px) {
+  .ambient-bar-page-sub { display: none; }
+  .ambient-bar-page { gap: 0; }
+  .ambient-brand-mark span { display: none; }
+}
+@container cmdbar (max-width: 1100px) {
+  /* The search box is giving room to the page title now: drop its shortcut chip before its label truncates. */
+  .ambient-cmd-input kbd { display: none; }
+}
+@container cmdbar (max-width: 940px) {
+  .ambient-bar-page { display: none; }
+  .ambient-brand-mark span { display: initial; }
 }

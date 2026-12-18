@@ -155,6 +155,7 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
     previewDraft: {},
     previewProject: '',
     previewBusy: false,
+    previewMenuOpen: false, // the ⋯ menu that reveals the address form; closed by default so the bar stays one line
   };
   const errText = (e) => e?.message || 'unavailable';
 
@@ -383,19 +384,44 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
   }
 
   function tabRow(h, tabs, current, onPick, attr) {
-    return tabs.map((t) => h('button', {
+    if (!tabs.length) return null;
+    // One scrollable group, so a long list of projects scrolls on its own and never pushes Reload and Open off the bar.
+    return h('div', { class: 'wb-live-tabs' }, tabs.map((t) => h('button', {
       class: `u-btn sm ${t.key === current ? 'pri' : ''}`.trim(), type: 'button',
       ...(attr ? { [attr]: t.key } : {}), text: t.label, onclick: () => onPick(t.key),
-    }));
+    })));
   }
 
-  function toolbar(h, { tabs = [], current = '', onPick = () => {}, attr = '', spec = null, extra = null }) {
-    return h('div', { class: 'wb-subtab-row wb-live-bar', 'data-wb-bar': 'true' },
+  // While the stage head asks for it (desktop and tablet), the tool's bar is handed to the head, which shows the
+  // title, the group and this bar as one row. The phone has no stage head, so there the bar stays above the frame.
+  let headSlot = null;
+  /** Put a bar above the frame, or give it to the stage head when the head asked for it. Returns what to place in the body. */
+  function placeBar(bar) {
+    if (headSlot && !headSlot.bar) { headSlot.bar = bar; return null; }
+    return bar;
+  }
+
+  /**
+   * The one compact bar above a tool's frame: picker chips, then Reload, Open and — when `menu` is given —
+   * the ⋯ button that expands the address form only when it is wanted.
+   */
+  function toolbar(h, { tabs = [], current = '', onPick = () => {}, attr = '', spec = null, extra = null, menu = null }) {
+    return placeBar(h('div', { class: 'wb-subtab-row wb-live-bar', 'data-wb-bar': 'true' },
       tabRow(h, tabs, current, onPick, attr),
       h('span', { class: 'wb-live-bar-spacer' }),
       extra,
       spec ? h('button', { class: 'u-btn sm', type: 'button', 'data-wb-reload': spec.key, text: 'Reload', onclick: () => reloadFrame(spec.key) }) : null,
-      spec ? h('a', { class: 'u-btn sm', href: spec.open, target: '_blank', rel: 'noopener', 'data-wb-open': spec.key, text: 'Open in a tab ↗' }) : null);
+      spec ? h('a', { class: 'u-btn sm', href: spec.open, target: '_blank', rel: 'noopener', 'data-wb-open': spec.key, text: 'Open ↗' }) : null,
+      menu ? h('button', {
+        class: `u-btn sm ${menu.open ? 'pri' : ''}`.trim(),
+        type: 'button',
+        'data-wb-bar-menu': 'true',
+        'aria-expanded': menu.open ? 'true' : 'false',
+        title: 'Preview address',
+        'aria-label': 'Preview address',
+        text: '⋯',
+        onclick: menu.onToggle,
+      }) : null));
   }
 
   const pick = (tool) => (key) => { S.sub[tool] = key; renderApp(); };
@@ -460,6 +486,7 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
 
     if (!projects.length) return emptyBlock(h, 'There are no projects yet. Add a project first, then give it a preview address.');
     if (!targets.length) {
+      // Nowhere to preview yet, so the form IS the tool: it stays open and the bar has no menu to hide it.
       return h('div', { class: 'wb-live', 'data-wb-live': 'previews' },
         emptyBlock(h, 'No project has a preview address yet. Pick a project and give it the address of its dev server.'),
         form);
@@ -467,8 +494,12 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
     const target = targets.find((t) => t.key === selectedKey);
     const spec = frameSpec('preview', { key: target.key, label: target.label });
     return h('div', { class: 'wb-live', 'data-wb-live': 'previews' },
-      toolbar(h, { tabs: targets, current: selectedKey, onPick: pick('previews'), attr: 'data-wb-preview', spec }),
-      form,
+      toolbar(h, {
+        tabs: targets, current: selectedKey, onPick: pick('previews'), attr: 'data-wb-preview', spec,
+        menu: { open: S.previewMenuOpen, onToggle: () => { S.previewMenuOpen = !S.previewMenuOpen; renderApp(); } },
+      }),
+      // One compact bar by default; the address form appears only when the ⋯ menu asks for it.
+      S.previewMenuOpen ? form : null,
       slotBlock(h, spec, mobile));
   }
 
@@ -557,20 +588,25 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
         services.length ? services.map((s) => row(s.label || s.id, s.ok, s.ok ? 'Answering' : 'Not answering')) : h('p', { text: 'No services are listed.' })));
     }
     return h('div', { class: 'wb-live', 'data-wb-live': 'dev-env' },
-      h('div', { class: 'wb-subtab-row wb-live-bar' }, h('span', { class: 'wb-live-bar-spacer' }), refresh),
+      placeBar(h('div', { class: 'wb-subtab-row wb-live-bar', 'data-wb-bar': 'true' }, h('span', { class: 'wb-live-bar-spacer' }), refresh)),
       h('div', { class: 'wb-surface-grid' }, tiles));
   }
 
   /** The body of one tool, for both the desktop canvas and the phone card. */
-  function render(ctx, toolId, { mobile = false } = {}) {
+  function render(ctx, toolId, { mobile = false, headSlot: slot = null } = {}) {
     ensureLoaded(toolId);
-    if (toolId === 'terminal') return viewTerminal(ctx, mobile);
-    if (toolId === 'previews') return viewPreviews(ctx, mobile);
-    if (toolId === 'mockups') return viewMockups(ctx, mobile);
-    if (toolId === 'genoffice') return viewGenOffice(ctx, mobile);
-    if (toolId === 'money') return viewMoney(ctx, mobile);
-    if (toolId === 'dev-env') return viewDevEnv(ctx);
-    return emptyBlock(ctx.h, 'This tool is not available on this Neon.');
+    headSlot = slot;
+    try {
+      if (toolId === 'terminal') return viewTerminal(ctx, mobile);
+      if (toolId === 'previews') return viewPreviews(ctx, mobile);
+      if (toolId === 'mockups') return viewMockups(ctx, mobile);
+      if (toolId === 'genoffice') return viewGenOffice(ctx, mobile);
+      if (toolId === 'money') return viewMoney(ctx, mobile);
+      if (toolId === 'dev-env') return viewDevEnv(ctx);
+      return emptyBlock(ctx.h, 'This tool is not available on this Neon.');
+    } finally {
+      headSlot = null;
+    }
   }
 
   return { boot, onRender, render, noteFor, subFor, reloadFrame, loadUi, ui: () => S.ui };

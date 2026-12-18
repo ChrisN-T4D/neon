@@ -4110,6 +4110,31 @@ function buildLivingRoomPanel({ includeDock = false, compact = false } = {}) {
   );
 }
 
+// The title and status line of the Projects, Workbench and Settings pages. The sandbox shows them as a row under the
+// banner with sample text; live mode puts them in the banner itself, with the real project counts.
+function subPageMeta(page) {
+  if (!live) {
+    return {
+      projects: { title: 'Projects', sub: '1 building · 1 waiting on your tap · live plans synced' },
+      workbench: { title: 'Workbench', sub: 'Previews, Mockups, Dev Environments, GenOffice (Writing & Grading), Finance & Host Terminals' },
+      settings: { title: 'Settings', sub: 'All 7 workspace settings tabs · unified across desktop and mobile' },
+    }[page] || { title: 'Neon', sub: '' };
+  }
+  if (page === 'projects') {
+    const list = appState.projects || [];
+    const building = list.filter((p) => p.status === 'building').length;
+    const needs = list.filter((p) => p.status === 'needs').length;
+    const parts = [];
+    if (building) parts.push(`${building} building`);
+    if (needs) parts.push(`${needs} waiting on your tap`);
+    const sub = !appState.projectsLoaded ? 'Loading…' : (parts.join(' · ') || (list.length ? 'All quiet' : 'No projects yet'));
+    return { title: 'Projects', sub };
+  }
+  if (page === 'workbench') return { title: 'Workbench', sub: 'Previews, mockups, terminals' };
+  if (page === 'settings') return { title: 'Settings', sub: 'Engines, devices, memory, tokens' };
+  return { title: 'Neon', sub: '' };
+}
+
 function renderAmbientDesktop() {
   const isHome = appState.page === 'home';
   const isChat = appState.page === 'chat';
@@ -4122,6 +4147,16 @@ function renderAmbientDesktop() {
     class: `ambient-world-layer ${isAvatarMode ? 'presence-avatar' : 'presence-voice'}`.trim(),
     'data-neon-habitat': 'true',
   }, worldPortal.host);
+
+  // Live mode: the page title and its status line sit in the banner instead of a row of their own under it.
+  const titleInBanner = Boolean(live) && !isHome && !isChat;
+  const bannerMeta = titleInBanner ? subPageMeta(appState.page) : null;
+  const bannerPage = bannerMeta
+    ? h('div', { class: 'ambient-bar-page', 'data-banner-page': appState.page, title: `${bannerMeta.title}${bannerMeta.sub ? ` · ${bannerMeta.sub}` : ''}` },
+        h('strong', { class: 'ambient-bar-page-title', text: bannerMeta.title }),
+        bannerMeta.sub ? h('span', { class: 'ambient-bar-page-sub', text: bannerMeta.sub }) : null,
+      )
+    : null;
 
   // Unified 3-part frosted floating navigation & command bar (clear wayfinding + presence toggle)
   const cmdBar = h('header', { class: 'ambient-cmd-bar' },
@@ -4138,6 +4173,7 @@ function renderAmbientDesktop() {
         h('span', { text: 'Search or ask…' }),
         h('kbd', { text: getShortcutLabel() }),
       ),
+      bannerPage,
     ),
     h('nav', { class: 'ambient-nav-pills', 'aria-label': 'Ambient navigation' },
       PAGES.map((p) => {
@@ -4275,18 +4311,14 @@ function renderAmbientDesktop() {
       );
     }
   } else {
-    const subMeta = {
-      projects: { title: 'Projects', sub: '1 building · 1 waiting on your tap · live plans synced' },
-      workbench: { title: 'Workbench', sub: 'Previews, Mockups, Dev Environments, GenOffice (Writing & Grading), Finance & Host Terminals' },
-      settings: { title: 'Settings', sub: 'All 7 workspace settings tabs · unified across desktop and mobile' },
-    }[appState.page] || { title: 'Neon', sub: '' };
+    const subMeta = subPageMeta(appState.page);
 
     const pageView = appState.page === 'projects' ? buildProjectsPage()
       : appState.page === 'settings' ? buildSettingsPage()
       : buildWorkbenchPage();
 
     body = h('div', { class: `ambient-sub-world ${isAvatarMode ? 'presence-avatar' : 'presence-voice'}` },
-      h('div', { class: 'ambient-sub-head' },
+      titleInBanner ? null : h('div', { class: 'ambient-sub-head' },
         h('div', { class: 'ambient-sub-title' },
           h('h2', { text: subMeta.title }),
           h('p', { text: subMeta.sub }),

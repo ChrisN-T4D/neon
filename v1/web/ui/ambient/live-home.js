@@ -11,13 +11,22 @@
 // "Needs you" keeps using appState.needs, so the header badge, command palette and voice approvals see real items too;
 // an item built here carries live:true and its approve and deny go to the server instead of the mockup's local toggle.
 
-import { relativeTime } from './live-settings.js';
+import { relativeTime, untilText } from './live-settings.js';
+export { untilText };
+import { fingerprint, sameData } from './live-quiet.js';
 
 const POLL_MS = 30_000;
 const REVISIT_MS = 10_000; // Home shown again after this long refreshes quietly
+
+// Continuous telemetry that drifts between every sample even when nothing real happened: the server rounds it,
+// but the rounded number still moves. Dropped from the home signature so an idle Home does not redraw; the
+// headline numbers (whole-percent meters, service health, attention items) still count as changes.
+const LAB_NOISE_KEYS = ['ts', 'loadAvg', 'uptimeHours', 'memUsedGb', 'vramUsedGb', 'busyPct', 'tempC', 'turnsUsed', 'cooldownRemainingMs'];
 const SCHEDULE_WINDOW_MS = 24 * 3600_000;
 const DISK_WARN_PCT = 90;
 const MEM_WARN_PCT = 90;
+const QUOTA_WARN_PCT = 90; // the router calls a plan "hot" here and "out" at 99
+const QUOTA_OUT_PCT = 99;
 
 // ---------------------------------------------------------------- pure helpers (exported for tests)
 export function pctOf(used, total) {
@@ -29,8 +38,52 @@ export function pctOf(used, total) {
 
 const gb = (n) => (Number.isFinite(Number(n)) ? `${Math.round(Number(n) * 10) / 10}` : '?');
 
-/** Meters for the Lab card, and a verdict on whether anything needs a look. Built only from what /api/lab returned. */
-export function describeLab(lab) {
+/**
+ * One meter per subscription window the coding CLIs report (the same readings Auto routing uses), from /home `quotas.clis`.
+ * A window whose reset time has passed is no reading at all, so it is left out rather than shown at its old number.
+ */
+export function quotaMeters(quotas, now = Date.now()) {
+  const meters = [];
+  const attention = [];
+  for (const cli of Array.isArray(quotas?.clis) ? quotas.clis : []) {
+    if (!cli || typeof cli !== 'object') continue;
+    const name = cli.label || cli.id || 'CLI';
+    const live = (Array.isArray(cli.windows) ? cli.windows : []).filter((w) => {
+      if (!w || typeof w.percent !== 'number' || !Number.isFinite(w.percent) || w.status === 'reset') return false;
+      const resets = Date.parse(w.resetsAt || '');
+      if (Number.isFinite(resets) && resets <= now) return false;
+      // Third-party model windows only matter once they have been touched.
+      return !(String(w.kind || '').endsWith('-3p') && w.percent < 1);
+    });
+    if (!live.length) {
+      meters.push({
+        id: `quota-${cli.id}`, name: `${name} quota`, val: 'n/a', pct: 0,
+        detail: cli.note || `${name} did not report its usage, so Auto routing assumes about half is spent.`,
+        settings: 'engines',
+      });
+      continue;
+    }
+    for (const w of live) {
+      const pct = Math.max(0, Math.min(100, Math.round(w.percent)));
+      const resets = untilText(w.resetsAt, now);
+      const verdict = pct >= QUOTA_OUT_PCT ? ' Auto routing skips it until then.'
+        : pct >= QUOTA_WARN_PCT ? ' Auto routing prefers another engine while this is high.' : '';
+      meters.push({
+        id: `quota-${cli.id}-${w.kind || w.label}`,
+        name: `${name} ${w.label}`,
+        val: `${pct}%`,
+        pct,
+        detail: `${name}${cli.plan ? ` (${cli.plan})` : ''}: the ${w.label} window is ${pct}% used${resets ? `, resets in ${resets}` : ''}.${verdict}`,
+        settings: 'engines',
+      });
+      if (pct >= QUOTA_WARN_PCT) attention.push(`${name} ${w.label} at ${pct}%`);
+    }
+  }
+  return { meters, attention };
+}
+
+/** Meters for the Lab card, and a verdict on whether anything needs a look. Built from what /api/lab returned, plus the CLI quota readings when given. */
+export function describeLab(lab, quotas = null, now = Date.now()) {
   if (!lab || typeof lab !== 'object') return { meters: [], attention: [], calm: false };
   const meters = [];
   const attention = [];
@@ -94,7 +147,15 @@ export function describeLab(lab) {
       settings: 'engines',
     });
     if (ready.length < engines.length) attention.push(`${engines.length - ready.length} ${engines.length - ready.length === 1 ? 'engine' : 'engines'} not ready`);
+    // An engine that just hit a limit is set aside by Auto until its reset; say so rather than let it look fine.
+    for (const e of engines) {
+      if (Number(e.cooldownRemainingMs) > 0) attention.push(`${e.label || e.id} paused after a limit (back in ${untilText(new Date(now + Number(e.cooldownRemainingMs)).toISOString(), now) || 'a moment'})`);
+    }
   }
+
+  const q = quotaMeters(quotas, now);
+  meters.push(...q.meters);
+  attention.push(...q.attention);
 
   const devices = Array.isArray(lab.devices) ? lab.devices : [];
   if (devices.length) {
@@ -232,7 +293,7 @@ export function summaryLine({ needsReady, needsPartial = false, needs, runningRe
 }
 
 // ---------------------------------------------------------------- adapter
-export function createHomeAdapter({ appState, api, handleError, pushToast, renderApp, scheduleRender, setPage, setPersonaLine, onOpsChanged, uiConfig = () => ({ status: 'idle', data: null, error: '' }) }) {
+export function createHomeAdapter({ appState, api, handleError, pushToast, renderApp, scheduleRender, quietRender = scheduleRender, setPage, setPersonaLine, onOpsChanged, uiConfig = () => ({ status: 'idle', data: null, error: '' }) }) {
   const state = {
     feed: { status: 'idle', data: null, error: '' },
     lab: { status: 'idle', data: null, error: '' },
@@ -255,7 +316,7 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
     if (state.memory.status === 'error' && state.ops.status === 'ready') return `The memory inbox could not be checked: ${state.memory.error}.`;
     return '';
   };
-  const labView = () => (state.lab.status === 'ready' ? describeLab(state.lab.data) : null);
+  const labView = () => (state.lab.status === 'ready' ? describeLab(state.lab.data, state.feed.status === 'ready' ? state.feed.data?.quotas : null) : null);
 
   function syncNeeds() {
     if (!needsReady()) return;
@@ -283,15 +344,33 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
     state.schedules = list ? { status: 'ready', items: list, error: '' } : { ...state.schedules, status: 'error', error: errText(sch.reason) };
   }
 
-  async function refresh({ feed = false } = {}) {
+  // Everything the Home page renders, minus the telemetry that drifts between samples. If this does not change,
+  // the page has nothing new to show and a background poll leaves it alone.
+  // The /home feed is stamped with the clock on every call (generatedAt, device lastSeen, watch lastRun, live load text),
+  // so it is never compared whole: only the parts this page draws are, and the quota meters as they are drawn
+  // (whole percents), not as the CLIs report them.
+  const feedView = () => {
+    if (state.feed.status !== 'ready') return state.feed;
+    const d = state.feed.data || {};
+    const meters = quotaMeters(d.quotas).meters.map(({ id, name, val, pct }) => ({ id, name, val, pct }));
+    return { running: d.running, upcoming: d.upcoming, done: d.done, goals: d.goals, quotas: meters };
+  };
+  const dataSig = () => fingerprint({
+    ops: state.ops, memory: state.memory, schedules: state.schedules,
+    feed: feedView(), lab: state.lab.status === 'ready' ? fingerprint(state.lab.data, LAB_NOISE_KEYS) : null,
+  });
+
+  // quiet: a background poll. It only redraws when something actually changed, and then waits for a pause in typing.
+  async function refresh({ feed = false, quiet = false } = {}) {
     if (state.loading) return;
     state.loading = true;
+    const before = quiet ? dataSig() : null;
     try {
       await Promise.all([loadNeeds(), feed ? loadFeed() : Promise.resolve()]);
       if (feed) state.loadedAt = Date.now();
     } finally {
       state.loading = false;
-      scheduleRender();
+      if (!quiet || !sameData(before, dataSig())) (quiet ? quietRender : scheduleRender)();
     }
   }
 
@@ -309,7 +388,7 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
     // The badge and the approval list stay current on every page; the heavier Home feed only while Home is on screen.
     state.timer = setInterval(() => {
       if (document.hidden) return;
-      refresh({ feed: appState.page === 'home' });
+      refresh({ feed: appState.page === 'home', quiet: true });
     }, POLL_MS);
   }
 
@@ -322,7 +401,7 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
 
   function onRender() {
     if (!state.booted || state.loading) return;
-    if (appState.page === 'home' && Date.now() - state.loadedAt > REVISIT_MS) refresh({ feed: true });
+    if (appState.page === 'home' && Date.now() - state.loadedAt > REVISIT_MS) refresh({ feed: true, quiet: true });
   }
 
   // ---------------------------------------------------------------- approvals

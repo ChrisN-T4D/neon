@@ -11,10 +11,16 @@
 //
 // A tab that cannot load says so. It never falls back to the sample data in the mockup.
 
+import { dataFingerprint, sameData } from './live-quiet.js';
+
 const POLL_MS = 30_000;
 const CONFIRM_MS = 5_000;
 const REVISIT_MS = 10_000; // a tab shown again after this long refreshes quietly
 const TOKEN_NAME_RE = /^[A-Za-z0-9_-]{1,49}$/;
+// Engine cooldowns count down in milliseconds, so they differ between every sample even when nothing happened;
+// dropped from the silent-reload fingerprint. Turn counters and quota state only move when something real
+// happens, so they stay. Git ages ("25 minutes ago") are stripped by dataFingerprint itself.
+const SETTINGS_NOISE_KEYS = ['ts', 'loadAvg', 'uptimeHours', 'memUsedGb', 'vramUsedGb', 'busyPct', 'tempC', 'cooldownRemainingMs'];
 const SECTION_IDS = ['engines', 'devices', 'memory', 'mcps', 'tokens', 'schedules', 'soul'];
 const SECTION_LABELS = {
   engines: 'engines', devices: 'devices', memory: 'the memory inbox', mcps: 'MCP servers',
@@ -22,6 +28,41 @@ const SECTION_LABELS = {
 };
 
 // ---------------------------------------------------------------- pure helpers (exported for tests)
+/** "3 h 20 min" until a future ISO time; '' when the time is unknown or already past. */
+export function untilText(iso, now = Date.now()) {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t) || t <= now) return '';
+  const min = Math.max(1, Math.round((t - now) / 60000));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 10 && min % 60) return `${h} h ${min % 60} min`;
+  if (h < 48) return `${h} h`;
+  return `${Math.round(h / 24)} days`;
+}
+
+/**
+ * What Auto routing currently thinks of one engine, in words: { text, tone } or null for a local engine.
+ * Built from the engine's /api/engines entry and its row in `router` (cooldown + quota reading).
+ */
+export function engineQuotaLine(engine, routerEntry, now = Date.now()) {
+  if (!engine || engine.tier === 'local') return null;
+  const r = routerEntry || {};
+  const wait = r.cooldownRemainingMs > 0 ? untilText(new Date(now + r.cooldownRemainingMs).toISOString(), now) || 'a moment' : '';
+  if (wait) {
+    return { text: `Paused after hitting a limit, back in ${wait}. Auto routing skips it until then.`, short: `paused, back in ${wait}`, tone: 'need' };
+  }
+  const q = r.quota;
+  if (!q || !q.known) return { text: 'Usage not reported, so Auto routing assumes about half is spent.', short: '', tone: '' };
+  const w = q.worstWindow || {};
+  const pct = Math.round(q.spentPct);
+  const resets = untilText(w.resetsAt, now);
+  const what = `${w.label || 'Plan'} window ${pct}% used${resets ? `, resets in ${resets}` : ''}`;
+  const short = `${w.label || 'plan'} ${pct}% used`;
+  if (q.exhausted) return { text: `${what}. Auto routing skips it until it resets.`, short: `${short}, Auto skips it`, tone: 'need' };
+  if (q.hot) return { text: `${what}. Auto routing prefers another engine while this is high.`, short: `${short}, Auto avoids it`, tone: 'need' };
+  return { text: what, short, tone: '' };
+}
+
 export function relativeTime(iso, now = Date.now()) {
   if (!iso) return '';
   const ts = Date.parse(iso);
@@ -89,7 +130,7 @@ function versionChip(version, neonVersion) {
 
 // ---------------------------------------------------------------- adapter
 export function createSettingsAdapter(deps) {
-  const { appState, api, handleError, pushToast, scheduleRender, startLocalChat } = deps;
+  const { appState, api, handleError, pushToast, scheduleRender, quietRender = scheduleRender, startLocalChat } = deps;
 
   const sections = Object.fromEntries(SECTION_IDS.map((id) => [id, { status: 'idle', data: null, error: '', stale: '', loading: false, loadedAt: 0 }]));
   const wanted = new Set();
@@ -101,6 +142,12 @@ export function createSettingsAdapter(deps) {
   const secrets = {};
   const ui = { armedKey: '', armTimer: null, pairing: null, localMsg: null, memoryNote: '', rotate: '' };
   let pollTimer = null;
+
+  /** Fingerprint of a section as rendered, without the telemetry that drifts between samples. */
+  const settingsSig = (sec) => dataFingerprint(
+    { data: sec.data, status: sec.status, error: sec.error, stale: sec.stale },
+    SETTINGS_NOISE_KEYS,
+  );
 
   // ---------------------------------------------------------------- loading
   const loaders = {
@@ -134,6 +181,8 @@ export function createSettingsAdapter(deps) {
     if (!sec || sec.loading) return;
     sec.loading = true;
     if (!silent && sec.status !== 'ready') sec.status = 'loading';
+    // A silent (background) reload only redraws when the data actually changed, and then waits for a pause in typing.
+    const before = silent ? settingsSig(sec) : null;
     try {
       sec.data = await loaders[id]();
       sec.status = 'ready';
@@ -147,7 +196,9 @@ export function createSettingsAdapter(deps) {
       else { sec.status = 'error'; sec.error = err?.message || 'unavailable'; }
     } finally {
       sec.loading = false;
-      scheduleRender();
+      if (!silent || !sameData(before, settingsSig(sec))) {
+        (silent ? quietRender : scheduleRender)();
+      }
     }
   }
 
@@ -467,6 +518,7 @@ export function createSettingsAdapter(deps) {
       return shell('engines', (data) => {
         const { engines = [], router = [], localModel = null, modelsByEngine = {} } = data;
         const turns = new Map(router.map((r) => [r.id, r.turnsUsed || 0]));
+        const routerById = new Map(router.map((r) => [r.id, r]));
         const readyCount = engines.filter((e) => e.enabled !== false && e.status?.ready).length;
 
         const engineBlock = (e) => {
@@ -497,6 +549,10 @@ export function createSettingsAdapter(deps) {
               sub: [e.id, e.tier, st.version || st.bin || e.bin, `${turns.get(e.id) || 0} turns`].filter(Boolean).join(' · '),
               right: badge,
             }),
+            (() => {
+              const q = on ? engineQuotaLine(e, routerById.get(e.id)) : null;
+              return q ? note(q.text, q.tone === 'need' ? 'err' : '') : null;
+            })(),
             h('div', { class: 'live-set-controls' },
               btn(on ? 'Enabled' : 'Disabled', () => patchEngine(e.id, { enabled: !on }), { cls: on ? 'pri' : '', disabled: working }),
               btn(auto ? 'Approve for me: on' : 'Approve for me: off', () => patchEngine(e.id, { autoApprove: !auto }), {
@@ -518,7 +574,7 @@ export function createSettingsAdapter(deps) {
             engines.length ? engines.map(engineBlock) : empty('No engines are registered yet.'),
             h('div', { class: 'live-set-controls' },
               btn(busy.has('eng:scan') ? 'Scanning…' : 'Scan host CLIs', scanEngines, { cls: 'pri', disabled: busy.has('eng:scan') }),
-              note('The local model takes grunt work and voice first. Frontier engines take deep work, with failover when a quota runs out.'))),
+              note('The local model takes grunt work and voice first. Frontier engines take deep work. Auto routing skips an engine whose plan is used up, and switches to another one if it hits a limit mid-turn.'))),
           card('Local model', ui.localMsg ? pill(ui.localMsg.ok ? 'OK' : 'Error', ui.localMsg.ok ? 'run' : 'need') : null,
             note('Any OpenAI-compatible endpoint.'),
             h('div', { class: 'live-form' },
