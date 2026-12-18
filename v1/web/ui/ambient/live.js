@@ -15,6 +15,7 @@ import { createWorkbenchAdapter } from './live-workbench.js';
 import { createQuietRender } from './live-quiet.js';
 import { classicHashTarget } from './live-links.js';
 import { routeLineText } from './live-route.js';
+import { readResume, writeResume, resolveResume, RESUME_TOOLS } from './live-resume.js';
 
 const SESSION_EVENTS = [
   'message', 'message.delta', 'tool.call', 'tool.result', 'voice.aside', 'plan.set', 'thought.delta', 'thought.summary',
@@ -92,8 +93,20 @@ async function copyText(text) {
   return ok;
 }
 
+// Touching window.localStorage can throw when storage is blocked (private mode, enterprise policy); then the
+// refresh resume simply has no memory and the page behaves exactly as it did before the resume existed.
+function resumeStorage() {
+  try { return window.localStorage; } catch { return null; }
+}
+
 export function attach(ctx) {
   const { appState, Beta, renderApp, pushToast, setNeonState, setPersonaLine, syncRunTimerForState, nextMsgId, setPage, paintDictation } = ctx;
+
+  // Refresh resume: read the saved spot once, synchronously, before anything can render. Nothing is written
+  // until resumeArmed is true, so the default state of a fresh load can never overwrite the saved spot.
+  const storage = resumeStorage();
+  const savedResume = readResume(storage);
+  let resumeArmed = false;
 
   // Per conversation: the thread the UI draws, plus what the stream needs to stay in step.
   const convs = new Map();
@@ -1537,6 +1550,9 @@ export function attach(ctx) {
     settings.onRender();
     home.onRender();
     workbench.onRender();
+    // Save the current spot so a refresh can bring it back; writeResume skips unchanged repeats. Gated on
+    // resumeArmed so nothing is saved until the boot restore decision has been made.
+    if (resumeArmed) writeResume(storage, { page: appState.page, project: appState.activeProject, tool: appState.activeWorkbench });
     if (!S.ready) return;
     const c = convs.get(S.active);
     if (appState.activeThread !== S.active && convs.has(appState.activeThread)) {
@@ -1648,6 +1664,23 @@ export function attach(ctx) {
   setInterval(() => { if (!document.hidden && S.ready) refreshEngineInfo({ force: true }); }, 3 * 60_000);
   Promise.allSettled([projects.boot(), boot()]).then(() => {
     refreshEngineInfo({ force: true });
+    // Refresh resume: bring the person back to the spot they were on, unless a classic link or their own
+    // navigation during loading says otherwise. boot() stays on 'chat', so the restore runs through setPage
+    // and the presence transition plays exactly as it does when the page is clicked after load.
+    if (classicHashTarget(location.hash) === null && appState.page === 'chat') {
+      const spot = resolveResume(savedResume, { projectIds: (appState.projects || []).map((p) => p.id), tools: RESUME_TOOLS });
+      if (spot.page === 'projects' && spot.project) {
+        appState.activeProject = spot.project;
+        projects.loadProject(spot.project, { silent: true });
+      } else if (spot.page === 'workbench') {
+        appState.activeWorkbench = spot.tool; // resolveResume already falls back to 'previews' for an unknown tool
+      }
+      if (spot.page !== 'chat') setPage(spot.page);
+    }
+    // Armed even when nothing was restored, and even when boot() or projects.boot() rejected: allSettled
+    // always reaches here, and from this point on every render keeps the saved spot up to date.
+    resumeArmed = true;
+    renderApp();
     applyClassicHash();
     window.addEventListener('hashchange', applyClassicHash);
   });
