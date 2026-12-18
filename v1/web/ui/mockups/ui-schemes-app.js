@@ -5849,11 +5849,18 @@ function init() {
       if (appState.device === 'mobile') setMobileKeyboardOpen(shrunk);
     });
   }
+  // A checkbox, radio or button takes focus without raising the soft keyboard, so it must not collapse the stage:
+  // the layout shift between press and release would swallow the tap.
+  const isTextEntry = (el) => {
+    const tag = (el?.tagName || '').toLowerCase();
+    if (tag === 'textarea') return true;
+    return tag === 'input' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(el.type || '');
+  };
   document.addEventListener('focusin', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
       stage.setCalmFocus(true);
-      if (appState.device === 'mobile') setMobileKeyboardOpen(true);
+      if (appState.device === 'mobile' && isTextEntry(e.target)) setMobileKeyboardOpen(true);
       if (stage.sanctuaryMode && (perchState.key === 'room:bench' || perchState.key === 'room:window')) {
         goToSanctuarySpot('room:center', { silent: true });
       }
@@ -5862,10 +5869,8 @@ function init() {
   document.addEventListener('focusout', () => {
     setTimeout(() => {
       const tag = (document.activeElement?.tagName || '').toLowerCase();
-      if (tag !== 'input' && tag !== 'textarea') {
-        stage.setCalmFocus(false);
-        setMobileKeyboardOpen(false);
-      }
+      if (tag !== 'input' && tag !== 'textarea') stage.setCalmFocus(false);
+      if (!isTextEntry(document.activeElement)) setMobileKeyboardOpen(false);
     }, 60);
   });
 

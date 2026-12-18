@@ -1479,7 +1479,7 @@ export function attach(ctx) {
     renderApp,
     scheduleRender,
     setPage,
-    savePreviewUrl: (pid, url) => projects.savePreviewUrl(pid, url),
+    savePreviewUrl: (pid, url, direct) => projects.savePreviewUrl(pid, url, direct),
   });
 
   const home = createHomeAdapter({

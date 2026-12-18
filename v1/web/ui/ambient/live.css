@@ -319,6 +319,9 @@ body.ambient-live .wb-live-bar-spacer { flex: 1 1 auto; }
 body.ambient-live .wb-live-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 body.ambient-live .wb-live-form .beta-input { flex: 1 1 200px; min-width: 0; }
 body.ambient-live .wb-live-form select.beta-input { flex: 0 1 180px; }
+body.ambient-live .wb-live-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; white-space: nowrap; cursor: pointer; }
+body.ambient-live .wb-live-check input { margin: 0; }
+body.ambient-live .wb-live-hint { flex: 1 1 100%; margin: 0; font-size: 12px; opacity: 0.75; }
 
 /* Slim stage head (live Workbench): ONE row. The title and group pill sit on the left, the tool's bar (project
    buttons, Reload, Open, the ⋯ menu) on the right. The tool's note is the title's hover tooltip. */

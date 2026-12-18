@@ -41,6 +41,17 @@ const parseCookies = (h = '') =>
 
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.includes('\\') ? n : '/');
 
+// Hand-off to a dev copy: a short-lived signed ticket, valid for one minute and for one address only.
+const HANDOFF_TTL_S = 60;
+const originOf = (value) => {
+  try {
+    const u = new URL(String(value));
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : '';
+  } catch {
+    return '';
+  }
+};
+
 export function isLoopbackAddress(remoteAddress) {
   const normalized = String(remoteAddress || '')
     .replace(/^::ffff:/, '')
@@ -76,6 +87,7 @@ export function createOidc({
   fetchImpl: rawFetch = fetch,
   secureCookie = true,
   ttlHours = 12,
+  handoff = null,
 }) {
   issuer = issuer.replace(/\/$/, '');
   const inner = internalIssuer ? internalIssuer.replace(/\/$/, '') : null;
@@ -218,6 +230,27 @@ export function createOidc({
           const u = this.userFrom(req);
           res.writeHead(u ? 200 : 401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
           res.end(JSON.stringify(u ?? { error: 'not signed in', login: '/auth/login' }));
+        } else if (url.pathname === '/auth/handoff' && handoff) {
+          // A dev copy sends the browser here; a signed-in person goes straight back with a ticket, no second sign-in.
+          const me = this.userFrom(req);
+          if (!me) {
+            redirect(res, `/auth/login?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`);
+            return true;
+          }
+          const to = originOf(url.searchParams.get('to'));
+          if (!to || !handoff.copies.includes(to)) {
+            text(res, 400, 'That address is not a known dev copy of this Neon.');
+            return true;
+          }
+          const ticket = seal(handoff.secret, {
+            u: me.user,
+            n: me.name,
+            aud: to,
+            jti: b64u(randomBytes(12)),
+            exp: Date.now() / 1000 + HANDOFF_TTL_S,
+          });
+          const q = new URLSearchParams({ t: ticket, next: safeNext(url.searchParams.get('next')) });
+          redirect(res, `${to}/auth/handoff/accept?${q}`);
         } else {
           text(res, 404, 'not found');
         }
@@ -227,6 +260,77 @@ export function createOidc({
       return true;
     },
   };
+}
+
+// The dev copy's side of the hand-off. It has the same shape as the OIDC client (userFrom + handle), so the server's sign-in
+// gate needs no special case: an unsigned browser is sent to the main Neon, which sends it back here with a ticket.
+export function createHandoffAuth({ from, self, secret, allowed, sessionKey, ttlHours = 12, secureCookie = false }) {
+  const fromOrigin = originOf(from);
+  const selfOrigin = originOf(self);
+  const used = new Map(); // ticket id -> expiry, so a ticket opens the door once
+  const cookie = (name, value, maxAge) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${secureCookie ? '; Secure' : ''}; Max-Age=${maxAge}`;
+  const redirect = (res, to, cookies = []) => {
+    res.writeHead(302, { location: to, 'set-cookie': cookies, 'cache-control': 'no-store' });
+    res.end();
+  };
+  const text = (res, code, msg) => {
+    res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(msg);
+  };
+  return {
+    userFrom(req) {
+      const s = unseal(sessionKey, parseCookies(req?.headers?.cookie).shell_session);
+      return s ? { user: s.u, name: s.n } : null;
+    },
+
+    async handle(req, res, url) {
+      if (!url.pathname.startsWith('/auth/')) return false;
+      if (url.pathname === '/auth/login') {
+        const q = new URLSearchParams({ to: selfOrigin, next: safeNext(url.searchParams.get('next')) });
+        redirect(res, `${fromOrigin}/auth/handoff?${q}`);
+      } else if (url.pathname === '/auth/handoff/accept') {
+        const now = Date.now() / 1000;
+        for (const [id, exp] of used) if (exp < now) used.delete(id);
+        const t = unseal(secret, url.searchParams.get('t'));
+        const fresh = t && t.exp - now <= HANDOFF_TTL_S + 5;
+        if (!fresh || t.aud !== selfOrigin || !t.jti || used.has(t.jti) || !allowed.includes(t.u)) {
+          text(res, 403, 'This sign-in link is not valid any more. Open the dev copy again to get a new one.');
+          return true;
+        }
+        used.set(t.jti, t.exp);
+        const session = seal(sessionKey, { u: t.u, n: t.n ?? t.u, exp: now + ttlHours * 3600 });
+        redirect(res, safeNext(url.searchParams.get('next')), [cookie('shell_session', session, ttlHours * 3600)]);
+      } else if (url.pathname === '/auth/logout') {
+        redirect(res, '/', [cookie('shell_session', '', 0)]);
+      } else if (url.pathname === '/auth/me') {
+        const u = this.userFrom(req);
+        res.writeHead(u ? 200 : 401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(u ?? { error: 'not signed in', login: '/auth/login' }));
+      } else {
+        text(res, 404, 'not found');
+      }
+      return true;
+    },
+  };
+}
+
+// A hand-off secret shorter than 32 characters is treated as missing.
+const readHandoffSecret = (h) => {
+  const secret = h?.secretFile ? readTokenFile(h.secretFile) : '';
+  return secret.length >= 32 ? secret : '';
+};
+
+function loadSessionKey(dataDir) {
+  const authDir = ensureDir(path.join(dataDir, 'auth'));
+  try {
+    fs.chmodSync(authDir, 0o700);
+  } catch {}
+  const keyFile = path.join(authDir, 'session.key');
+  if (!fs.existsSync(keyFile)) {
+    fs.writeFileSync(keyFile, randomBytes(32).toString('base64url'), { mode: 0o600 });
+  }
+  return fs.readFileSync(keyFile, 'utf8').trim();
 }
 
 export function resolveOidc({ authConfig = null, ownerUser = 'owner', dataDir, env = process.env } = {}) {
@@ -266,20 +370,36 @@ export function resolveOidc({ authConfig = null, ownerUser = 'owner', dataDir, e
         }
       : null;
 
+  // Dev copy: sign-in is handed over from the main Neon (auth.handoff.from) instead of asking the identity provider.
+  const h = authConfig?.handoff;
+  if (!fromEnv && authConfig?.enabled && h?.from) {
+    const secret = readHandoffSecret(h);
+    if (!secret) throw new Error('hand-off sign-in is enabled without a secret of at least 32 characters');
+    if (!originOf(h.from) || !originOf(h.self)) throw new Error('hand-off sign-in needs a "from" and a "self" address');
+    return createHandoffAuth({
+      from: h.from,
+      self: h.self,
+      secret,
+      allowed: Array.isArray(authConfig.allowed) && authConfig.allowed.length ? authConfig.allowed : [ownerUser],
+      sessionKey: loadSessionKey(dataDir),
+      ttlHours: Number(authConfig.ttlHours || 12),
+      secureCookie: originOf(h.self).startsWith('https:'),
+    });
+  }
+
   if (!cfg?.enabled) return null;
   if (!cfg.issuer) throw new Error('OIDC is enabled without an issuer');
   if (!cfg.clientSecret) throw new Error('OIDC is enabled without a client secret');
   if (!cfg.redirectUri) throw new Error('OIDC is enabled without a redirectUri');
 
-  const authDir = ensureDir(path.join(dataDir, 'auth'));
-  try {
-    fs.chmodSync(authDir, 0o700);
-  } catch {}
-  const keyFile = path.join(authDir, 'session.key');
-  if (!fs.existsSync(keyFile)) {
-    fs.writeFileSync(keyFile, randomBytes(32).toString('base64url'), { mode: 0o600 });
+  // Optional: let dev copies of this Neon take over a signed-in session. A missing or short secret just leaves it off.
+  let handoff = null;
+  const copies = Array.isArray(h?.copies) ? [...new Set(h.copies.map(originOf).filter(Boolean))] : [];
+  if (!fromEnv && copies.length) {
+    const secret = readHandoffSecret(h);
+    if (secret) handoff = { copies, secret };
+    else console.warn('neon: auth.handoff.copies is set but its secretFile is missing or shorter than 32 characters; dev hand-off is off');
   }
-  const sessionKey = fs.readFileSync(keyFile, 'utf8').trim();
 
   return createOidc({
     issuer: cfg.issuer,
@@ -288,8 +408,9 @@ export function resolveOidc({ authConfig = null, ownerUser = 'owner', dataDir, e
     clientSecret: cfg.clientSecret,
     redirectUri: cfg.redirectUri,
     allowed: cfg.allowed,
-    sessionKey,
+    sessionKey: loadSessionKey(dataDir),
     secureCookie: cfg.secureCookie,
     ttlHours: cfg.ttlHours,
+    handoff,
   });
 }

@@ -188,6 +188,7 @@ export function createProjectsAdapter(deps) {
         name: raw.name || raw.id,
         repoPath: raw.path || '',
         previewUrl: raw.previewUrl || '',
+        previewDirect: raw.previewDirect === true,
         localOnly: Boolean(raw.localOnly),
         description: raw.description || '',
         mcps: Array.isArray(raw.mcps) ? raw.mcps : [],
@@ -217,6 +218,7 @@ export function createProjectsAdapter(deps) {
       proj.name = raw.name || proj.name;
       proj.repoPath = raw.path ?? proj.repoPath;
       proj.previewUrl = raw.previewUrl ?? proj.previewUrl;
+      proj.previewDirect = raw.previewDirect === true;
       proj.localOnly = Boolean(raw.localOnly);
       proj.description = raw.description ?? proj.description;
       if (Array.isArray(raw.mcps)) proj.mcps = raw.mcps;
@@ -785,16 +787,17 @@ export function createProjectsAdapter(deps) {
     }
   }
 
-  async function savePreviewUrl(pid, previewUrl) {
+  async function savePreviewUrl(pid, previewUrl, direct) {
     const proj = getProj(pid);
     if (!proj) return;
     const clean = String(previewUrl || '').trim();
     try {
       const res = await api(`/api/projects/${encodeURIComponent(pid)}`, {
         method: 'PATCH',
-        body: { previewUrl: clean },
+        body: { previewUrl: clean, ...(typeof direct === 'boolean' ? { previewDirect: direct } : {}) },
       });
       proj.previewUrl = res.project?.previewUrl ?? clean;
+      if (typeof direct === 'boolean') proj.previewDirect = res.project ? res.project.previewDirect === true : direct;
       appState.previewUrlInput = proj.previewUrl || appState.previewUrlInput;
       pushToast({ text: `Saved Preview URL for ${proj.name}.`, kind: 'run', durationMs: 2600 });
       renderApp();

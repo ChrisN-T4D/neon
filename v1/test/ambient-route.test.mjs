@@ -393,6 +393,7 @@ test('Ambient live-workbench helpers: settings parse, hosts, previews, GenOffice
 
   // Previews: only projects with a preview address.
   assert.deepEqual(previewTargets([{ id: 'a', name: 'A', previewUrl: ' http://x ' }, { id: 'b', previewUrl: '' }, { id: 'c' }]).map((x) => x.key), ['a']);
+  assert.deepEqual(previewTargets([{ id: 'a', previewUrl: 'http://x', previewDirect: true }, { id: 'b', previewUrl: 'http://y' }, { id: 'c', previewUrl: 'http://z', previewDirect: 'yes' }]).map((x) => x.direct), [true, false, false]);
 
   // GenOffice: tabs appear only for what is set up.
   assert.deepEqual(genOfficeTabs({}), []);
@@ -409,6 +410,17 @@ test('Ambient live-workbench helpers: settings parse, hosts, previews, GenOffice
   assert.match(pv.sandbox, /allow-scripts/);
   assert.doesNotMatch(pv.sandbox, /allow-top-navigation/);
   assert.match(pv.reloadSrc(), /^\/preview\/a\/\?_pv=\d+$/);
+  // Frame directly: the frame loads the address itself and the Open link goes there too; a bad address falls back to the proxy.
+  const direct = frameSpec('preview', { key: 'a', url: 'https://dev.example/app', direct: true });
+  assert.equal(direct.key, 'preview:a');
+  assert.equal(direct.src, 'https://dev.example/app');
+  assert.equal(direct.open, 'https://dev.example/app');
+  assert.equal(direct.reloadSrc(), 'https://dev.example/app');
+  assert.match(direct.sandbox, /allow-scripts/);
+  assert.doesNotMatch(direct.sandbox, /allow-top-navigation/);
+  assert.equal(frameSpec('preview', { key: 'a', url: 'https://dev.example/app' }).src, '/preview/a/');
+  assert.equal(frameSpec('preview', { key: 'a', url: 'javascript:alert(1)', direct: true }).src, '/preview/a/');
+  assert.equal(frameSpec('preview', { key: 'a', url: '', direct: true }).src, '/preview/a/');
   assert.equal(frameSpec('wb', { id: 'grade' }).src, '/wb/#ws=grade');
   assert.equal(frameSpec('wb', { id: 'write' }).src, '/wb/');
   assert.equal(frameSpec('money', { url: 'https://m.example/' }).src, 'https://m.example/');

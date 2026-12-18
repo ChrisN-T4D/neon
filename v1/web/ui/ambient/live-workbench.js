@@ -58,7 +58,7 @@ export function terminalHosts(projects) {
 export function previewTargets(projects) {
   return (Array.isArray(projects) ? projects : [])
     .filter((p) => p?.id && String(p.previewUrl || '').trim())
-    .map((p) => ({ key: String(p.id), label: String(p.name || p.id), url: String(p.previewUrl).trim() }));
+    .map((p) => ({ key: String(p.id), label: String(p.name || p.id), url: String(p.previewUrl).trim(), direct: p.previewDirect === true }));
 }
 
 /** Which GenOffice sub-views this Neon has: Writing and Grading share the writing service, Documents needs the office stream. */
@@ -109,6 +109,16 @@ export function frameSpec(kind, arg = {}) {
     return { key: `term:${arg.key}`, src: `/term/${enc(arg.key)}/`, title: `Terminal: ${arg.label || arg.key}`, allow: 'clipboard-read; clipboard-write', open: `/term/${enc(arg.key)}/` };
   }
   if (kind === 'preview') {
+    // "Frame directly": load the dev address itself. The proxy under /preview/ moves a page under a path prefix, which
+    // breaks apps whose router or API calls assume the root; a frame on the app's own origin needs none of that.
+    const direct = arg.direct ? safeHttpUrl(arg.url) : '';
+    if (direct) {
+      return {
+        key: `preview:${arg.key}`, src: direct, title: `Preview: ${arg.label || arg.key}`, open: direct,
+        sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads',
+        reloadSrc: () => direct,
+      };
+    }
     const base = `/preview/${enc(arg.key)}/`;
     return {
       key: `preview:${arg.key}`, src: base, title: `Preview: ${arg.label || arg.key}`, open: base,
@@ -153,6 +163,7 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
     raf: 0,
     booted: false,
     previewDraft: {},
+    previewDirectDraft: {},
     previewProject: '',
     previewBusy: false,
     previewMenuOpen: false, // the ⋯ menu that reveals the address form; closed by default so the bar stays one line
@@ -230,6 +241,8 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
 
   function frameFor(spec) {
     let f = S.frames.get(spec.key);
+    // A preview can switch between Neon's proxy and the address itself: same slot, new address.
+    if (f && f.spec.src !== spec.src) { f.spec = spec; f.el.src = spec.src; }
     if (!f) {
       const layer = ensureLayer();
       if (!layer) return null;
@@ -351,7 +364,7 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
 
   // ---------------------------------------------------------------- views
   const toolNote = {
-    previews: 'Each project that has a preview URL, shown through Neon so it opens from anywhere you reach Neon.',
+    previews: 'Each project that has a preview URL, shown through Neon so it opens from anywhere you reach Neon, or framed directly when its app needs its own address.',
     mockups: 'Design pages kept in this repo.',
     'dev-env': 'What is running for you right now: projects, engines, the local model, paired devices and services.',
     genoffice: 'Writing, Grading and the Office desktop, each shown only when this Neon has it set up.',
@@ -446,6 +459,7 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
     const formPid = projects.some((p) => p.id === S.previewProject) ? S.previewProject : (selectedKey || projects[0]?.id || '');
     const formProj = projects.find((p) => p.id === formPid);
     const draft = S.previewDraft[formPid] !== undefined ? S.previewDraft[formPid] : (formProj?.previewUrl || '');
+    const directNow = S.previewDirectDraft[formPid] !== undefined ? S.previewDirectDraft[formPid] : formProj?.previewDirect === true;
 
     const select = h('select', { class: 'beta-input sm live-select', 'data-keep': 'wb.pv.project', 'aria-label': 'Project for the preview address' },
       projects.map((p) => h('option', { value: p.id, text: p.name || p.id })));
@@ -458,6 +472,9 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
     const input = h('input', { class: 'beta-input sm', type: 'url', 'data-keep': 'wb.pv.url', placeholder: 'http://localhost:3000', 'aria-label': 'Preview address' });
     input.value = draft;
     input.addEventListener('input', () => { S.previewDraft[formPid] = input.value; });
+    const directBox = h('input', { type: 'checkbox', 'data-keep': 'wb.pv.direct', 'data-wb-preview-direct': 'true' });
+    directBox.checked = directNow;
+    directBox.addEventListener('change', () => { S.previewDirectDraft[formPid] = directBox.checked; renderApp(); });
     const save = async () => {
       if (!formPid || S.previewBusy) return;
       S.previewBusy = true;
@@ -465,10 +482,11 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
       try {
         const url = String(S.previewDraft[formPid] ?? formProj?.previewUrl ?? '').trim();
         // The projects adapter toasts on success and reports its own failure, then leaves the project unchanged.
-        await savePreviewUrl(formPid, url);
+        await savePreviewUrl(formPid, url, directNow);
         const saved = (appState.projects || []).find((p) => p.id === formPid);
-        if (String(saved?.previewUrl || '').trim() === url) {
+        if (String(saved?.previewUrl || '').trim() === url && (saved?.previewDirect === true) === directNow) {
           delete S.previewDraft[formPid];
+          delete S.previewDirectDraft[formPid];
           if (url) S.sub.previews = formPid;
           reloadFrame(`preview:${formPid}`);
         }
@@ -480,9 +498,14 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
       }
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+    // https page + http address: the browser refuses to frame it, so say so rather than leave a blank frame.
+    const blocked = directNow && window.location.protocol === 'https:' && /^http:/i.test(String(draft).trim());
     const form = h('div', { class: 'wb-live-form', 'data-wb-preview-form': 'true' },
       select, input,
-      h('button', { class: 'u-btn sm pri', type: 'button', text: S.previewBusy ? 'Saving…' : 'Save address', disabled: S.previewBusy ? true : null, onclick: save }));
+      h('label', { class: 'wb-live-check', title: 'Load the address itself in the frame instead of through Neon. Use it for an app that needs its own address, such as one with its own router or API calls.' },
+        directBox, h('span', { text: 'Frame directly' })),
+      h('button', { class: 'u-btn sm pri', type: 'button', text: S.previewBusy ? 'Saving…' : 'Save address', disabled: S.previewBusy ? true : null, onclick: save }),
+      blocked ? h('p', { class: 'wb-live-hint', text: 'This page is https, so the browser will not frame an http address. Use the Open link, or give an https address.' }) : null);
 
     if (!projects.length) return emptyBlock(h, 'There are no projects yet. Add a project first, then give it a preview address.');
     if (!targets.length) {
@@ -492,7 +515,7 @@ export function createWorkbenchAdapter({ appState, api, handleError, pushToast, 
         form);
     }
     const target = targets.find((t) => t.key === selectedKey);
-    const spec = frameSpec('preview', { key: target.key, label: target.label });
+    const spec = frameSpec('preview', { key: target.key, label: target.label, url: target.url, direct: target.direct });
     return h('div', { class: 'wb-live', 'data-wb-live': 'previews' },
       toolbar(h, {
         tabs: targets, current: selectedKey, onPick: pick('previews'), attr: 'data-wb-preview', spec,
