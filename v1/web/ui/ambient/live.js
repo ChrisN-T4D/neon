@@ -410,7 +410,7 @@ export function attach(ctx) {
 
     switch (ev.type) {
       case 'message': {
-        finishThinking(c);
+        if (d.role !== 'user' || c.thinkMsg?.text) finishThinking(c);
         if (d.role === 'user') {
           if (face) { speaker?.stop({ flush: true }); stopReplay(); }
           sealLive(c); sealActions(c);
@@ -492,6 +492,7 @@ export function attach(ctx) {
         break;
       }
       case 'thought.delta': {
+        c.streamedTurn = true;
         sealLive(c, { speak: face }); sealActions(c);
         if (d.start && c.thinkMsg?.text) finishThinking(c);
         startThinking(c, nextMsgId(), at).text += String(d.text || '');
@@ -652,9 +653,11 @@ export function attach(ctx) {
       if ((!c.projectId && isActive(c)) || !S.runners.length) applyServerState(state, c);
       const { events } = await api(`/sessions/${encodeURIComponent(c.id)}/tail?n=500`);
       c.thread.messages.length = 0;
+      c.thinkMsg = null;
       c.seen = new Set(); c.lastSeq = 0;
       for (const ev of events) applyEvent(c, ev, { replay: true });
       c.running = Boolean(state.running);
+      if (!c.running) finishThinking(c);
       c.runnerId = state.current?.model || state.runner || c.runnerId;
       c.booted = true;
       const last = [...c.thread.messages].reverse().find((m) => m.role === 'neon');

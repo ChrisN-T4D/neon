@@ -683,3 +683,55 @@ body.ambient-live [data-preview-firstrun] { display: none !important; }
 /* The Settings hub fills its card from the first draw. It was as tall as its contents (440 px while an engine list was
    still loading, 660 once it arrived), so the page changed height a second or two after it opened. */
 .settings-hub-card > .settings-hub { flex: 1 1 auto; }
+/* Thinking stays in the conversation, with a live preview and expandable text. */
+.live-thinking {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: .5rem;
+  margin: .75rem 0;
+  overflow: hidden;
+}
+.live-thinking > summary {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .5rem .75rem;
+  cursor: pointer;
+  font-size: .85em;
+}
+.live-thinking-label { flex-shrink: 0; font-weight: 600; opacity: .8; }
+.live-thinking > summary::before { content: '▸'; }
+.live-thinking[open] > summary::before { content: '▾'; }
+.live-thinking-peek {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .65;
+}
+.live-thinking-body {
+  padding: .75rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  font-size: .9em;
+  line-height: 1.5;
+}
+.live-thinking[data-active="true"] .live-thinking-label::after {
+  content: '';
+  display: inline-block;
+  width: .45em;
+  height: .45em;
+  margin-left: .4em;
+  border-radius: 50%;
+  background: currentColor;
+  animation: live-thinking-pulse 1.4s ease-in-out infinite;
+}
+@keyframes live-thinking-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+  .live-thinking[data-active="true"] .live-thinking-label::after { animation: none; }
+}
