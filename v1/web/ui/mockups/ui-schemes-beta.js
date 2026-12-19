@@ -1931,7 +1931,7 @@ function buildLiveGitFooter(ctx, current) {
 }
 
 function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride = null } = {}) {
-  const { h, appState, renderApp, pushToast, setPage, nextMsgId, buildMessageBubble, live } = ctx;
+  const { h, appState, renderApp, pushToast, setPage, nextMsgId, feedRows, live } = ctx;
   const tab = tabOverride || appState.projectTab || 'plan';
   const opsCard = buildLiveOpsApprovals(ctx, current);
 
@@ -2195,7 +2195,7 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
       h('div', { class: 'proj-chat-feed' },
         msgs.length === 0
           ? h('div', { class: 'u-empty-state' }, h('p', { text: `No scoped messages in ${current.name} yet.` }))
-          : msgs.map((m) => buildMessageBubble(m)),
+          : feedRows('proj', current.id, msgs),
       ),
       h('div', { class: 'proj-inline-add' },
         input,

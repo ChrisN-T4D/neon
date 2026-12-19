@@ -36,6 +36,14 @@ export function finishTools(c) {
   }
 }
 
+// A command or its output can run to hundreds of thousands of characters, and laying that out stalls the page. The card
+// shows the start of it; "Copy input" still copies all of the input.
+export const SHOWN_CHARS = 20000;
+export function shownText(text) {
+  if (text.length <= SHOWN_CHARS) return text;
+  return `${text.slice(0, SHOWN_CHARS)}\n… ${(text.length - SHOWN_CHARS).toLocaleString('en-US')} more characters not shown`;
+}
+
 export function toolCard(m, copy) {
   const t = m.tool;
   if (!m.node) {
@@ -64,11 +72,13 @@ export function toolCard(m, copy) {
   const status = { running: 'Using', completed: 'Used', failed: 'Failed', incomplete: 'Incomplete' }[t.status] || t.status;
   m.node.dataset.status = t.status;
   v.title.textContent = `${status} ${t.name}`;
-  v.preview.textContent = t.input.replace(/\s+/g, ' ').slice(0, 160);
+  v.preview.textContent = t.input.slice(0, 1000).replace(/\s+/g, ' ').slice(0, 160);
   v.input.hidden = v.button.hidden = !t.input;
-  if (v.inputCode.textContent !== t.input) v.inputCode.textContent = t.input;
+  const input = shownText(t.input);
+  if (v.inputCode.textContent !== input) v.inputCode.textContent = input;
   v.output.hidden = !t.output;
-  if (v.outputCode.textContent !== t.output) v.outputCode.textContent = t.output;
+  const output = shownText(t.output);
+  if (v.outputCode.textContent !== output) v.outputCode.textContent = output;
   v.empty.hidden = Boolean(t.input || t.output);
   v.empty.textContent = 'This engine did not provide command or code details.';
   return m.node;

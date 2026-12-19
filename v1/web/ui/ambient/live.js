@@ -672,8 +672,18 @@ export function attach(ctx) {
       if (c.lastSeq) api(`/sessions/${encodeURIComponent(c.id)}/read`, { method: 'POST', body: { upTo: c.lastSeq } }).catch(() => {});
       if (c.running) setBusyState(c, 'thinking', 'Working');
       else if (appState.neonState === 'thinking' || appState.neonState === 'working') { appState.neonState = 'idle'; ctx.stage.setState('idle'); syncRunTimerForState('idle'); }
+      renderApp();
+    } else {
+      redrawAfterOpening();
     }
-    renderApp();
+  }
+
+  // Chats opened in the background (twenty or more at start) share one redraw once they stop arriving. A redraw each
+  // rebuilt the whole page about once a second and froze it.
+  let openedTimer = null;
+  function redrawAfterOpening() {
+    clearTimeout(openedTimer);
+    openedTimer = setTimeout(quietRender, 400);
   }
 
   function openStream(c) {

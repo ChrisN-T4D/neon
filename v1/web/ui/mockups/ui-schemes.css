@@ -628,6 +628,14 @@ button, input, select {
 }
 
 .neon-2d-fallback.hidden { opacity: 0; }
+.feed-earlier { align-self: center; flex: 0 0 auto; margin-bottom: .5rem; }
+/* Shown until the first draw replaces it, so a slow load is not a blank page. */
+.neon-boot { margin: auto; padding: 2rem; text-align: center; opacity: .7; }
+
+/* The stand-in picture and load bar are ordinary elements, so clearing the 3D canvas does not take them away. Hide
+   them whenever Neon is off the page (Projects, Workbench, Settings, or Hide Neon). */
+[data-offscreen="true"] .neon-2d-fallback,
+[data-offscreen="true"] .neon-load-bar { visibility: hidden; }
 
 .neon-2d-sprite {
   width: min(150px, 100%);

@@ -661,6 +661,9 @@ export class NeonSpatialStage {
     if (!this.activeRig) {
       this.portalPendingEnter = true;
       this.portalOnDone = onDone;
+      // A page that never showed Neon has not loaded the model yet (for example a refresh on Projects), so load it
+      // now; _activateRig() plays the pending entrance when it arrives.
+      this.loadModel(this.modelKey);
       return;
     }
     this.portalPendingEnter = false;
@@ -691,6 +694,9 @@ export class NeonSpatialStage {
     this._goneCleared = false;
     this.activePortalTimeScale = (typeof timeScale === 'number' && timeScale > 0) ? timeScale : this.portalTimeScale;
     if (this.mode !== '3d' || !this.webglReady || !this.activeRig) {
+      // If the person leaves before the model arrives, it must not walk in over the new page.
+      this.portalPendingEnter = false;
+      this.portalOnDone = null;
       this.portalPhase = 'gone';
       if (onDone) onDone();
       return;
@@ -3375,6 +3381,11 @@ export class NeonSpatialStage {
       return;
     }
 
+    // Two calls for the same key while one is still downloading: do not download and build it twice.
+    this._loadingModels ??= new Set();
+    if (this._loadingModels.has(modelKey)) return;
+    this._loadingModels.add(modelKey);
+
     const spec = MODELS[modelKey];
     this.onStatus({ phase: 'loading', model: modelKey, progress: 0.05 });
 
@@ -3466,6 +3477,9 @@ export class NeonSpatialStage {
     } catch (err) {
       console.error('Neon 3D load error:', err);
       this.onStatus({ phase: 'error', model: modelKey, message: err.message });
+    } finally {
+      // A failed load may be retried, so drop the in-flight marker either way.
+      this._loadingModels.delete(modelKey);
     }
   }
 

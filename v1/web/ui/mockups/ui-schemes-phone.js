@@ -619,7 +619,9 @@ function appendToFeed(ctx, feed, m) {
 }
 
 export function fillPhoneChatFeed(ctx, feed) {
-  collectMessages(ctx.appState).forEach((m) => appendToFeed(ctx, feed, m));
+  const { earlier, shown } = ctx.windowFeed('chat', ctx.appState.activeThread, collectMessages(ctx.appState));
+  if (earlier) feed.append(earlier);
+  shown.forEach((m) => appendToFeed(ctx, feed, m));
 }
 
 // One entry per hour that has messages.
@@ -678,15 +680,23 @@ function scheduleSampleReply(ctx, key) {
 export function enhancePhoneChatFeed(ctx, feed, key, { index = false } = {}) {
   const { h, appState } = ctx;
   if (!appState.pcScroll) appState.pcScroll = {};
-  const st = appState.pcScroll[key] || (appState.pcScroll[key] = { atBottom: true, top: 0, seen: 0, total: 0 });
+  const st = appState.pcScroll[key] || (appState.pcScroll[key] = { atBottom: true, top: 0, seen: '', mine: '' });
   const bubbles = () => feed.querySelectorAll('.msg');
   const smooth = () => (document.documentElement.classList.contains('reduced-motion') ? 'auto' : 'smooth');
 
+  // By message id, not by count: the feed only holds the newest messages, so its length does not keep growing.
+  const lastId = (selector) => [...feed.querySelectorAll(selector)].pop()?.dataset.msgId || '';
+  const newSinceSeen = () => {
+    const all = [...bubbles()];
+    const at = all.findLastIndex((el) => el.dataset.msgId === st.seen);
+    return at < 0 ? 0 : all.length - 1 - at;
+  };
+
   // Sending something yourself always takes you to the newest message.
-  const current = [...bubbles()];
-  if (st.total && current.slice(st.total).some((el) => el.classList.contains('me'))) st.atBottom = true;
-  st.total = current.length;
-  if (st.atBottom) st.seen = current.length;
+  const mine = lastId('.msg.me');
+  if (mine && st.mine && mine !== st.mine) st.atBottom = true;
+  st.mine = mine || st.mine;
+  if (st.atBottom) st.seen = lastId('.msg');
 
   const newCount = h('span', { class: 'pc-jump-n' });
   const jump = h('button', {
@@ -712,10 +722,10 @@ export function enhancePhoneChatFeed(ctx, feed, key, { index = false } = {}) {
     const max = feed.scrollHeight - feed.clientHeight;
     st.top = feed.scrollTop;
     st.atBottom = max - feed.scrollTop <= NEAR_BOTTOM;
-    if (st.atBottom) st.seen = bubbles().length;
+    if (st.atBottom) st.seen = lastId('.msg');
     jump.classList.toggle('show', !st.atBottom);
     jump.tabIndex = st.atBottom ? -1 : 0;
-    const fresh = bubbles().length - st.seen;
+    const fresh = newSinceSeen();
     newCount.textContent = fresh > 0 ? `${fresh} new` : '';
   };
 

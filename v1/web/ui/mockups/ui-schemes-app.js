@@ -3,6 +3,7 @@
 // standing full-figure down by the bottom text input and real Blender Portal
 // Entrance (v39) & Straight Digital Exit (v44) choreography.
 
+import { createFeedWindow } from './ui-schemes-feed.js';
 import { NeonSpatialStage } from '/mockups/ui-schemes-stage.js';
 import * as Beta from '/mockups/ui-schemes-beta.js';
 import * as Phone from '/mockups/ui-schemes-phone.js';
@@ -382,6 +383,8 @@ function getBetaCtx() {
     startFreshThread,
     submitComposerPrompt,
     buildMessageBubble,
+    feedRows,
+    windowFeed,
     buildComposerField,
     buildDiffOrCommandBlock: (opts) => Beta.buildDiffOrCommandBlock(getBetaCtx(), opts),
     copyMessageText,
@@ -1602,6 +1605,40 @@ function liveMetaText(m) {
   return [time, m.meta].filter(Boolean).join(' · ');
 }
 
+const feedWindow = createFeedWindow();
+
+// What one chat window draws: the newest messages, with a button above them for the older ones.
+function windowFeed(kind, key, messages) {
+  const { hidden, shown } = feedWindow.take(kind, key, messages, { pinned: feedPin[kind], mustShow: appState.highlightMsgId });
+  const earlier = hidden ? h('button', {
+    class: 'u-btn sm feed-earlier',
+    type: 'button',
+    text: `Show earlier messages (${hidden})`,
+    onclick: (e) => showEarlierMessages(kind, e.currentTarget.parentElement?.closest('.chat-feed, .mob-chat-feed, .proj-chat-feed')),
+  }) : null;
+  return { earlier, shown };
+}
+
+function feedRows(kind, key, messages) {
+  const { earlier, shown } = windowFeed(kind, key, messages);
+  return [earlier, ...shown.map((m) => buildMessageBubble(m))];
+}
+
+function showEarlierMessages(kind, feed) {
+  if (!feed) return;
+  const feedClass = feed.classList[0];
+  const fromBottom = feed.scrollHeight - feed.scrollTop;
+  feedPin[kind] = false;
+  feedWindow.showEarlier(kind);
+  renderApp();
+  // The new rows go above what was being read, so keep the same distance from the bottom.
+  const now = document.querySelector(`.${feedClass}`);
+  if (!now) return;
+  now.scrollTop = now.scrollHeight - fromBottom;
+  const phone = appState.pcScroll?.[kind === 'proj' ? `proj:${appState.activeProject}` : appState.activeThread];
+  if (phone) Object.assign(phone, { atBottom: false, top: now.scrollTop });
+}
+
 function buildMessageBubble(m) {
   if ((m.role === 'thinking' || m.role === 'tool') && live) return live.parts(m);
   if (m.role === 'system-compact') {
@@ -1842,7 +1879,7 @@ function buildChatPage({ singleColumn = false } = {}) {
       jumpBtn.classList.toggle('visible', far);
     },
   },
-    appState.messages.map((m) => buildMessageBubble(m)),
+    feedRows('chat', appState.activeThread, appState.messages),
   );
 
   const chatCard = h('section', cardAttrs('chat-conv', 'var(--mood-2)'),
@@ -1953,7 +1990,7 @@ function buildProjectChatCard(current) {
     h('div', { class: 'proj-chat-feed' },
       msgs.length === 0
         ? h('div', { class: 'u-empty-state' }, h('p', { text: `No scoped messages in ${current.name} yet.` }))
-        : msgs.map((m) => buildMessageBubble(m)),
+        : feedRows('proj', current.id, msgs),
     ),
     h('div', { class: 'chat-composer unified proj-chat-composer', 'data-world-surface': 'chat-composer', 'data-world-radius': '16' },
       composerMenuMode() ? null : buildNeonToggle(),
@@ -6168,7 +6205,7 @@ function init() {
   stage.setState(appState.neonState);
   if (live && getPresenceMode() === 'voice') {
     // A refresh on a page without the avatar (Projects, Workbench, Settings): Neon never walks in, so she does not
-    // walk back out either. Going through the normal hand-off leaves her hidden until a page that shows her opens.
+    // walk back out either. The model is not loaded here either; it loads when a page that shows Neon first opens.
     transitionPresenceTo('voice', { reason: 'Neon hidden — tap Show Neon to bring me back.' });
   } else {
     // Queue Portal Entrance right as the model finishes loading so Neon arrives through her portal!
@@ -6180,8 +6217,8 @@ function init() {
         syncStudioControls();
       },
     });
+    stage.loadModel(appState.model);
   }
-  stage.loadModel(appState.model);
 
   // Clean diagnostic hook for live verification and studio automation
   window.__neonAmbientDebug = {
