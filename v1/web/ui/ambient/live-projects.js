@@ -146,6 +146,7 @@ export function createProjectsAdapter(deps) {
 
   const state = {
     byId: new Map(),
+    engines: [],
     pendingOps: [],
     loadingList: false,
     loadedList: false,
@@ -337,14 +338,16 @@ export function createProjectsAdapter(deps) {
     if (state.loadingList) return;
     state.loadingList = true;
     try {
-      const [projRes, opsRes] = await Promise.all([
+      const [projRes, opsRes, engineRes] = await Promise.all([
         api('/api/projects'),
         api('/api/ops/pending').catch(() => ({ pending: [] })),
+        api('/api/engines').catch(() => ({ engines: state.engines })),
       ]);
+      state.engines = engineRes.engines || [];
       const items = Array.isArray(projRes.projects) ? projRes.projects : [];
       const pending = Array.isArray(opsRes.pending) ? opsRes.pending : [];
       // A background poll only redraws when the data actually changed; a change waits for a pause in typing.
-      const sig = dataFingerprint({ projects: items, ops: pending });
+      const sig = dataFingerprint({ projects: items, ops: pending, engines: state.engines });
       const changed = !sameData(sig, state.lastListSig);
       state.lastListSig = sig;
       const seenIds = [];
@@ -526,13 +529,14 @@ export function createProjectsAdapter(deps) {
     }
   }
 
-  async function approvePlan(pid, { mode = 'chat', engine = 'auto', inPlace = false } = {}) {
+  async function approvePlan(pid, { mode = 'chat', engine = null, inPlace = false } = {}) {
     const proj = getProj(pid);
     if (!proj || !proj.plan) return;
+    engine = engine || proj.plan.engine || 'auto';
     try {
       const res = await api(`/api/projects/${encodeURIComponent(pid)}/plan/approve`, {
         method: 'POST',
-        body: mode === 'branch' ? { mode: 'branch', engine, inPlace } : { mode: 'chat' },
+        body: { mode, engine, inPlace },
       });
       if (res.plan) applyPlanToProject(proj, res.plan);
       if (mode === 'branch') {
@@ -550,7 +554,7 @@ export function createProjectsAdapter(deps) {
       const prompt = res.chatPrompt || `Plan approved! Please implement: ${proj.plan.title}`;
       pushToast({ text: `Approved plan — sent to ${proj.name} chat.`, kind: 'run', durationMs: 3200 });
       renderApp();
-      await sendProjectConv(pid, prompt);
+      await sendProjectConv(pid, prompt, { engine: res.engine || engine });
     } catch (err) {
       handleError(err, mode === 'branch' ? 'Could not start branch build' : 'Could not approve plan');
     }
@@ -983,6 +987,7 @@ export function createProjectsAdapter(deps) {
     resolveQuestion,
     replyQuestion,
     approvePlan,
+    engineOptions: (pid) => state.engines.filter((e) => e.enabled !== false && (!getProj(pid)?.localOnly || e.tier === 'local')),
     archivePlan,
     restorePlan,
     addChecklistItem,

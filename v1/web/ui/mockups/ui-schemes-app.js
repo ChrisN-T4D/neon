@@ -1603,6 +1603,7 @@ function liveMetaText(m) {
 }
 
 function buildMessageBubble(m) {
+  if (m.role === 'thinking' && live) return live.parts(m);
   if (m.role === 'system-compact') {
     return h('div', { class: 'msg-compact-divider', 'data-compact-divider': m.id || 'true' },
       h('span', { text: `✦ ${m.text}` }),
@@ -3952,23 +3953,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       'aria-label': 'Attach file',
       onclick: () => addSampleAttachment(),
     }, h('span', { class: 'composer-clip-ico', 'aria-hidden': 'true' })),
-    h('button', {
-      class: `composer-aux-btn icon composer-menu-btn ${appState.composerMenuOpen ? 'open' : ''} ${composerMenuHasNonDefault() ? 'flagged' : ''}`.trim(),
-      type: 'button',
-      'data-composer-menu': 'true',
-      'aria-haspopup': 'menu',
-      'aria-expanded': appState.composerMenuOpen ? 'true' : 'false',
-      'aria-label': 'Chat options and commands',
-      title: `Options and commands — ${composerMenuSummary()}`,
-      onclick: () => {
-        appState.composerMenuOpen = !appState.composerMenuOpen;
-        appState.slashMenuOpen = false;
-        renderApp();
-      },
-    },
-      h('span', { class: 'composer-dots-ico', 'aria-hidden': 'true' }),
-      composerMenuHasNonDefault() ? h('span', { class: 'composer-menu-flag', 'aria-hidden': 'true' }) : null,
-    ),
+
   ) : h('div', { class: `composer-aux ${compact ? 'compact' : ''}`.trim() },
     h('button', {
       class: 'composer-aux-btn',
@@ -3998,6 +3983,24 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
       compact ? null : h('span', { class: 'composer-aux-label', text: appState.voiceMode }),
     ),
   );
+
+  const optionsButton = menuMode ? h('button', {
+      class: `composer-aux-btn icon composer-menu-btn ${appState.composerMenuOpen ? 'open' : ''} ${composerMenuHasNonDefault() ? 'flagged' : ''}`.trim(),
+      type: 'button',
+      'data-composer-menu': 'true',
+      'aria-haspopup': 'menu',
+      'aria-expanded': appState.composerMenuOpen ? 'true' : 'false',
+      'aria-label': 'Chat options and commands',
+      title: `Options and commands — ${composerMenuSummary()}`,
+      onclick: () => {
+        appState.composerMenuOpen = !appState.composerMenuOpen;
+        appState.slashMenuOpen = false;
+        renderApp();
+      },
+    },
+      h('span', { class: 'composer-dots-ico', 'aria-hidden': 'true' }),
+      composerMenuHasNonDefault() ? h('span', { class: 'composer-menu-flag', 'aria-hidden': 'true' }) : null,
+    ) : null;
 
   const handleFilesDropOrPaste = (files) => {
     if (!files || !files.length) return;
@@ -4075,6 +4078,7 @@ function buildComposerField({ placeholder, sendLabel = 'Send', compact = false, 
     menuMode && appState.composerMenuOpen ? buildComposerMenu() : null,
     metaStripItems.length ? h('div', { class: 'composer-meta-strip' }, metaStripItems) : null,
     h('div', { class: `composer-field ${appState.dictating ? 'dictating' : ''} ${appState.privateMode ? 'private' : ''}`.trim(), 'data-composer-field': 'true' },
+      optionsButton,
       h('div', { class: 'composer-input-wrap' },
         ta,
         micBtn,

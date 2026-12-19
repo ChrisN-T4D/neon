@@ -1959,6 +1959,17 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
     }
 
     const isArchived = !live && current.planStatus === 'archived';
+    const planEngine = appState.planEngineDrafts?.[current.id] || current.plan?.engine || 'auto';
+    const enginePicker = live ? h('select', { class: 'beta-input sm live-select', 'aria-label': 'Model for this plan', 'data-plan-engine': current.id, onchange: (event) => {
+      appState.planEngineDrafts ||= {};
+      appState.planEngineDrafts[current.id] = event.target.value;
+    } }, [
+      h('option', { value: 'auto', text: 'Auto · router chooses', selected: planEngine === 'auto' }),
+      ...(live.projects.engineOptions?.(current.id) || []).map((e) => h('option', { value: e.id, text: `${e.label || e.id}${e.model ? ` · ${e.model}` : ''}`, selected: planEngine === e.id })),
+      ...(!['auto', 'local'].includes(planEngine) && !(live.projects.engineOptions?.(current.id) || []).some((e) => e.id === planEngine) ? [h('option', { value: planEngine, text: `${planEngine} · unavailable`, selected: true, disabled: true })] : []),
+      ...(planEngine === 'local' ? [h('option', { value: 'local', text: 'Auto · local workers only', selected: true })] : []),
+    ]) : null;
+    const selectedPlanEngine = () => enginePicker?.value || planEngine;
     const qInput = h('input', {
       type: 'text',
       class: 'beta-input sm',
@@ -2033,6 +2044,7 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
           )
         : null,
       h('div', { class: 'proj-action-row' },
+        !isArchived ? enginePicker : null,
         !isArchived
           ? h('button', {
               class: 'u-btn sm pri',
@@ -2042,7 +2054,7 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
                 ? (current.planStatus === 'approved' || current.planStatus === 'building' ? 'Rebuild in Chat' : 'Approve & Build')
                 : (current.planStatus === 'approved' ? '✓ Approved' : 'Approve Plan'),
               onclick: () => {
-                if (live) { live.projects.approvePlan(current.id, { mode: 'chat' }); return; }
+                if (live) { live.projects.approvePlan(current.id, { mode: 'chat', engine: selectedPlanEngine() }); return; }
                 current.planStatus = 'approved';
                 current.status = 'building';
                 current.statusLabel = 'Approved';
@@ -2059,7 +2071,7 @@ function buildProjectTabContent(ctx, current, { mobile = false, tab: tabOverride
               'data-plan-build-branch': current.id,
               text: 'Build on Branch',
               onclick: () => {
-                if (live) { live.projects.approvePlan(current.id, { mode: 'branch' }); return; }
+                if (live) { live.projects.approvePlan(current.id, { mode: 'branch', engine: selectedPlanEngine() }); return; }
                 appState.projectTab = 'branch';
                 startBranchJobForProject(ctx, current);
               },

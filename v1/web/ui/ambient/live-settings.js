@@ -245,6 +245,23 @@ export function createSettingsAdapter(deps) {
     }, 'Could not change this engine');
   }
 
+  function addLocalEngine() {
+    const value = (key) => String(drafts[`worker.${key}`] || '').trim();
+    if (!value('id') || !value('url') || !value('model')) {
+      pushToast({ text: 'Enter an ID, endpoint URL and model for this worker.', kind: 'need', durationMs: 3000 });
+      return;
+    }
+    return act('eng:add-local', async () => {
+      await api('/api/engines', { method: 'POST', body: {
+        id: value('id'), label: value('label') || value('id'), driver: 'opencode', bin: 'opencode', tier: 'local',
+        baseUrl: value('url'), model: `local/${value('model').replace(/^local\//, '')}`,
+        routing: { tasks: [], maxConcurrent: 1, privateAllowed: true },
+      } });
+      for (const key of ['id', 'label', 'url', 'model']) delete drafts[`worker.${key}`];
+      await load('engines', { silent: true });
+    }, 'Could not add local worker');
+  }
+
   function setEngineModel(id, model) {
     customModel.delete(id);
     delete drafts[`eng.model.${id}`];
@@ -556,6 +573,15 @@ export function createSettingsAdapter(deps) {
               const q = on ? engineQuotaLine(e, routerById.get(e.id)) : null;
               return q ? note(q.text, q.tone === 'need' ? 'err' : '') : null;
             })(),
+            e.tier === 'local' ? h('div', { class: 'live-set-controls' },
+              field({ key: `eng.url.${e.id}`, fallback: e.baseUrl || '', placeholder: 'OpenAI-compatible endpoint URL', label: `Endpoint for ${e.label}` }),
+              btn('Save endpoint', () => patchEngine(e.id, { baseUrl: String(drafts[`eng.url.${e.id}`] ?? e.baseUrl ?? '').trim() }), { disabled: working }),
+              ...['code', 'text'].map((task) => btn(`${task === 'code' ? 'Code work' : 'Text work'}${e.routing?.tasks?.includes(task) ? ' ✓' : ''}`, () => {
+                const tasks = new Set(e.routing?.tasks || []);
+                tasks.has(task) ? tasks.delete(task) : tasks.add(task);
+                patchEngine(e.id, { routing: { ...e.routing, tasks: [...tasks] } });
+              }, { disabled: working, cls: e.routing?.tasks?.includes(task) ? 'pri' : '' })),
+            ) : null,
             h('div', { class: 'live-set-controls' },
               btn(on ? 'Enabled' : 'Disabled', () => patchEngine(e.id, { enabled: !on }), { cls: on ? 'pri' : '', disabled: working }),
               btn(auto ? 'Approve for me: on' : 'Approve for me: off', () => patchEngine(e.id, { autoApprove: !auto }), {
@@ -578,6 +604,14 @@ export function createSettingsAdapter(deps) {
             h('div', { class: 'live-set-controls' },
               btn(busy.has('eng:scan') ? 'Scanning…' : 'Scan host CLIs', scanEngines, { cls: 'pri', disabled: busy.has('eng:scan') }),
               note('The local model takes grunt work and voice first. Frontier engines take deep work. Auto routing skips an engine whose plan is used up, and switches to another one if it hits a limit mid-turn.'))),
+          card('Add local OpenCode worker', null,
+            note('Register each computer separately with their own endpoint and model. Auto prefers free workers, then task fit and current load. A plan can pin either worker.'),
+            h('div', { class: 'live-form' },
+              field({ key: 'worker.id', label: 'Worker ID', placeholder: 'For example desktop-gpu' }),
+              field({ key: 'worker.label', label: 'Worker name', placeholder: 'Desktop GPU or GPU server' }),
+              field({ key: 'worker.url', label: 'Worker endpoint', placeholder: 'http://host:port/v1' }),
+              field({ key: 'worker.model', label: 'Worker model', placeholder: 'Model ID served by this endpoint' }),
+              btn('Add worker', addLocalEngine, { cls: 'pri', disabled: busy.has('eng:add-local') }))),
           card('Local model', ui.localMsg ? pill(ui.localMsg.ok ? 'OK' : 'Error', ui.localMsg.ok ? 'run' : 'need') : null,
             note('Any OpenAI-compatible endpoint.'),
             h('div', { class: 'live-form' },

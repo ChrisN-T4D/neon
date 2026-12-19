@@ -1,4 +1,5 @@
 import { buildAskCard } from './ask-card.js';
+import { startThinking, finishThinking, thinkingCard } from './live-thinking.js';
 // Live adapter for the Ambient page (/ambient/index.html).
 //
 // The Ambient UI is built from sample data. This file is the one place that swaps that sample data for the real
@@ -243,6 +244,7 @@ export function attach(ctx) {
   // The same parser the classic chat uses: "<<<DETAIL>>>" splits a short spoken head from the detail below it,
   // and the detail turns into plan / draft / checked cards. They are built once per reply and reused on every redraw.
   function parts(m) {
+    if (m.role === 'thinking') return thinkingCard(m);
     if (m.ask) return m.ask.el;
     const info = m.live;
     if (!info || !info.detail) return null;
@@ -342,6 +344,12 @@ export function attach(ctx) {
     let tools = 0;
     for (const b of list) {
       if (b.type === 'tool') { tools += 1; continue; }
+      if (b.type === 'thinking') {
+        finishThinking(c);
+        startThinking(c, nextMsgId(), Date.parse(ev.at) || Date.now()).text = String(b.text || '');
+        finishThinking(c);
+        continue;
+      }
       const raw = String(b.text || '').trim();
       if (!raw) continue;
       const m = newReply(c, ev);
@@ -402,6 +410,7 @@ export function attach(ctx) {
 
     switch (ev.type) {
       case 'message': {
+        finishThinking(c);
         if (d.role === 'user') {
           if (face) { speaker?.stop({ flush: true }); stopReplay(); }
           sealLive(c); sealActions(c);
@@ -448,6 +457,7 @@ export function attach(ctx) {
         break;
       }
       case 'message.delta': {
+        finishThinking(c);
         sealActions(c);
         c.streamedTurn = true;
         const chunk = String(d.text || '');
@@ -470,6 +480,7 @@ export function attach(ctx) {
         break;
       }
       case 'tool.call': {
+        finishThinking(c);
         sealLive(c, { speak: face });
         c.streamedTurn = true;
         noteAction(c, ev, d.tool || 'tool', undefined);
@@ -481,10 +492,19 @@ export function attach(ctx) {
         break;
       }
       case 'thought.delta': {
+        sealLive(c, { speak: face }); sealActions(c);
+        if (d.start && c.thinkMsg?.text) finishThinking(c);
+        startThinking(c, nextMsgId(), at).text += String(d.text || '');
         if (face) setBusyState(c, 'thinking', 'Thinking');
         break;
       }
+      case 'thought.summary': {
+        startThinking(c, nextMsgId(), at).text = String(d.summary || '');
+        finishThinking(c);
+        break;
+      }
       case 'plan.set': {
+        finishThinking(c);
         const steps = (d.steps || []).map((s) => (typeof s === 'string'
           ? { text: s, done: false }
           : { text: s.text ?? '', done: s.status === 'done' || s.done === true }));
@@ -493,6 +513,7 @@ export function attach(ctx) {
         break;
       }
       case 'ask.question': {
+        finishThinking(c);
         sealLive(c);
         const ask = buildAskCard(d, (body) => api('/chat/answer', { method: 'POST', body: {
           askId: d.askId, ...body, ...(c.projectId ? { project: c.projectId } : { conversation: c.id }),
@@ -507,6 +528,8 @@ export function attach(ctx) {
       }
       case 'run.started': {
         sealLive(c); sealActions(c);
+        if (c.thinkMsg?.text) finishThinking(c);
+        startThinking(c, nextMsgId(), at);
         c.streamedTurn = false; c.streamedAnyText = false;
         c.stopping = false; c.failed = false;
         c.runnerId = d.runner || c.runnerId;
@@ -526,6 +549,7 @@ export function attach(ctx) {
         break;
       }
       case 'run.finished': {
+        finishThinking(c);
         sealLive(c); sealActions(c);
         c.streamedTurn = false; c.streamedAnyText = false;
         setBusy(c, false);
@@ -534,6 +558,7 @@ export function attach(ctx) {
         break;
       }
       case 'run.error': {
+        finishThinking(c);
         sealLive(c); sealActions(c);
         c.streamedTurn = false; c.streamedAnyText = false;
         setBusy(c, false);
@@ -559,7 +584,7 @@ export function attach(ctx) {
         if (face && d.text) speaker?.speakAside(d.text);
         break;
       }
-      case 'thought.summary': case 'workspace.open': case 'diagram.set': case 'read.cursor':
+      case 'workspace.open': case 'diagram.set': case 'read.cursor':
       default:
         break;
     }
@@ -1346,7 +1371,7 @@ export function attach(ctx) {
     return convs.get(S.active);
   }
 
-  async function sendToConv(c, text, { attachments = [], names = [], localOnly = false } = {}) {
+  async function sendToConv(c, text, { attachments = [], names = [], localOnly = false, engine = null } = {}) {
     if (!c) return;
     const cleanText = String(text || '').trim();
     if (!cleanText && !attachments.length) return;
@@ -1357,7 +1382,7 @@ export function attach(ctx) {
     };
     push(c, pending);
     setPreview(c, cleanText || names.join(', '));
-    const runner = localOnly ? (S.uiToRunner.get('local') || 'auto') : (S.uiToRunner.get(appState.selectedEngine) || 'auto');
+    const runner = engine ? (S.uiToRunner.get(engine) || engine) : localOnly ? (S.uiToRunner.get('local') || 'auto') : (S.uiToRunner.get(appState.selectedEngine) || 'auto');
     const body = {
       text: cleanText,
       runner,
@@ -1368,6 +1393,7 @@ export function attach(ctx) {
     };
     if (!busy) {
       c.running = true;
+      startThinking(c, nextMsgId());
       setBusyState(c, 'thinking', 'Starting');
     }
     renderApp();
@@ -1380,6 +1406,7 @@ export function attach(ctx) {
       pending.failReason = err.message || 'Failed to send';
       if (!busy) {
         c.running = false;
+        finishThinking(c);
         finishRun(true);
       }
       handleError(err, 'Could not send');
@@ -1462,7 +1489,7 @@ export function attach(ctx) {
     sendProjectConv: async (pid, text, files = {}) => {
       const proj = (appState.projects || []).find((p) => p.id === pid);
       const c = ensureProjectConv(pid, proj?.name || pid);
-      await sendToConv(c, text, { localOnly: Boolean(proj?.localOnly), attachments: files.attachments || [], names: files.names || [] });
+      await sendToConv(c, text, { localOnly: Boolean(proj?.localOnly), attachments: files.attachments || [], names: files.names || [], engine: files.engine || null });
     },
     cancelProjectConv: async (pid) => {
       const c = convs.get(`proj-${pid}`);

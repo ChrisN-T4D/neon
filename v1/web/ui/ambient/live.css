@@ -517,7 +517,7 @@ body.ambient-live [data-preview-firstrun] { display: none !important; }
 }
 
 /* The ⋯ options menu in the message box (desktop and tablet): attach and ⋯ share one icon-button look, and the menu opens upward
-   from the right end of the box. Phone and the sandbox never render these. */
+   from the left end of the box. Phone and the sandbox never render these. */
 .composer-aux-btn.icon {
   position: relative;
   width: 28px;
@@ -562,7 +562,8 @@ body.ambient-live [data-preview-firstrun] { display: none !important; }
 
 .composer-menu {
   position: absolute;
-  right: 0;
+  left: 0;
+  right: auto;
   bottom: calc(100% + 6px);
   z-index: 45;
   width: min(272px, 100%);
