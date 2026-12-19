@@ -209,7 +209,7 @@ export class JobManager extends EventEmitter {
         '1. Work ONLY inside this canonical repo path. NEVER create sibling repos, clones, or external worktrees.',
         '2. Execute the approved task cleanly in auto mode, run relevant checks/tests, and leave clean changes on this branch.',
         runner.tier === 'frontier'
-          ? '3. ALWAYS delegate mechanical grunt work (repo scouting, large file/log summaries, boilerplate, repetitive edits, docs/tests) to the `local_worker` MCP tool to minimize frontier subscription usage.'
+          ? '3. ALWAYS delegate mechanical grunt work (repo scouting, large file/log summaries, boilerplate, repetitive edits, docs/tests) to the `local_worker` MCP tool, and hand whole multi-file build steps to the `build_step` MCP tool (poll `build_status` with its runId) to minimize frontier subscription usage. A queued build is not a failure—keep waiting; take a step over yourself only on a quality failure (wrong output, broken tests) after one retry.'
           : '3. You are running locally — execute the task cleanly and verify your changes.',
         '4. End with a crisp 3-5 bullet summary of what changed and what you verified.',
         ...(this.broker?.namesFor(project.id).length ? [`5. The ops tools (list_credentials, run_command) give you these credentials without holding them: ${this.broker.namesFor(project.id).join(', ')}. A deploy or push waits for the owner to tap Approve; never deploy production unless the approved task says so, and back up the database first if it migrates.`] : []),

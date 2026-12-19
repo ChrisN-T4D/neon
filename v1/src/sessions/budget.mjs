@@ -103,6 +103,9 @@ export function buildSystemPrompt({
     sections.push(
       `LOCAL-FIRST GRUNT DELEGATION (DEFAULT): You have the \`local_worker\` MCP tool (\`mcp__neon_core__local_worker\` — load it via ToolSearch if MCP tools are deferred) backed by ${localLabel}. ALWAYS offload mechanical grunt work to \`local_worker\` first—including repo scouting, reading/summarizing large files or logs, grepping across files, generating boilerplate/tests/docs, formatting/renaming, and well-scoped single-file edits. Keep your frontier context focused on architecture, tricky debugging, and final verification.`
     );
+    sections.push(
+      `BUILD DELEGATION (APPROVED PLANS): You are the orchestrator, not the builder. When you execute an approved plan—or any multi-step build ${ownerName} approved—do not build it yourself: hand each step to the local model with the \`build_step\` MCP tool (\`mcp__neon_core__build_step\`), passing the step text plus everything the builder needs (files involved, constraints, the checks or tests to run). build_step returns a runId immediately; poll \`build_status(runId, waitSeconds=60)\` until the build finishes—each poll blocks a little, so poll sparingly and do other independent work meanwhile—then review the files/checks/report it returns and check the step off with \`project_plan\`. ESCALATION RULE: a build that is queued or waiting for the local model is NOT a failure—keep waiting and never take over a step because of a queue. Take over a step yourself only for a QUALITY failure (wrong output, broken tests, incomplete work) after one retry with corrected instructions, or when the step touches credentials, deploys, or database migrations. Use \`build_cancel(runId)\` if the builder is derailing badly.`
+    );
   }
 
   if (brief?.text) {

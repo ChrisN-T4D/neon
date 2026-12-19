@@ -201,6 +201,7 @@ export class EngineRegistry {
   addEngine(spec) {
     if (!spec?.id) throw new Error('Engine id is required');
     const id = spec.id.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    if (this.engines[id]) throw new Error(`Engine already exists: ${id}`);
     const binPath = findBinary(spec.bin || id) || spec.bin || id;
     const entry = {
       id,
@@ -215,6 +216,7 @@ export class EngineRegistry {
       ...(spec.baseUrl ? { baseUrl: spec.baseUrl } : {}),
       ...(spec.argsTemplate ? { argsTemplate: spec.argsTemplate } : {}),
       ...(spec.notes ? { notes: spec.notes } : {}),
+      ...(spec.routing ? { routing: spec.routing } : {}),
       ...(spec.structuredOutput === false ? { structuredOutput: false } : {}),
     };
     this.engines[id] = entry;
@@ -229,6 +231,7 @@ export class EngineRegistry {
   updateEngine(id, patch = {}) {
     const eng = this.engines[id];
     if (!eng) throw new Error(`Unknown engine: ${id}`);
+    if (patch.routing && typeof patch.routing === 'object') eng.routing = { ...eng.routing, ...patch.routing };
     if (typeof patch.structuredOutput === 'boolean') eng.structuredOutput = patch.structuredOutput;
     if (typeof patch.enabled === 'boolean') eng.enabled = patch.enabled;
     // "Approve for me": the runner passes its CLI's skip-permissions flag. createRunner() reads

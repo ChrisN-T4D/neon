@@ -52,9 +52,11 @@ test('PlanStore persists per-project plans, tracks step progress, and archives/r
       steps: ['Create PlanStore', 'Add project_plan tool', 'Build mobile sidebar'],
       openQuestions: ['Keep Dormant collapsed by default?'],
       updatedBy: 'claude',
+      engine: 'mi50',
     });
 
     assert.equal(created.status, 'draft');
+    assert.equal(new PlanStore({ dataDir: dir }).getCurrent('demo-app').engine, 'mi50');
     assert.equal(created.steps.length, 3);
     assert.equal(events.length, 1);
     assert.ok(fs.existsSync(path.join(dir, 'plans', 'demo-app.json')));
@@ -82,6 +84,7 @@ test('PlanStore persists per-project plans, tracks step progress, and archives/r
 
     const restored = store.restore('demo-app', created.id);
     assert.equal(restored.title, 'Redesign Projects UI');
+    assert.equal(restored.engine, 'mi50');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -204,9 +207,16 @@ test('project_plan MCP tool is scoped to project sessions and updates Plan API &
     const approved = await fetch(`${base}/api/projects/demo-app/plan/approve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'chat' }),
+      body: JSON.stringify({ mode: 'chat', engine: 'opencode' }),
     }).then((r) => r.json());
     assert.equal(approved.plan.status, 'approved');
+    assert.equal(approved.engine, 'opencode');
+    assert.equal(approved.plan.engine, 'opencode');
+    const invalid = await fetch(`${base}/api/projects/demo-app/plan/approve`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ engine: 'missing-worker' }),
+    });
+    assert.equal(invalid.status, 400);
     assert.match(approved.chatPrompt, /Ship dark mode toggle/);
 
     // 6. Agent checks off step 1 via MCP

@@ -166,7 +166,7 @@ async function callLocalWorker(handler, args) {
 test('local_worker fast text says busy at once instead of queueing, and sends the no-queue header', async () => {
   const broker = await fakeBroker({ busy: true });
   try {
-    const handler = createCoreMcpHandler({ sessionHub: { sessions: new Map() }, registry: {}, localModel: { baseUrl: broker.url, model: 'strata' } });
+    const handler = createCoreMcpHandler({ sessionHub: { sessions: new Map() }, registry: { list: () => [{ id: 'opencode', tier: 'local' }] }, localModel: { baseUrl: broker.url, model: 'strata' } });
     const result = await callLocalWorker(handler, { task: 'Summarize this.', mode: 'fast_text' });
     assert.equal(result.isError, undefined);
     assert.match(result.content[0].text, /Local worker busy\..*Neon · OpenCode.*Do this task yourself/);
@@ -178,7 +178,7 @@ test('local_worker fast text says busy at once instead of queueing, and sends th
 test('local_worker fast text still answers when the model is free', async () => {
   const broker = await fakeBroker();
   try {
-    const handler = createCoreMcpHandler({ sessionHub: { sessions: new Map() }, registry: {}, localModel: { baseUrl: broker.url, model: 'strata' } });
+    const handler = createCoreMcpHandler({ sessionHub: { sessions: new Map() }, registry: { list: () => [{ id: 'opencode', tier: 'local' }] }, localModel: { baseUrl: broker.url, model: 'strata' } });
     const result = await callLocalWorker(handler, { task: 'Summarize this.', mode: 'fast_text' });
     assert.equal(result.content[0].text, 'hello from strata');
   } finally { broker.close(); }
@@ -190,7 +190,7 @@ test('local_worker agent mode says busy before starting anything, and runs under
     let started = 0;
     try {
       const runner = createOpenCodeRunner({ id: 'opencode', bin, baseUrl: broker.url });
-      const registry = { createRunner: () => ({ ...runner, start: (opts) => { started += 1; return runner.start(opts); } }) };
+      const registry = { list: () => [{ id: 'opencode', tier: 'local' }], createRunner: () => ({ ...runner, start: (opts) => { started += 1; return runner.start(opts); } }) };
       const handler = createCoreMcpHandler({ sessionHub: { sessions: new Map() }, registry, localModel: { baseUrl: broker.url } });
       const result = await callLocalWorker(handler, { task: 'Look around.', cwd: '/tmp', mode: 'opencode' });
       if (busy) {

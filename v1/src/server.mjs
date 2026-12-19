@@ -610,6 +610,7 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
           writeJsonAtomic(path.join(configDir, 'neon.json'), cfg.neon);
           registry.localModel = cfg.neon.localModel;
         }
+        if (typeof body.baseUrl === 'string' || typeof body.enabled === 'boolean') await registry.scan();
         return sendJson(res, 200, { engine: updated });
       }
 
@@ -894,6 +895,12 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
             const body = await readJsonBody(req);
             const cur = plans.getCurrent(pid);
             if (!cur) return sendJson(res, 404, { error: 'No active plan to approve' });
+            const engine = body.engine || cur.engine || 'auto';
+            if (engine !== 'auto' && engine !== 'local' && !registry.getSpec(engine)) return sendJson(res, 400, { error: `Unknown engine: ${engine}` });
+            if (registry.getSpec(engine)?.enabled === false) return sendJson(res, 400, { error: `Engine is disabled: ${engine}` });
+            const project = projectRegistry.get(pid);
+            if (project?.localOnly && !['auto', 'local'].includes(engine) && registry.getSpec(engine)?.tier !== 'local') return sendJson(res, 400, { error: 'This project requires a local engine' });
+            plans.patch(pid, { engine });
             const mode = body.mode === 'branch' ? 'branch' : 'chat';
             const chatPrompt = plans.formatForBuildPrompt(cur);
             if (mode === 'branch') {
@@ -901,14 +908,14 @@ export function createNeonApp({ configDir = CONFIG_DIR, dataDir = DATA_DIR, down
                 projectId: pid,
                 title: cur.title,
                 prompt: chatPrompt,
-                engine: body.engine || 'auto',
+                engine,
                 inPlace: Boolean(body.inPlace),
               });
               const updated = plans.setStatus(pid, 'building', 'user');
-              return sendJson(res, 200, { plan: updated, job, chatPrompt });
+              return sendJson(res, 200, { plan: updated, job, chatPrompt, engine });
             }
             const updated = plans.setStatus(pid, 'approved', 'user');
-            return sendJson(res, 200, { plan: updated, chatPrompt });
+            return sendJson(res, 200, { plan: updated, chatPrompt, engine });
           }
         }
 

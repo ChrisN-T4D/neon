@@ -111,7 +111,7 @@ test('local_worker cancels OpenCode, releases Strata lease, and stops emitting s
 
   const handler = createCoreMcpHandler({
     sessionHub: { sessions: new Map([['proj-web-shop', mgr]]) },
-    registry: { createRunner: () => fake.runner },
+    registry: { list: () => [{ id: 'opencode', tier: 'local' }], createRunner: () => fake.runner },
     localModel: { baseUrl: broker.url, label: 'Strata MI50' },
   });
 
@@ -172,7 +172,7 @@ test('local_worker enforces a server-side timeout, cancels OpenCode, releases le
 
   const handler = createCoreMcpHandler({
     sessionHub: { sessions: new Map([['proj-web-shop', mgr]]) },
-    registry: { createRunner: () => fake.runner },
+    registry: { list: () => [{ id: 'opencode', tier: 'local' }], createRunner: () => fake.runner },
     localModel: { baseUrl: broker.url, label: 'Strata MI50' },
     localWorkerTimeoutMs: 60,
   });
@@ -228,7 +228,7 @@ test('local_worker stops emitting stream progress if the parent session turn cha
 
   const handler = createCoreMcpHandler({
     sessionHub: { sessions: new Map([['proj-web-shop', mgr]]) },
-    registry: { createRunner: () => fake.runner },
+    registry: { list: () => [{ id: 'opencode', tier: 'local' }], createRunner: () => fake.runner },
     localModel: { baseUrl: broker.url, label: 'Strata MI50' },
   });
 

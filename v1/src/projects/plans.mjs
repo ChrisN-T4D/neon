@@ -128,7 +128,7 @@ export class PlanStore extends EventEmitter {
     return out;
   }
 
-  set(projectId, { title, summary = '', steps = [], openQuestions = [], status = 'draft', updatedBy = 'user' } = {}) {
+  set(projectId, { title, summary = '', steps = [], openQuestions = [], status = 'draft', engine = 'auto', updatedBy = 'user' } = {}) {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) throw new Error('Plan title is required');
     const cleanStatus = PLAN_STATUSES.includes(status) ? status : 'draft';
@@ -141,6 +141,7 @@ export class PlanStore extends EventEmitter {
       title: cleanTitle.slice(0, 180),
       summary: String(summary || '').trim().slice(0, 2000),
       status: cleanStatus,
+      engine: String(engine || 'auto'),
       steps: normalizeSteps(steps),
       openQuestions: normalizeQuestions(openQuestions),
       createdAt: now,
@@ -167,6 +168,7 @@ export class PlanStore extends EventEmitter {
     if (typeof changes.title === 'string' && changes.title.trim()) {
       cur.title = changes.title.trim().slice(0, 180);
     }
+    if (typeof changes.engine === 'string') cur.engine = changes.engine || 'auto';
     if (typeof changes.summary === 'string') {
       cur.summary = changes.summary.trim().slice(0, 2000);
     }

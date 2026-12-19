@@ -256,7 +256,7 @@ test('HTTP Server serves UI, Projects API, and built-in /mcp/core tools/list', a
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     }).then((r) => r.json());
-    assert.deepEqual(mcpFrontier.result.tools.map((t) => t.name), ['conversation_history', 'local_worker']);
+    assert.deepEqual(mcpFrontier.result.tools.map((t) => t.name), ['conversation_history', 'local_worker', 'build_step', 'build_status', 'build_cancel']);
 
     const mcpLocal = await fetch(`${base}/mcp/core?scope=main&tier=local`, {
       method: 'POST',
