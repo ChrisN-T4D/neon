@@ -616,7 +616,7 @@ button, input, select {
   display: block;
 }
 
-/* 2D Sprite fallback (shown during GLB load or when 2D fallback is enabled) */
+/* 2D sprite, only when there is no 3D Neon (2D mode, or 3D failed). The load bar alone covers loading. */
 .neon-2d-fallback {
   position: absolute;
   inset: 0;

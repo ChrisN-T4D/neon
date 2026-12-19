@@ -800,10 +800,15 @@ function setPersonaLine(text) {
   });
 }
 
+// The flat picture stands in only when there is no 3D Neon: 2D mode, or 3D failed. It is not a loading screen. In the
+// full-page layout it sat in the middle of whatever page you were on until the model arrived.
+function showFlatNeon() {
+  return appState.model === '2d' || appState.loadPhase === 'error';
+}
+
 function syncHabitatOverlays() {
   document.querySelectorAll('.neon-2d-fallback').forEach((el) => {
-    const show2d = appState.model === '2d' || appState.loadPhase !== 'ready';
-    el.classList.toggle('hidden', !show2d);
+    el.classList.toggle('hidden', !showFlatNeon());
     const sp = el.querySelector('.neon-2d-sprite');
     if (sp) {
       const info = STATE_INFO[appState.neonState] || STATE_INFO.idle;
@@ -4618,9 +4623,8 @@ function makeStageHost({ framing = 'directorHero' } = {}) {
   const host = h('div', { class: 'neon-stage-host', 'data-framing': framing });
   // Build the overlays in the state syncHabitatOverlays() would give them. Created visible,
   // the 2D sprite showed for a moment on every re-render even with the 3D model ready.
-  const show2d = appState.model === '2d' || appState.loadPhase !== 'ready';
   const loading = appState.model !== '2d' && appState.loadPhase === 'loading';
-  const fallback = h('div', { class: `neon-2d-fallback${show2d ? '' : ' hidden'}` },
+  const fallback = h('div', { class: `neon-2d-fallback${showFlatNeon() ? '' : ' hidden'}` },
     h('div', { class: 'neon-2d-sprite', style: { backgroundImage: `url(/neon/${info.sprite}.png)` } }),
   );
   const loadBar = h('div', { class: 'neon-load-bar', style: { display: loading ? 'block' : 'none' } },
