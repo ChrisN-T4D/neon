@@ -216,6 +216,11 @@ export class NeonSpatialStage {
         powerPreference: 'high-performance',
       });
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      // three.js starts with an opaque-black clear colour (alpha 1) until the first render() or setClearColor().
+      // The renderer is alpha:true and the canvas sits above the page, so make it transparent from the start.
+      // Otherwise the paused 'gone' branch's renderer.clear(), run before any frame was drawn (a refresh on a
+      // full-width page), paints the whole canvas opaque black over the page.
+      this.renderer.setClearColor(0x000000, 0);
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.24;
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
