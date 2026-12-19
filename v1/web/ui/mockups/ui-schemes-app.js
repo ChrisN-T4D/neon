@@ -1603,7 +1603,7 @@ function liveMetaText(m) {
 }
 
 function buildMessageBubble(m) {
-  if (m.role === 'thinking' && live) return live.parts(m);
+  if ((m.role === 'thinking' || m.role === 'tool') && live) return live.parts(m);
   if (m.role === 'system-compact') {
     return h('div', { class: 'msg-compact-divider', 'data-compact-divider': m.id || 'true' },
       h('span', { text: `✦ ${m.text}` }),

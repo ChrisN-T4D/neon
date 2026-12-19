@@ -292,7 +292,7 @@ export function createLegacyUiAdapter({
         emitSse(scopeId, 'thought.delta', { seq, at: now, actor, type: 'thought.delta', data: { text: ev.text, runId: ev.runId, blockId: ev.blockId, start: ev.start } });
       } else if (ev.type === 'tool_use') {
         if (ev.id && ev.name) toolMap.set(ev.id, ev.name);
-        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool', id: ev.id, runId: ev.runId, parentId: ev.parentId } });
+        emitSse(scopeId, 'tool.call', { seq, at: now, actor, type: 'tool.call', data: { tool: ev.name || 'tool', id: ev.id, runId: ev.runId, parentId: ev.parentId, input: ev.input } });
         const aside = narrator.onTool(ev.name || 'tool');
         if (aside) {
           clearPause();
@@ -306,7 +306,7 @@ export function createLegacyUiAdapter({
         }
       } else if (ev.type === 'tool_result') {
         const toolName = (ev.id && toolMap.get(ev.id)) || ev.name || 'tool';
-        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, id: ev.id, runId: ev.runId, ok: ev.status === 'incomplete' ? null : !ev.isError, status: ev.status } });
+        emitSse(scopeId, 'tool.result', { seq, at: now, actor, type: 'tool.result', data: { tool: toolName, id: ev.id, runId: ev.runId, ok: ev.status === 'incomplete' ? null : !ev.isError, status: ev.status, input: ev.input, output: ev.output } });
       } else if (ev.type === 'run_end') {
         clearPause();
         toolMap.clear(); // the run is over; its tool-use names are not needed until the next run

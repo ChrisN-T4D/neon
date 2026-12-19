@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { interactionEvents } from '../engines/interaction.mjs';
+import { toolDetail } from './tool-details.mjs';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -641,15 +642,18 @@ export class SessionManager extends EventEmitter {
           } else if (ev.type === 'tool_use') {
             toolLog.push(ev.name);
             sawToolSinceText = true;
-            const tb = { type: 'tool', id: ev.id, runId, parentId: ev.parentId || null, name: ev.name, ok: null, status: 'running' };
+            const input = toolDetail(ev.input, this.tokenStore);
+            const tb = { type: 'tool', id: ev.id, runId, parentId: ev.parentId || null, name: ev.name, input, ok: null, status: 'running' };
             blocks.push(tb);
             if (ev.id) toolBlockById.set(ev.id, tb);
-            this.emit('stream', { type: 'tool_use', scopeId: this.scopeId, engineId, runId, parentId: ev.parentId || null, id: ev.id, name: ev.name, input: ev.input });
+            this.emit('stream', { type: 'tool_use', scopeId: this.scopeId, engineId, runId, parentId: ev.parentId || null, id: ev.id, name: ev.name, input });
             if (onEvent) onEvent({ type: 'tool', name: ev.name });
           } else if (ev.type === 'tool_result') {
+            const output = toolDetail(ev.output, this.tokenStore);
+            const input = toolDetail(ev.input, this.tokenStore);
             const tb = toolBlockById.get(ev.id);
-            if (tb) { tb.ok = ev.status === 'incomplete' ? null : !ev.isError; tb.status = ev.status || (ev.isError ? 'failed' : 'completed'); }
-            this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, runId, id: ev.id, name: ev.name, status: ev.status, isError: ev.isError, output: ev.output });
+            if (tb) { tb.ok = ev.status === 'incomplete' ? null : !ev.isError; tb.status = ev.status || (ev.isError ? 'failed' : 'completed'); tb.output = output; if (input !== undefined) tb.input = input; }
+            this.emit('stream', { type: 'tool_result', scopeId: this.scopeId, engineId, runId, id: ev.id, name: ev.name, status: ev.status, isError: ev.isError, input, output });
           } else if (ev.type === 'user_input') {
             const askId = `${runId}:${ev.id}`;
             if (!this.pendingAsks.has(askId)) {

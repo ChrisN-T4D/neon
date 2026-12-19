@@ -9,6 +9,22 @@ import { interactionEvents } from '../src/engines/interaction.mjs';
 import { createGenericCliRunner } from '../src/engines/generic-cli.mjs';
 
 const bin = fileURLToPath(new URL('./fixtures/fake-structured-cli.mjs', import.meta.url));
+test('Codex commands and file changes retain code details, including details provided at completion', async () => {
+  const translator = createCliTranslator('codex');
+  const normalize = async function* () {
+    for (const msg of [
+      { type: 'item.started', item: { type: 'command_execution', id: 'cmd', command: 'node example.mjs' } },
+      { type: 'item.completed', item: { type: 'command_execution', id: 'cmd', command: 'node example.mjs', aggregated_output: 'ready', exit_code: 0 } },
+      { type: 'item.started', item: { type: 'file_change', id: 'edit' } },
+      { type: 'item.completed', item: { type: 'file_change', id: 'edit', changes: [{ path: 'example.mjs', kind: 'update', diff: '-const ready = false;\n+const ready = true;' }] } },
+    ]) yield* translator.translate(msg);
+  };
+  const events = await Array.fromAsync(interactionEvents(normalize(), 'run'));
+  assert.equal(events.filter((e) => e.type === 'tool_use').length, 2);
+  assert.equal(events.find((e) => e.type === 'tool_use' && e.id === 'cmd').input, 'node example.mjs');
+  assert.equal(events.find((e) => e.type === 'tool_result' && e.id === 'cmd').output, 'ready');
+  assert.match(events.find((e) => e.type === 'tool_result' && e.id === 'edit').input[0].diff, /\+const ready = true;/);
+});
 for (const driver of ['codex', 'gemini', 'qwen']) {
   test(`${driver}: native CLI events produce the common contract without protocol text`, async () => {
     const runner = createStructuredCliRunner({ id: driver, bin }, driver);

@@ -149,11 +149,11 @@ test('stored and streamed activity preserve block order, native IDs and incomple
     cloud.events = [
       { type: 'thinking_delta', blockId: 'thought', text: 'Consider the options.' },
       { type: 'text_delta', blockId: 'first', text: '  Before.\n' },
-      { type: 'tool_use', id: 'read-a', name: 'read' },
-      { type: 'tool_use', id: 'read-b', name: 'read', parentId: 'read-a' },
+      { type: 'tool_use', id: 'read-a', name: 'read', input: { file_path: '/tmp/example.mjs' } },
+      { type: 'tool_use', id: 'read-b', name: 'read', parentId: 'read-a', input: { command: 'cat /tmp/other.mjs' } },
       { type: 'tool_use', id: 'read-a', name: 'read' }, // replay
       { type: 'text_delta', blockId: 'second', text: '\nAfter.  ' },
-      { type: 'tool_result', id: 'read-a', isError: true },
+      { type: 'tool_result', id: 'read-a', isError: true, output: 'Synthetic missing file.' },
     ];
     const sending = session.send('Synthetic adapter check', { engine: 'claude' });
     await until(() => of('tool.call').length === 2, 'two distinct calls');
@@ -165,6 +165,10 @@ test('stored and streamed activity preserve block order, native IDs and incomple
     assert.equal(saved.blocks[4].text, '\nAfter.  ');
     assert.equal(saved.blocks[2].id, 'read-a');
     assert.equal(saved.blocks[2].ok, false);
+    assert.equal(JSON.parse(saved.blocks[2].input).file_path, '/tmp/example.mjs');
+    assert.equal(saved.blocks[2].output, 'Synthetic missing file.');
+    assert.equal(JSON.parse(of('tool.call')[0].data.input).file_path, '/tmp/example.mjs');
+    assert.equal(of('tool.result')[0].data.output, 'Synthetic missing file.');
     assert.equal(saved.blocks[3].parentId, 'read-a');
     assert.equal(saved.blocks[3].ok, null);
     assert.equal(saved.blocks[3].status, 'incomplete');

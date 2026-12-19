@@ -33,8 +33,9 @@ export function createCliTranslator(driver) {
           seen.add(key);
           const name = it.type === 'mcp_tool_call' ? `mcp__${it.server}__${it.tool}` : it.type === 'command_execution' ? 'shell' : it.type === 'file_change' ? 'file_change' : it.type === 'web_search' ? 'web_search' : null;
           if (name) {
-            out.push({ type: 'tool_use', id: it.id, name, input: it.arguments });
-            if (complete) out.push({ type: 'tool_result', id: it.id, isError: Boolean(it.error) || it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0), output: it.aggregated_output });
+            const input = it.type === 'command_execution' ? it.command : it.type === 'file_change' ? it.changes : it.type === 'web_search' ? it.query : it.arguments;
+            out.push({ type: 'tool_use', id: it.id, name, input });
+            if (complete) out.push({ type: 'tool_result', id: it.id, input, isError: Boolean(it.error) || it.status === 'failed' || (it.exit_code != null && it.exit_code !== 0), output: it.aggregated_output ?? it.result ?? it.error });
           } else if (complete && it.type === 'agent_message') say(it.text, it.id);
           else if (complete && it.type === 'reasoning' && it.text) out.push({ type: 'thinking_delta', blockId: it.id, text: it.text });
         }

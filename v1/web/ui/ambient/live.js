@@ -1,5 +1,6 @@
 import { buildAskCard } from './ask-card.js';
 import { startThinking, finishThinking, thinkingCard } from './live-thinking.js';
+import { recordTool, finishTools, toolCard } from './live-tools.js';
 // Live adapter for the Ambient page (/ambient/index.html).
 //
 // The Ambient UI is built from sample data. This file is the one place that swaps that sample data for the real
@@ -199,7 +200,7 @@ export function attach(ctx) {
     };
     const c = {
       id, projectId, thread, es: null, booted: false, opening: false, lastSeq: 0, seen: new Set(), running: false,
-      liveMsg: null, actMsg: null, tools: new Map(), streamedTurn: false, streamedAnyText: false,
+      liveMsg: null, toolCalls: new Map(), streamedTurn: false, streamedAnyText: false,
       spokenHeadLen: 0, spokenHeadClosed: false,
       runnerId: '', retryAt: 0,
     };
@@ -245,6 +246,7 @@ export function attach(ctx) {
   // and the detail turns into plan / draft / checked cards. They are built once per reply and reused on every redraw.
   function parts(m) {
     if (m.role === 'thinking') return thinkingCard(m);
+    if (m.role === 'tool') return toolCard(m, copyText);
     if (m.ask) return m.ask.el;
     const info = m.live;
     if (!info || !info.detail) return null;
@@ -327,7 +329,6 @@ export function attach(ctx) {
     c.spokenHeadLen = 0;
     c.spokenHeadClosed = false;
   }
-  const sealActions = (c) => { c.actMsg = null; };
 
   function newReply(c, ev) {
     const runner = ev.actor?.id || c.runnerId;
@@ -339,11 +340,12 @@ export function attach(ctx) {
   }
 
   function addFinishedReply(c, ev, text, blocks) {
-    sealActions(c);
     const list = Array.isArray(blocks) && blocks.length ? blocks : [{ type: 'text', text }];
-    let tools = 0;
     for (const b of list) {
-      if (b.type === 'tool') { tools += 1; continue; }
+      if (b.type === 'tool') {
+        noteAction(c, ev, { ...b, runId: b.runId || ev.data?.runId, tool: b.name, status: b.status || (b.ok === null ? 'incomplete' : b.ok === false ? 'failed' : 'completed') });
+        continue;
+      }
       if (b.type === 'thinking') {
         finishThinking(c);
         startThinking(c, nextMsgId(), Date.parse(ev.at) || Date.now()).text = String(b.text || '');
@@ -357,29 +359,20 @@ export function attach(ctx) {
       m.text = head || raw;
       m.live = { raw, detail, streaming: false };
     }
-    if (tools) {
-      const last = [...c.thread.messages].reverse().find((m) => m.role === 'neon');
-      if (last) last.meta = [last.meta, `used ${tools} tool${tools === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
-    }
     setPreview(c, splitReply(String(text || ''), false).head);
   }
 
-  function noteAction(c, ev, tool, ok) {
-    if (!c.actMsg) {
-      c.tools = new Map();
-      c.actMsg = push(c, { id: nextMsgId(), role: 'system-compact', text: '', at: Date.parse(ev.at) || Date.now() });
-    }
-    const t = c.tools.get(tool) || { n: 0, bad: 0, open: 0 };
-    if (ok === undefined) { t.n += 1; t.open += 1; } else { t.open = Math.max(0, t.open - 1); if (ok === false) t.bad += 1; }
-    c.tools.set(tool, t);
-    const names = [...c.tools.entries()].map(([name, v]) => `${name}${v.n > 1 ? ` ×${v.n}` : ''}${v.bad ? ' (failed)' : ''}`);
-    const open = [...c.tools.values()].reduce((n, v) => n + v.open, 0);
-    c.actMsg.text = `${open ? 'Using' : 'Used'} ${names.join(', ')}`;
+  function noteAction(c, ev, data) {
+    return recordTool(c, data, nextMsgId, Date.parse(ev.at) || Date.now());
   }
 
   function trimOffscreen(c) {
     const list = c.thread.messages;
     if (list.length > OFFSCREEN_MESSAGES) list.splice(0, list.length - OFFSCREEN_MESSAGES);
+    const kept = new Set(list);
+    for (const [key, m] of c.toolCalls) {
+      if (!kept.has(m) && m.tool.status !== 'running') c.toolCalls.delete(key);
+    }
     if (c.seen.size > SEEN_KEEP) {
       const keep = [...c.seen].slice(-Math.floor(SEEN_KEEP / 2));
       c.seen = new Set(keep);
@@ -413,7 +406,7 @@ export function attach(ctx) {
         if (d.role !== 'user' || c.thinkMsg?.text) finishThinking(c);
         if (d.role === 'user') {
           if (face) { speaker?.stop({ flush: true }); stopReplay(); }
-          sealLive(c); sealActions(c);
+          sealLive(c);
           if (!(d.steered && c.running)) { c.streamedTurn = false; c.streamedAnyText = false; }
           if (/^\[Answer to your question "/.test(d.text || '')) break;
           // The message this tab sent shows at once, so the server's copy of it adopts that bubble instead of doubling it.
@@ -427,7 +420,10 @@ export function attach(ctx) {
           }
           setPreview(c, d.text);
         } else if (c.streamedTurn) {
-          sealActions(c);
+          // Repair dropped tool events and settle the original card even when the result arrived after reply text.
+          for (const b of d.blocks || []) {
+            if (b.type === 'tool') noteAction(c, ev, { ...b, runId: b.runId || d.runId, tool: b.name, status: b.status || (b.ok === null ? 'incomplete' : b.ok === false ? 'failed' : 'completed') });
+          }
           if (c.liveMsg) {
             c.liveMsg.live.raw = c.liveMsg.live.raw || String(d.text || '');
             sealLive(c, { speak: face });
@@ -458,7 +454,6 @@ export function attach(ctx) {
       }
       case 'message.delta': {
         finishThinking(c);
-        sealActions(c);
         c.streamedTurn = true;
         const chunk = String(d.text || '');
         if (!c.liveMsg) {
@@ -483,17 +478,17 @@ export function attach(ctx) {
         finishThinking(c);
         sealLive(c, { speak: face });
         c.streamedTurn = true;
-        noteAction(c, ev, d.tool || 'tool', undefined);
+        noteAction(c, ev, { ...d, status: 'running' });
         if (face) { stepAdd(d.tool || 'tool'); setBusyState(c, 'working', `Using ${d.tool || 'a tool'}`); }
         break;
       }
       case 'tool.result': {
-        noteAction(c, ev, d.tool || 'tool', d.ok !== false);
+        noteAction(c, ev, d);
         break;
       }
       case 'thought.delta': {
         c.streamedTurn = true;
-        sealLive(c, { speak: face }); sealActions(c);
+        sealLive(c, { speak: face });
         if (d.start && c.thinkMsg?.text) finishThinking(c);
         startThinking(c, nextMsgId(), at).text += String(d.text || '');
         if (face) setBusyState(c, 'thinking', 'Thinking');
@@ -528,7 +523,7 @@ export function attach(ctx) {
         break;
       }
       case 'run.started': {
-        sealLive(c); sealActions(c);
+        sealLive(c);
         if (c.thinkMsg?.text) finishThinking(c);
         startThinking(c, nextMsgId(), at);
         c.streamedTurn = false; c.streamedAnyText = false;
@@ -550,8 +545,9 @@ export function attach(ctx) {
         break;
       }
       case 'run.finished': {
+        finishTools(c);
         finishThinking(c);
-        sealLive(c); sealActions(c);
+        sealLive(c);
         c.streamedTurn = false; c.streamedAnyText = false;
         setBusy(c, false);
         if (face) finishRun(c.stopping || c.failed);
@@ -559,8 +555,9 @@ export function attach(ctx) {
         break;
       }
       case 'run.error': {
+        finishTools(c);
         finishThinking(c);
-        sealLive(c); sealActions(c);
+        sealLive(c);
         c.streamedTurn = false; c.streamedAnyText = false;
         setBusy(c, false);
         c.failed = true;
@@ -654,6 +651,7 @@ export function attach(ctx) {
       const { events } = await api(`/sessions/${encodeURIComponent(c.id)}/tail?n=500`);
       c.thread.messages.length = 0;
       c.thinkMsg = null;
+      c.toolCalls = new Map();
       c.seen = new Set(); c.lastSeq = 0;
       for (const ev of events) applyEvent(c, ev, { replay: true });
       c.running = Boolean(state.running);
