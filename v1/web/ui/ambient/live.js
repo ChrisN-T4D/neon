@@ -1561,6 +1561,19 @@ export function attach(ctx) {
     if (c.lastSeq) api(`/sessions/${encodeURIComponent(id)}/read`, { method: 'POST', body: { upTo: c.lastSeq } }).catch(() => {});
   }
 
+  // The pointer or keyboard focus has reached a page's tab: start loading what that page shows, so it opens complete in
+  // one draw instead of opening empty and filling in a second later. Each page skips the redraw of the page still on screen.
+  const prefetchedAt = new Map();
+  function prefetchPage(page) {
+    if (!page || page === appState.page) return;
+    const now = Date.now();
+    if (now - (prefetchedAt.get(page) || 0) < 3000) return;
+    prefetchedAt.set(page, now);
+    // Projects needs nothing: every project's chat and the open project's details are loaded at start.
+    if (page === 'settings') settings.prefetch();
+    else if (page === 'home') home.prefetch();
+  }
+
   // The UI changed something (thread, engine, plan/build, private, project) without telling us: notice, and tell the server once.
   function onRender() {
     markSample();
@@ -1700,6 +1713,7 @@ export function attach(ctx) {
     cancel,
     newChat,
     onRender,
+    prefetchPage,
     parts,
     running: () => Boolean(activeConv()?.running),
     pickDesktopFiles,

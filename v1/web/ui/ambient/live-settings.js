@@ -176,7 +176,7 @@ export function createSettingsAdapter(deps) {
     soul: () => api('/api/soul'),
   };
 
-  async function load(id, { silent = false } = {}) {
+  async function load(id, { silent = false, prefetch = false } = {}) {
     const sec = sections[id];
     if (!sec || sec.loading) return;
     sec.loading = true;
@@ -196,7 +196,10 @@ export function createSettingsAdapter(deps) {
       else { sec.status = 'error'; sec.error = err?.message || 'unavailable'; }
     } finally {
       sec.loading = false;
-      if (!silent || !sameData(before, settingsSig(sec))) {
+      if (prefetch) {
+        // A head start from the Settings tab: draw only if the person has arrived by now.
+        if (appState.page === 'settings') scheduleRender();
+      } else if (!silent || !sameData(before, settingsSig(sec))) {
         (silent ? quietRender : scheduleRender)();
       }
     }
@@ -893,6 +896,12 @@ export function createSettingsAdapter(deps) {
     }
   }
 
+  // The pointer is on the Settings tab: read the tab it will open on, so it opens with its content rather than "Loading…".
+  function prefetch() {
+    const id = appState.activeSettingsTab || 'engines';
+    if (sections[id]?.status === 'idle') load(id, { prefetch: true });
+  }
+
   function startPolling() {
     if (pollTimer) return;
     pollTimer = setInterval(() => {
@@ -921,5 +930,5 @@ export function createSettingsAdapter(deps) {
     startPolling();
   }
 
-  return { boot, stop, onRender, buildTab, buildSoulCard, load };
+  return { boot, stop, onRender, prefetch, buildTab, buildSoulCard, load };
 }

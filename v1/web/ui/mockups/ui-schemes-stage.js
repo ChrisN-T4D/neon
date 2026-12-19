@@ -3464,6 +3464,72 @@ export class NeonSpatialStage {
     }
   }
 
+  // Shaders are compiled the first time they are drawn in a given scene state, and drawing is synchronous. Going from
+  // a page with the room (fog on, room lights on) to one without it (fog off, room lights off) recompiled every
+  // avatar and portal program inside one frame and froze the page for about 0.4 s. Ask the driver to build both
+  // variants ahead of time, in parallel, while the page is idle.
+  _warmPrograms(rig) {
+    if (!rig || !this.webglReady || !this.renderer || !this.scene || !this.rigAnchor || !this.camera) return;
+    if (typeof this.renderer.compileAsync !== 'function') return;
+    if (!this._warmedRigs) this._warmedRigs = new WeakSet();
+    if (this._warmedRigs.has(rig)) return;
+    this._warmedRigs.add(rig);
+    const room = this.sanctuaryGroup;
+    const prevFog = this.scene.fog;
+    const prevRoomVisible = room ? room.visible : false;
+    // The avatar and portal live under rigAnchor, its contact shadow beside it; the scene supplies the fog and the
+    // visible lights.
+    const trees = [this.rigAnchor, this.groundShadowGroup].filter(Boolean);
+    const jobs = [];
+    try {
+      for (const [withRoom, fog] of [[true, this.sanctuaryFog || null], [false, null]]) {
+        if (room) room.visible = withRoom;
+        this.scene.fog = fog;
+        for (const tree of trees) jobs.push(this.renderer.compileAsync(tree, this.camera, this.scene));
+      }
+    } catch (err) {
+      console.warn('Neon 3D shader warm-up skipped:', err);
+      return;
+    } finally {
+      this.scene.fog = prevFog;
+      if (room) room.visible = prevRoomVisible;
+    }
+    Promise.all(jobs).then(() => this._warmProgramUniforms(trees)).catch(() => {});
+  }
+
+  // A linked program still does its first-use work on the first draw: reading the link log and listing every uniform
+  // and attribute, one driver call each, about 50 ms for the avatar's materials. Do it now, a few programs per idle
+  // slice, instead of inside the frame that first needs them.
+  _warmProgramUniforms(trees) {
+    const queue = [];
+    const seen = new Set();
+    for (const tree of trees) {
+      tree.traverse((obj) => {
+        const mats = Array.isArray(obj.material) ? obj.material : (obj.material ? [obj.material] : []);
+        for (const mat of mats) {
+          const programs = this.renderer.properties.get(mat).programs;
+          if (programs) for (const p of programs.values()) if (!seen.has(p)) { seen.add(p); queue.push(p); }
+        }
+      });
+    }
+    const idle = (fn) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(fn, { timeout: 500 }) : setTimeout(fn, 50));
+    let retries = 0;
+    const slice = () => {
+      const t0 = performance.now();
+      while (queue.length && performance.now() - t0 < 6) {
+        const p = queue[queue.length - 1];
+        if (typeof p.isReady === 'function' && !p.isReady()) {
+          if (++retries > 40) return;
+          break;
+        }
+        queue.pop();
+        try { p.getUniforms(); } catch (err) { /* the first real draw reports it */ }
+      }
+      if (queue.length) idle(slice);
+    };
+    idle(slice);
+  }
+
   _activateRig(rig) {
     if (this.activeRig && this.activeRig.wrapper.parent === this.rigAnchor) {
       this.rigAnchor.remove(this.activeRig.wrapper);
@@ -3480,6 +3546,9 @@ export class NeonSpatialStage {
       rig.wrapper.visible = true;
       this._applyStateAnimation();
     }
+    const warm = () => this._warmPrograms(rig);
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 1500 });
+    else setTimeout(warm, 600);
   }
 
   // Baked locomotion & idle activity clip lookups (auto-discover Phase 2 Blender clips once baked into the GLB)

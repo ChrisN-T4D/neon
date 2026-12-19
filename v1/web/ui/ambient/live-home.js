@@ -361,7 +361,8 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
   });
 
   // quiet: a background poll. It only redraws when something actually changed, and then waits for a pause in typing.
-  async function refresh({ feed = false, quiet = false } = {}) {
+  // prefetch: a head start from the Home tab. It draws only if Home is on screen by the time the data lands, never the page being left.
+  async function refresh({ feed = false, quiet = false, prefetch = false } = {}) {
     if (state.loading) return;
     state.loading = true;
     const before = quiet ? dataSig() : null;
@@ -370,7 +371,9 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
       if (feed) state.loadedAt = Date.now();
     } finally {
       state.loading = false;
-      if (!quiet || !sameData(before, dataSig())) (quiet ? quietRender : scheduleRender)();
+      if (prefetch) {
+        if (appState.page === 'home' && !sameData(before, dataSig())) quietRender();
+      } else if (!quiet || !sameData(before, dataSig())) (quiet ? quietRender : scheduleRender)();
     }
   }
 
@@ -402,6 +405,12 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
   function onRender() {
     if (!state.booted || state.loading) return;
     if (appState.page === 'home' && Date.now() - state.loadedAt > REVISIT_MS) refresh({ feed: true, quiet: true });
+  }
+
+  // The pointer is on the Home tab: if what Home shows has gone stale, refresh it now so it opens current.
+  function prefetch() {
+    if (!state.booted || state.loading) return;
+    if (Date.now() - state.loadedAt > REVISIT_MS) refresh({ feed: true, quiet: true, prefetch: true });
   }
 
   // ---------------------------------------------------------------- approvals
@@ -665,5 +674,5 @@ export function createHomeAdapter({ appState, api, handleError, pushToast, rende
     return { text: modelOf(tab).empty || 'Nothing to report.' };
   }
 
-  return { boot, onRender, needsNote, onJobEvent, buildCard, buildSpot, buildNowClear, summary, cue, decide, retry, refresh, needsReady, state };
+  return { boot, onRender, prefetch, needsNote, onJobEvent, buildCard, buildSpot, buildNowClear, summary, cue, decide, retry, refresh, needsReady, state };
 }

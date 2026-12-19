@@ -113,6 +113,9 @@ const appState = {
   portalStatus: 'entering', // 'entering' | 'present' | 'exiting' | 'gone'
   pendingPage: null,
   tabTransitionSeq: 0,
+  pageSwitch: null, // live page-switch fade in progress (see beginPageTransition)
+  veilAvatar: false, // the avatar layer is faded out while she walks into the portal behind a full-width page
+  veilSince: 0,
   ambientWhisperReply: '',
   userPickedModel: false,
 
@@ -496,7 +499,18 @@ function transitionPresenceTo(targetMode, { reason = '', timeScale = null } = {}
         if (seq !== appState.tabTransitionSeq) return;
         appState.portalStatus = 'gone';
         syncStudioControls();
-        renderApp();
+        // The veil hid the exit while it played. Once the stage has cleared the canvas (a tick or two from now) the
+        // layer can go back to its natural state: a hidden canvas layer left holding the veil makes the next page
+        // switch spend seconds on it under software GL. Two frames keep the last exit frame from flashing.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const layer = document.querySelector('#app-shell .ambient-world-layer');
+          if (!layer) return;
+          layer.classList.remove('page-veil');
+          layer.style.animationDelay = '';
+        }));
+        // The exit changes nothing the build reads except the status that syncStudioControls has just patched in
+        // place. In the live page a rebuild here swapped the whole page 1.4-2.9 s after the person had switched.
+        if (!live) renderApp();
       },
     });
     return;
@@ -526,7 +540,9 @@ function transitionPresenceTo(targetMode, { reason = '', timeScale = null } = {}
       appState.ambientWhisperReply = 'Back in the room whenever you need me.';
       setPersonaLine(appState.ambientWhisperReply);
       syncStudioControls();
-      renderApp();
+      // The persona line and the status are both patched in place above; nothing else in the build differs between
+      // arriving and arrived, so the live page is not rebuilt (and the canvas not re-mounted) a second time.
+      if (!live) renderApp();
     },
   });
 }
@@ -775,7 +791,9 @@ const stage = new NeonSpatialStage({
 function setPersonaLine(text) {
   appState.personaLine = text;
   document.querySelectorAll('.neon-persona-text').forEach((n) => {
-    n.textContent = text;
+    // The whisper note holds the text in a span beside its Reply drawer button; replacing the note's own text erased it.
+    const span = n.classList.contains('ambient-whisper-note') ? n.querySelector(':scope > span') : null;
+    (span || n).textContent = text;
   });
 }
 
@@ -1575,9 +1593,12 @@ function buildEnabledHomeCards() {
 
 // Shared structured message renderer (Desktop, Tablet, and Mobile Chat parity!)
 // Real replies carry their time in `at`. The phone prints it by itself at the right edge; the desktop bubble gets it here.
+// One formatter for every bubble: building a locale formatter per message was the largest single cost of a Projects redraw.
+let metaTimeFormat = null;
 function liveMetaText(m) {
   if (!live || m.role !== 'neon' || !m.at || appState.device === 'mobile') return m.meta;
-  const time = new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  metaTimeFormat ||= new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+  const time = metaTimeFormat.format(new Date(m.at));
   return [time, m.meta].filter(Boolean).join(' · ');
 }
 
@@ -1633,9 +1654,10 @@ function buildMessageBubble(m) {
       })()
     : null;
 
+  const metaText = liveMetaText(m);
   return h('div', { class: `msg ${isMe ? 'me' : ''} ${m.privateOnly ? 'is-private' : ''} ${isHighlighted ? 'is-highlighted' : ''}`.trim(), 'data-msg-id': m.id || '' },
     h('div', { class: 'msg-head-row' },
-      liveMetaText(m) ? h('span', { class: 'msg-meta', text: liveMetaText(m) }) : null,
+      metaText ? h('span', { class: 'msg-meta', text: metaText }) : null,
       m.edited ? h('span', { class: 'msg-meta', text: 'edited' }) : null,
       !isMe && m.engine
         ? h('span', { class: `msg-engine-chip ${m.privateOnly ? 'private' : ''}`.trim(), text: m.engine })
@@ -2590,8 +2612,11 @@ function buildNeonToggle(beforeToggle = null) {
 function buildPortalEdgeAura({ mobile = false, active = isNeonOffscreen() } = {}) {
   const state = appState.neonState || 'idle';
   const phase = appState.portalStatus || 'gone';
+  // Live: the seam keeps full strength while Neon leaves. The page is no longer rebuilt when the exit ends, so a build
+  // that landed mid-exit (late data arriving) would have left the seam dimmed until the next rebuild.
+  const phaseClass = live && phase === 'exiting' ? 'present' : phase;
   return h('div', {
-    class: `neon-portal-edge-aura state-${state} phase-${phase} ${mobile ? 'mobile' : 'desktop'} ${active ? 'active' : ''}`.trim(),
+    class: `neon-portal-edge-aura state-${state} phase-${phaseClass} ${mobile ? 'mobile' : 'desktop'} ${active ? 'active' : ''}`.trim(),
     'data-offscreen-aura': 'true',
     'data-portal-status': phase,
     'aria-hidden': active ? 'false' : 'true',
@@ -5450,6 +5475,8 @@ function renderApp() {
   syncStudioControls();
   renderNotes();
   live?.onRender();
+  // Last, so nothing above that looks things up in the page (the feed, the compose box) can find the fading copy.
+  if (live && appState.device !== 'mobile') applyPageTransition(rendered.root);
 }
 
 // Live mode re-renders while a reply streams in, so the parts of the page the person is using must survive it:
@@ -5461,6 +5488,17 @@ let liveProjFeedKey = null;
 // a redraw (a taller message box, a card opening, a late image) can change the gap without the reader moving, and
 // judging by the gap let one such change leave the feed behind for every message after it.
 const feedPin = { chat: true, proj: true };
+// A page tab under the mouse pointer or with keyboard focus: start loading what that page shows, so it opens complete in
+// one draw. Touch skips it (the tap and the click arrive together), and nothing here draws anything.
+function pageIntent(e) {
+  if (!live || e.pointerType && e.pointerType !== 'mouse') return;
+  const tab = e.target?.closest?.('[data-set-page], [data-nav-page]');
+  const page = tab && (tab.dataset.setPage || tab.dataset.navPage);
+  if (page) live.prefetchPage?.(page);
+}
+document.addEventListener('pointerover', pageIntent, true);
+document.addEventListener('focusin', pageIntent, true);
+
 const feedLastTop = new WeakMap();
 const PINNED_WITHIN_PX = 48;
 function feedPinKey(el) {
@@ -5471,6 +5509,8 @@ function feedPinKey(el) {
 document.addEventListener('scroll', (e) => {
   const el = e.target;
   if (!(el instanceof Element) || !el.isConnected) return;
+  // The copy of the page being left (see applyPageTransition) must not change what counts as the reader's position.
+  if (el.closest('.page-ghost')) return;
   const key = feedPinKey(el);
   if (!key) return;
   const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -5664,14 +5704,144 @@ function setDevice(device) {
   transitionPresenceTo(nextMode);
 }
 
-function commitPageSwitch(page, { preservePerch = false } = {}) {
+// ----------------------------------------------------------------------------
+// Page switch transition (live mode, desktop). The page being left fades out as a still copy while the new one fades
+// in with a small rise. Both use opacity and transform only, so the compositor keeps them moving while the main thread
+// builds the page. When the avatar leaves for a full-width page her layer fades with the old page and her walk into
+// the portal finishes unseen.
+// ----------------------------------------------------------------------------
+const PAGE_ENTER_MS = 180;
+const PAGE_LEAVE_MS = 120;
+const PAGE_GHOST_MAX_NODES = 4000;
+const PAGE_WORLD_CLASSES = ['ambient-chat-world', 'ambient-home-world', 'ambient-sub-world'];
+
+function pageMotionAllowed() {
+  if (!live || appState.device === 'mobile') return false;
+  if (document.documentElement.classList.contains('reduced-motion')) return false;
+  return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
+function findPageWorld(root) {
+  if (!root) return null;
+  for (const child of root.children) {
+    if (child.classList.contains('page-ghost')) continue;
+    if (PAGE_WORLD_CLASSES.some((c) => child.classList.contains(c))) return child;
+  }
+  return null;
+}
+
+// Runs before anything is rebuilt: the reply cards are cached nodes that move into the new page while it is built,
+// which would empty the old one, so the copy has to be taken first.
+function beginPageTransition({ fadeAvatar = false, fadeRoom = false } = {}) {
+  appState.pageSwitch = null;
+  if (!pageMotionAllowed()) { appState.veilAvatar = false; return; }
+  if (fadeAvatar && !appState.veilAvatar) {
+    appState.veilAvatar = true;
+    appState.veilSince = performance.now();
+  }
+  const root = document.querySelector('#app-shell > .layout-ambient');
+  // Heading back before the portal exit finishes leaves the veil on the world layer being replaced. Drop it here so
+  // the layer goes out in its natural state rather than still holding the fade; the swap below runs in this same task,
+  // so nothing paints in between.
+  const veiled = root?.querySelector('.ambient-world-layer');
+  if (veiled) {
+    veiled.classList.remove('page-veil');
+    veiled.style.animationDelay = '';
+  }
+  const sw = { at: performance.now(), ghost: null, scrolls: [], timer: 0, fadeRoom };
+  const old = findPageWorld(root);
+  if (old) {
+    const all = old.querySelectorAll('*');
+    if (all.length <= PAGE_GHOST_MAX_NODES) {
+      const ghost = old.cloneNode(true);
+      const rootRect = root.getBoundingClientRect();
+      const rect = old.getBoundingClientRect();
+      // The page being left may still carry the classes of the fade that brought it in.
+      ghost.classList.remove('page-enter', 'page-veil');
+      ghost.style.animationDelay = '';
+      ghost.classList.add('page-ghost');
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.setAttribute('inert', '');
+      ghost.removeAttribute('id');
+      ghost.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id'));
+      Object.assign(ghost.style, {
+        left: `${rect.left - rootRect.left}px`,
+        top: `${rect.top - rootRect.top}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+      });
+      const copies = ghost.querySelectorAll('*');
+      all.forEach((el, i) => {
+        // The copy starts scrolled to the top, and a typed draft is not part of the markup.
+        if (el.scrollTop > 0) sw.scrolls.push([i, el.scrollTop]);
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') copies[i].value = el.value;
+      });
+      sw.ghost = ghost;
+    }
+  }
+  appState.pageSwitch = sw;
+}
+
+// Runs at the end of renderApp. A rebuild that lands while the switch is still playing (a chat reply arriving, say)
+// carries on from where the fade is instead of replaying it or jumping to full.
+function applyPageTransition(root) {
+  const sw = appState.pageSwitch;
+  const now = performance.now();
+  // The avatar layer fades out with the page on the way to a full-width page; the portal exit then finishes behind
+  // the new page, unseen. The exit-done and switch-start handlers drop the class again once it has done its job —
+  // a canvas layer left holding the finished fade is what makes software GL stall at the next teardown.
+  const veil = Boolean(appState.veilAvatar) && getPresenceMode() === 'voice' && appState.portalStatus !== 'gone';
+  if (!veil) appState.veilAvatar = false;
+  if (veil) {
+    const layer = Array.from(root.children).find((c) => c.classList.contains('ambient-world-layer'));
+    if (layer) {
+      layer.classList.add('page-veil');
+      layer.style.animationDelay = `${-Math.min(now - (appState.veilSince || now), PAGE_LEAVE_MS)}ms`;
+    }
+  }
+  if (!sw) return;
+  const elapsed = now - sw.at;
+  if (sw.fadeRoom && elapsed < PAGE_ENTER_MS && getPresenceMode() === 'avatar') {
+    // Arriving in the room from a full-width page: the room fades in with the page instead of appearing as a hard-edged
+    // panel over the copy of the old page that is still fading out.
+    const layer = Array.from(root.children).find((c) => c.classList.contains('ambient-world-layer'));
+    if (layer) {
+      layer.classList.add('page-room-in');
+      layer.style.animationDelay = `${-elapsed}ms`;
+    }
+  }
+  if (elapsed < PAGE_ENTER_MS) {
+    const page = findPageWorld(root);
+    if (page) {
+      page.classList.add('page-enter');
+      page.style.animationDelay = `${-elapsed}ms`;
+    }
+  }
+  if (sw.ghost && elapsed < PAGE_LEAVE_MS) {
+    sw.ghost.style.animationDelay = `${-elapsed}ms`;
+    root.appendChild(sw.ghost);
+    // Scroll positions only stick once the copy is in the page.
+    const copies = sw.ghost.querySelectorAll('*');
+    for (const [i, top] of sw.scrolls) if (copies[i]) copies[i].scrollTop = top;
+  } else if (sw.ghost) {
+    sw.ghost.remove();
+  }
+  if (!sw.timer) {
+    sw.timer = setTimeout(() => {
+      sw.ghost?.remove();
+      if (appState.pageSwitch === sw) appState.pageSwitch = null;
+    }, PAGE_ENTER_MS + 60);
+  }
+}
+
+function commitPageSwitch(page, { preservePerch = false, whisper = '' } = {}) {
   appState.page = page;
   appState.pendingPage = null;
   appState.mobileProjectPickerOpen = false;
   appState.expandedCard = null;
   appState.worldFocusCard = null;
   appState.worldHoverCard = null;
-  appState.ambientWhisperReply = '';
+  appState.ambientWhisperReply = whisper;
   appState.mobileDeckSnap = 'full';
   if (!preservePerch) {
     resetPerchState();
@@ -5712,7 +5882,15 @@ function setPage(page) {
   const exitingFromRoom = prevMode === 'avatar' && nextMode === 'voice'
     && (appState.portalStatus === 'present' || appState.portalStatus === 'entering');
 
-  commitPageSwitch(page, { preservePerch: stayInRoom || exitingFromRoom });
+  const pageLabel = PAGES.find((p) => p.id === page)?.label || page;
+  const reason = nextMode === 'voice'
+    ? `Switched to ${pageLabel} — Neon hidden so you have full width.`
+    : `Back in ${pageLabel} — stepping into the room.`;
+
+  beginPageTransition({ fadeAvatar: exitingFromRoom, fadeRoom: prevMode === 'voice' && nextMode === 'avatar' });
+  // Live: the note under the page is there from the first draw. It used to be added by a rebuild a second or two
+  // later, which pushed the page up by the height of the note.
+  commitPageSwitch(page, { preservePerch: stayInRoom || exitingFromRoom, whisper: live && !stayInRoom ? reason : '' });
 
   if (stayInRoom) {
     // Switching Home <-> Chat keeps Neon smoothly in her right-side room and glances left at the new view
@@ -5721,11 +5899,7 @@ function setPage(page) {
     return;
   }
 
-  transitionPresenceTo(nextMode, {
-    reason: nextMode === 'voice'
-      ? `Switched to ${PAGES.find((p) => p.id === page)?.label || page} — Neon hidden so you have full width.`
-      : `Back in ${PAGES.find((p) => p.id === page)?.label || page} — stepping into the room.`,
-  });
+  transitionPresenceTo(nextMode, { reason });
 }
 
 function setNeonState(next) {
